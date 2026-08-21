@@ -1,0 +1,73 @@
+import Foundation
+
+struct StoredCookie: Codable {
+    let name: String
+    let value: String
+    let domain: String
+    let path: String
+    let expires: Date?
+    let secure: Bool
+
+    init(_ cookie: HTTPCookie) {
+        name = cookie.name; value = cookie.value; domain = cookie.domain
+        path = cookie.path; expires = cookie.expiresDate; secure = cookie.isSecure
+    }
+
+    var httpCookie: HTTPCookie? {
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: name, .value: value, .domain: domain, .path: path
+        ]
+        if let expires { properties[.expires] = expires }
+        if secure { properties[.secure] = "TRUE" }
+        return HTTPCookie(properties: properties)
+    }
+}
+
+actor CredentialStore {
+    static let shared = CredentialStore()
+    private let fileURL = AppEnvironment.sessionDirectory.appendingPathComponent("cookies.json")
+    private let legacyFileURL = AppEnvironment.legacySessionDirectory.appendingPathComponent("cookies.json")
+
+    private init() {
+        try? Self.migrateLegacyFile(
+            from: legacyFileURL,
+            to: fileURL
+        )
+    }
+
+    func save(_ cookies: [HTTPCookie]) throws {
+        try FileManager.default.createDirectory(at: AppEnvironment.sessionDirectory,
+                                                withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let data = try JSONEncoder().encode(cookies.map(StoredCookie.init))
+        try data.write(to: fileURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+
+    func load() throws -> [HTTPCookie] {
+        let sourceURL = FileManager.default.fileExists(atPath: fileURL.path) ? fileURL : legacyFileURL
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else { return [] }
+        let records = try JSONDecoder().decode([StoredCookie].self, from: Data(contentsOf: sourceURL))
+        return records.compactMap(\.httpCookie).filter { $0.expiresDate.map { $0 > Date() } ?? true }
+    }
+
+    func delete() throws {
+        for url in [fileURL, legacyFileURL] where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private static func migrateLegacyFile(from sourceURL: URL, to destinationURL: URL) throws {
+        let fileManager = FileManager.default
+        guard !fileManager.fileExists(atPath: destinationURL.path),
+              fileManager.fileExists(atPath: sourceURL.path) else { return }
+
+        try fileManager.createDirectory(
+            at: destinationURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fileManager.moveItem(at: sourceURL, to: destinationURL)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destinationURL.path)
+    }
+}

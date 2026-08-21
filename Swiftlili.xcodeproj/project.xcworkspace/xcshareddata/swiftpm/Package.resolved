@@ -1,0 +1,15 @@
+{
+  "originHash" : "e1cfa8d5b3fed29217b7c6216b4c42654d8cee73857360a8fa666783a40fe897",
+  "pins" : [
+    {
+      "identity" : "danmakukit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/qyz777/DanmakuKit.git",
+      "state" : {
+        "revision" : "ea0f2b6235f97f2747e7ccfb002455e89354c25f",
+        "version" : "1.6.0"
+      }
+    }
+  ],
+  "version" : 3
+}

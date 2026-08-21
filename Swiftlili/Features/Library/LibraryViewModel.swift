@@ -1,0 +1,151 @@
+import Foundation
+
+@MainActor
+final class LibraryViewModel: ObservableObject {
+    enum Mode: Equatable { case history, watchLater, favorites }
+    @Published private(set) var videos: [Video] = []
+    @Published private(set) var folders: [FavoriteFolder] = []
+    @Published var selectedFolderID: Int64?
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+    @Published private(set) var hasMore = true
+    let mode: Mode
+    private var historyMax: Int64 = 0
+    private var historyViewAt = 0
+    private var historyBusiness = ""
+    private var page = 0
+
+    init(mode: Mode) { self.mode = mode }
+
+    func load(user: AuthenticatedUser?) async {
+        guard !isLoading else { return }
+        resetPagination()
+        isLoading = true; errorMessage = nil
+        defer { isLoading = false }
+        do {
+            if mode == .favorites {
+                guard let user else { throw APIError.server(code: -1, message: "请先登录") }
+                if folders.isEmpty {
+                    let response = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id))
+                    guard response.code == 0, let data = response.data else { throw APIError.server(code: response.code, message: response.message) }
+                    folders = data.list ?? []; selectedFolderID = folders.first?.id
+                }
+            }
+            try await fetchNextPage(user: user)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func loadMoreIfNeeded(current: Video? = nil, user: AuthenticatedUser?) async {
+        if let current, current.id != videos.last?.id { return }
+        guard !isLoading, hasMore else { return }
+        isLoading = true; errorMessage = nil
+        defer { isLoading = false }
+        do { try await fetchNextPage(user: user) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    func remove(_ video: Video) {
+        videos.removeAll { $0.id == video.id }
+        guard mode == .favorites, let selectedFolderID else { return }
+        folders = folders.map { folder in
+            guard folder.id == selectedFolderID else { return folder }
+            return FavoriteFolder(
+                id: folder.id,
+                title: folder.title,
+                mediaCount: max(0, folder.mediaCount - 1),
+                favState: folder.favState
+            )
+        }
+    }
+
+    private func fetchNextPage(user: AuthenticatedUser?) async throws {
+        switch mode {
+        case .history:
+            let oldMax = historyMax
+            let oldViewAt = historyViewAt
+            let oldBusiness = historyBusiness
+            let response = try await APIClient.shared.send(HistoryEndpoint(
+                max: historyMax,
+                viewAt: historyViewAt,
+                business: historyBusiness
+            ))
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let next = data.list.compactMap(historyVideo)
+            appendUnique(next)
+            historyMax = data.cursor.max
+            historyViewAt = data.cursor.viewAt
+            historyBusiness = data.cursor.business
+            let cursorAdvanced = historyMax != oldMax || historyViewAt != oldViewAt || historyBusiness != oldBusiness
+            hasMore = !data.list.isEmpty && cursorAdvanced
+
+        case .watchLater:
+            guard page == 0 else { hasMore = false; return }
+            let response = try await APIClient.shared.send(WatchLaterEndpoint())
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            appendUnique(data.list.map { item in
+                Video(id: item.bvid, title: item.title, creator: item.owner.name,
+                      views: "\(Formatters.count(item.stat.view))播放", published: "",
+                      duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.pic),
+                      ownerID: item.owner.mid)
+            })
+            page = 1
+            hasMore = false
+
+        case .favorites:
+            guard user != nil else { throw APIError.server(code: -1, message: "请先登录") }
+            guard let selectedFolderID else { hasMore = false; return }
+            let nextPage = page + 1
+            let response = try await APIClient.shared.send(FavoriteResourcesEndpoint(
+                folderID: selectedFolderID,
+                page: nextPage
+            ))
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let medias = data.medias ?? []
+            appendUnique(medias.map { item in
+                Video(id: item.bvid, title: item.title, creator: item.upper.name,
+                      views: "\(Formatters.count(item.cntInfo.play))播放", published: "",
+                      duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.cover),
+                      ownerID: item.upper.mid)
+            })
+            page = nextPage
+            hasMore = data.hasMore && !medias.isEmpty
+        }
+    }
+
+    private func resetPagination() {
+        videos = []
+        errorMessage = nil
+        hasMore = true
+        historyMax = 0
+        historyViewAt = 0
+        historyBusiness = ""
+        page = 0
+    }
+
+    private func appendUnique(_ newVideos: [Video]) {
+        var existing = Set(videos.map(\.id))
+        videos.append(contentsOf: newVideos.filter { existing.insert($0.id).inserted })
+    }
+
+    private func historyVideo(_ item: HistoryItem) -> Video? {
+        guard item.history.business == "archive", let bvid = item.history.bvid else { return nil }
+        return Video(
+            id: bvid,
+            title: item.title,
+            creator: item.authorName,
+            views: item.progress >= 0 ? "看到 \(Formatters.duration(item.progress))" : "已看完",
+            published: Formatters.relativeDate(item.viewAt),
+            duration: Formatters.duration(item.duration),
+            thumbnailURL: secureURL(item.cover),
+            ownerID: item.authorMid
+        )
+    }
+
+    private func secureURL(_ value: String) -> URL? { URL(string: value.replacingOccurrences(of: "http://", with: "https://")) }
+}

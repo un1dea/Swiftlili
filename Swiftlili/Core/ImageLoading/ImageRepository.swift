@@ -1,0 +1,219 @@
+import AppKit
+import CryptoKit
+import ImageIO
+
+@MainActor
+final class ImageRepository {
+    static let shared = ImageRepository()
+
+    /// Largest edge, in pixels, an image is decoded to when the call site does
+    /// not ask for a size. Big enough for a full-width cover on a Retina screen.
+    static let defaultMaximumPixelSize = 960
+
+    private struct DecodeKey: Hashable {
+        let url: URL
+        let maximumPixelSize: Int
+    }
+
+    private let cache = NSCache<NSString, NSImage>()
+    private let loader: ImageDataLoader
+    private let decoder = ImageDecoder()
+    private var requests: [DecodeKey: Task<CGImage, Error>] = [:]
+
+    private init() {
+        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 240
+
+        let configuration = URLSessionConfiguration.default
+        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.timeoutIntervalForRequest = 20
+        let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("life.vae.Swiftlili/Images", isDirectory: true)
+        loader = ImageDataLoader(
+            session: URLSession(configuration: configuration),
+            cacheDirectory: cacheDirectory
+        )
+    }
+
+    /// - Parameter maximumPixelSize: the longest edge the caller will ever draw
+    ///   this image at, in pixels. Decoding a 38pt avatar at 960px costs ~3.6MB
+    ///   of cache per face and makes every scrolled frame resample it, so pass a
+    ///   realistic size. The on-disk copy is shared across sizes - only the
+    ///   decoded bitmap differs - so asking for a smaller one never re-downloads.
+    func image(
+        for url: URL,
+        maximumPixelSize: Int = ImageRepository.defaultMaximumPixelSize
+    ) async throws -> NSImage {
+        applyConfiguredMemoryLimit()
+        let key = DecodeKey(url: url, maximumPixelSize: maximumPixelSize)
+        if let image = cache.object(forKey: Self.cacheKey(for: key)) { return image }
+        if let request = requests[key] {
+            let image = makeImage(from: try await request.value)
+            store(image, for: key)
+            return image
+        }
+
+        let shouldLimitDiskCache = UserDefaults.standard.bool(forKey: "limitImageCache")
+        let loader = loader
+        let decoder = decoder
+        let request = Task<CGImage, Error> {
+            let data = try await loader.data(for: url, limitDiskCache: shouldLimitDiskCache)
+            return try await decoder.thumbnail(from: data, maximumPixelSize: maximumPixelSize)
+        }
+
+        requests[key] = request
+        defer { requests[key] = nil }
+        let image = makeImage(from: try await request.value)
+        store(image, for: key)
+        return image
+    }
+
+    private static func cacheKey(for key: DecodeKey) -> NSString {
+        "\(key.maximumPixelSize)|\(key.url.absoluteString)" as NSString
+    }
+
+    private func makeImage(from cgImage: CGImage) -> NSImage {
+        NSImage(
+            cgImage: cgImage,
+            size: NSSize(width: cgImage.width, height: cgImage.height)
+        )
+    }
+
+    private func store(_ image: NSImage, for key: DecodeKey) {
+        cache.setObject(
+            image,
+            forKey: Self.cacheKey(for: key),
+            cost: image.representations.reduce(0) { $0 + $1.pixelsWide * $1.pixelsHigh * 4 }
+        )
+    }
+
+    func diskCacheSize() -> Int64 {
+        Self.diskCacheSize(at: loader.cacheDirectory)
+    }
+
+    func clearDiskCache() {
+        cache.removeAllObjects()
+        let loader = loader
+        Task { await loader.clearDiskCache() }
+    }
+
+    private func applyConfiguredMemoryLimit() {
+        let limited = UserDefaults.standard.bool(forKey: "limitImageCache")
+        cache.totalCostLimit = (limited ? 96 : 256) * 1024 * 1024
+        cache.countLimit = limited ? 240 : 600
+    }
+
+    private static func diskCacheSize(at directory: URL) -> Int64 {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
+        guard let files = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: Array(keys)
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in files {
+            let values = try? file.resourceValues(forKeys: keys)
+            if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
+        }
+        return total
+    }
+}
+
+private actor ImageDataLoader {
+    nonisolated let cacheDirectory: URL
+
+    private let session: URLSession
+    private var requests: [URL: Task<Data, Error>] = [:]
+    private var lastTrimDate = Date.distantPast
+
+    init(session: URLSession, cacheDirectory: URL) {
+        self.session = session
+        self.cacheDirectory = cacheDirectory
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    }
+
+    func data(for url: URL, limitDiskCache: Bool) async throws -> Data {
+        let diskURL = cacheURL(for: url)
+        if let data = try? Data(contentsOf: diskURL, options: .mappedIfSafe) { return data }
+        if let request = requests[url] { return try await request.value }
+
+        let session = session
+        let request = Task<Data, Error> {
+            var urlRequest = URLRequest(url: url)
+            urlRequest.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
+            let (data, response) = try await session.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw APIError.invalidResponse
+            }
+            return data
+        }
+
+        requests[url] = request
+        defer { requests[url] = nil }
+        let data = try await request.value
+        try? data.write(to: diskURL, options: .atomic)
+
+        // A page can add dozens of covers at once. Scanning the complete cache for
+        // every downloaded image creates a burst of unnecessary work.
+        if limitDiskCache, Date().timeIntervalSince(lastTrimDate) >= 60 {
+            lastTrimDate = Date()
+            trimDiskCache(to: 256 * 1024 * 1024)
+        }
+        return data
+    }
+
+    func clearDiskCache() {
+        requests.values.forEach { $0.cancel() }
+        requests.removeAll()
+        try? FileManager.default.removeItem(at: cacheDirectory)
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        lastTrimDate = .distantPast
+    }
+
+    private func cacheURL(for url: URL) -> URL {
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return cacheDirectory.appendingPathComponent(name)
+    }
+
+    private func trimDiskCache(to limit: Int64) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: cacheDirectory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var files: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            files.append((file, size, values.contentModificationDate ?? .distantPast))
+            total += size
+        }
+        guard total > limit else { return }
+        for file in files.sorted(by: { $0.date < $1.date }) {
+            try? FileManager.default.removeItem(at: file.url)
+            total -= file.size
+            if total <= limit { break }
+        }
+    }
+}
+
+private actor ImageDecoder {
+    func thumbnail(from data: Data, maximumPixelSize: Int) throws -> CGImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            throw APIError.invalidResponse
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw APIError.invalidResponse
+        }
+        return image
+    }
+}

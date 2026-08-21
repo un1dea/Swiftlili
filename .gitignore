@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+DerivedData*/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+dist/
+*.dmg
+*.xcarchive
+*.dSYM
+
+# Legacy local user data; current versions store this under ~/.swiftlili/.local.
+.local/

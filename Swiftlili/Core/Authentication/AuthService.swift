@@ -1,0 +1,152 @@
+import Foundation
+
+struct AuthenticatedUser: Equatable, Sendable {
+    let id: Int64
+    let name: String
+    let avatarURL: URL?
+    let vipStatus: Int
+    let vipType: Int
+    let vipDueDate: Date?
+
+    var isVIP: Bool { vipStatus == 1 }
+    var vipTitle: String {
+        guard isVIP else { return "普通用户" }
+        return vipType == 2 ? "年度大会员" : "大会员"
+    }
+}
+
+actor AuthService {
+    static let shared = AuthService()
+    private let client = APIClient.shared
+    private let store = CredentialStore.shared
+
+    func restoreSession() async throws -> AuthenticatedUser? {
+        for cookie in try await store.load() { HTTPCookieStorage.shared.setCookie(cookie) }
+        try? await ensureDeviceIdentity()
+        let user = try await currentUser()
+        if user != nil {
+            try? await persistCurrentCookies()
+        }
+        return user
+    }
+
+    func generateQRCode() async throws -> QRCodePayload {
+        try await ensureDeviceIdentity()
+        let response = try await client.send(QRCodeGenerateEndpoint())
+        guard response.code == 0, let data = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        return data
+    }
+
+    func pollQRCode(key: String) async throws -> QRCodePollPayload {
+        let response = try await client.send(QRCodePollEndpoint(key: key))
+        guard response.code == 0, let data = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        if data.code == 0 {
+            importCookies(from: data.url)
+            try await ensureDeviceIdentity()
+            try await persistCurrentCookies()
+        }
+        return data
+    }
+
+    func currentUser() async throws -> AuthenticatedUser? {
+        let response = try await client.send(CurrentUserEndpoint())
+        guard response.code == 0, let data = response.data, data.isLogin,
+              let id = data.mid, let name = data.uname else { return nil }
+        let vipDueDate = data.vipDueDate.flatMap { milliseconds -> Date? in
+            guard milliseconds > 0 else { return nil }
+            let timestamp = TimeInterval(milliseconds)
+            return Date(timeIntervalSince1970: timestamp > 100_000_000_000 ? timestamp / 1_000 : timestamp)
+        }
+        return AuthenticatedUser(
+            id: id,
+            name: name,
+            avatarURL: secureImageURL(data.face),
+            vipStatus: data.vipStatus ?? 0,
+            vipType: data.vipType ?? 0,
+            vipDueDate: vipDueDate
+        )
+    }
+
+    func prepareAuthenticatedRequest() async throws {
+        try await ensureDeviceIdentity()
+        try await persistCurrentCookies()
+    }
+
+    func authenticatedCSRFToken() async throws -> String {
+        try await prepareAuthenticatedRequest()
+        guard let value = HTTPCookieStorage.shared.cookies?
+            .first(where: { $0.name == "bili_jct" && $0.domain.hasSuffix("bilibili.com") })?
+            .value else {
+            throw APIError.server(code: -1, message: "登录状态异常，请重新登录后再试")
+        }
+        return value
+    }
+
+    func logout() async throws {
+        for cookie in HTTPCookieStorage.shared.cookies ?? [] where cookie.domain.hasSuffix("bilibili.com") {
+            HTTPCookieStorage.shared.deleteCookie(cookie)
+        }
+        try await store.delete()
+    }
+
+    private func importCookies(from callbackURL: String?) {
+        guard let callbackURL, let components = URLComponents(string: callbackURL) else { return }
+        let names = Set(["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"])
+        for item in components.queryItems ?? [] where names.contains(item.name) {
+            guard let value = item.value, let cookie = HTTPCookie(properties: [
+                .name: item.name, .value: value, .domain: ".bilibili.com", .path: "/",
+                .secure: "TRUE", .expires: Date().addingTimeInterval(60 * 60 * 24 * 180)
+            ]) else { continue }
+            HTTPCookieStorage.shared.setCookie(cookie)
+        }
+    }
+
+    private func ensureDeviceIdentity() async throws {
+        let cookies = HTTPCookieStorage.shared.cookies ?? []
+        let names = Set(cookies.filter { $0.domain.hasSuffix("bilibili.com") }.map(\.name))
+        guard !names.contains("buvid3") || !names.contains("buvid4") else { return }
+
+        let response = try await client.send(DeviceIdentityEndpoint())
+        guard response.code == 0, let identity = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+
+        if !names.contains("buvid3") {
+            setDeviceCookie(name: "buvid3", value: identity.buvid3)
+        }
+        if !names.contains("buvid4") {
+            setDeviceCookie(name: "buvid4", value: identity.buvid4)
+        }
+        if !names.contains("b_nut") {
+            setDeviceCookie(name: "b_nut", value: String(Int(Date().timeIntervalSince1970)))
+        }
+    }
+
+    private func setDeviceCookie(name: String, value: String) {
+        guard let cookie = HTTPCookie(properties: [
+            .name: name,
+            .value: value,
+            .domain: ".bilibili.com",
+            .path: "/",
+            .secure: "TRUE",
+            .expires: Date().addingTimeInterval(60 * 60 * 24 * 365)
+        ]) else { return }
+        HTTPCookieStorage.shared.setCookie(cookie)
+    }
+
+    private func persistCurrentCookies() async throws {
+        let cookies = HTTPCookieStorage.shared.cookies?
+            .filter { $0.domain.hasSuffix("bilibili.com") } ?? []
+        try await store.save(cookies)
+    }
+
+    private func secureImageURL(_ value: String?) -> URL? {
+        guard let value, var components = URLComponents(string: value) else { return nil }
+        if components.scheme == "http" { components.scheme = "https" }
+        return components.url
+    }
+}
