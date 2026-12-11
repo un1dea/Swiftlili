@@ -509,9 +509,11 @@ final class MPVPlayerCore {
 
     private func startEventPump() {
         guard eventTimer == nil else { return }
-        // 100Hz：播放位置要够细（进度条、心跳、弹幕分段都靠它），
-        // 又不能太密（这些回调会驱动 SwiftUI 刷新）。
-        let timer = Timer(timeInterval: 1.0 / 100.0, repeats: true) { [weak self] _ in
+        // 25Hz：位置对外本来就只以 10Hz 发布（见 `MPVPlaybackController.applyProgress`），
+        // 弹幕分段、心跳、播完判定要的精度 40ms 绰绰有余。
+        // 原来是 100Hz，而每次 `mpv_get_property` 都要拿 mpv 核心的锁（实测滚动时这一项占主线程约 18%，
+        // 其中一半是在等锁）。
+        let timer = Timer(timeInterval: 1.0 / 25.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.drainEvents() }
         }
         RunLoop.main.add(timer, forMode: .common)
