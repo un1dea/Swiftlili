@@ -2,15 +2,15 @@ import SwiftUI
 
 /// 直播间页面。**独立于视频详情页**：自己的视图、自己的 view model。
 ///
-/// 画面是浮在页面上方的那块播放器（见 `RootView` 里的 `MPVPlayerStage`），这里只在页面里
-/// 预留一块 16:9 的黑色区域并上报它的位置，播放器贴在上面 —— 与视频页同一套机制，
-/// 所以全屏、音量、清晰度这些控件直接可用。
+/// 与视频页同一套结构：播放器是页面里的普通视图（16:9，高度不超过视口的 74%），
+/// 消息在窗口右侧栏（`InspectorRoot`），这里只有信息区。
 struct LiveRoomView: View {
-    /// 播放区圆角。浮动的播放器（`MPVPlayerStage`）直播时用同一个值，两者必须一致。
-    static let playerCornerRadius: CGFloat = MPVPlaybackController.playerCornerRadius
     @StateObject private var model: LiveRoomViewModel
     @EnvironmentObject private var appState: AppState
-    @ObservedObject private var chatCenter = LiveChatCenter.shared
+    @ObservedObject private var controller = MPVPlaybackController.shared
+
+    private let pagePadding: CGFloat = 24
+    private let maxColumnWidth: CGFloat = 1280
 
     init(roomID: Int64) {
         _model = StateObject(wrappedValue: LiveRoomViewModel(roomID: roomID))
@@ -18,83 +18,62 @@ struct LiveRoomView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // 间距规则：播放区左边离侧栏 = 播放区右边离消息卡片 = `pagePadding`。
-            //
-            // 固定时：视口右边预留 "卡片列 + 一份间距"，播放区贴着视口左缘（再留一份 pagePadding）
-            // 一直铺到视口右缘 —— 这样播放区右缘到卡片左缘正好是一份间距，不受居中、封顶的影响。
-            // 收起后：没有卡片，按原来的方式居中，最宽 1100。
-            let pinned = chatCenter.isPinned
-            let reservedWidth: CGFloat = pinned
-                ? LiveChatDock.width + LiveChatDock.trailingMargin + Metrics.pagePadding
-                : 0
-            let viewportWidth = proxy.size.width - reservedWidth
-            let playerWidth = pinned
-                ? max(0, viewportWidth - Metrics.pagePadding)
-                : max(0, min(1100, viewportWidth) - Metrics.pagePadding * 2)
-            // 不显示滚动条（见视频页同样的处理）。
-            ScrollView(showsIndicators: false) {
-                HStack(alignment: .top, spacing: 0) {
-                    if pinned {
-                        Color.clear.frame(width: Metrics.pagePadding)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        playerArea(width: playerWidth)
-                        if let info = model.info {
-                            infoSection(info)
-                        }
-                        if let error = model.errorMessage {
-                            errorBanner(error)
-                        }
-                    }
-                    .frame(width: playerWidth)
-                    Spacer(minLength: 0)
+            let columnWidth = max(min(proxy.size.width - pagePadding * 2, maxColumnWidth), 320)
+            let height = min(columnWidth * 9 / 16, max(proxy.size.height * 0.74, 200))
+            let width = height * 16 / 9
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    playerArea(width: width, height: height)
+                    if let info = model.info { infoSection(info).frame(width: width, alignment: .leading) }
+                    if let error = model.errorMessage { errorBanner(error).frame(width: width) }
                 }
-                .padding(.vertical, Metrics.pagePadding)
+                .padding(.vertical, pagePadding)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.trailing, reservedWidth)
-            .reportsPlayerViewportBounds()
         }
         .background(AppTheme.background)
         .task {
             model.viewerUID = appState.user?.id ?? 0
             await model.load()
         }
-        .onDisappear { model.stop() }
+        .onReceive(model.$info) { appState.titleOverride = $0?.title }
+        .onDisappear {
+            appState.titleOverride = nil
+            model.stop()
+        }
     }
 
     // MARK: - 播放区
 
-    /// 黑色占位 + 状态层。播放中时上面盖的是浮动的播放器，这一层只在"加载中 / 未开播 / 出错"时可见。
-    private func playerArea(width: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: LiveRoomView.playerCornerRadius, style: .continuous)
-            .fill(Color.black)
-            .frame(width: width, height: width * 9 / 16)
-            .overlay {
-                playerStatusOverlay
-                    .clipShape(RoundedRectangle(cornerRadius: LiveRoomView.playerCornerRadius, style: .continuous))
+    private func playerArea(width: CGFloat, height: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: MPVPlaybackController.playerCornerRadius, style: .continuous)
+        return Group {
+            if controller.isVideoFullscreen {
+                Color.black
+            } else {
+                MPVPlayerStage(controller: controller, isMini: false).equatable()
             }
-            .reportsPlayerBounds()
+        }
+        .frame(width: width, height: height)
+        .clipShape(shape)
+        .overlay { playerStatusOverlay.clipShape(shape) }
     }
 
     @ViewBuilder
     private var playerStatusOverlay: some View {
         if model.isOffline, let info = model.info {
             ZStack {
+                Color.black
                 if let cover = info.coverURL {
                     CachedAsyncImage(url: cover, contentMode: .fill)
                         .blur(radius: 18)
                         .overlay(Color.black.opacity(0.55))
                 }
                 VStack(spacing: 10) {
-                    Image(systemName: "moon.zzz")
-                        .font(.system(size: 30, weight: .light))
+                    Image(systemName: "moon.zzz").font(.system(size: 30, weight: .light))
                     Text(info.liveStatus == 2 ? "主播正在轮播" : "主播未开播")
                         .font(.system(size: 16, weight: .semibold))
-                    Text("可以稍后再来看看")
-                        .font(.system(size: 12))
-                        .opacity(0.7)
+                    Text("可以稍后再来看看").font(.system(size: 12)).opacity(0.7)
                 }
                 .foregroundStyle(.white)
             }

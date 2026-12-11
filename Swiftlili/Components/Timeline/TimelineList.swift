@@ -20,6 +20,11 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
     var signature: (Item) -> Int = { _ in 0 }
     var content: (Item) -> AnyView
     var onNearEnd: () -> Void = {}
+    /// 每一条上下各留多少空白（评论列表自己带内边距，传 0）。
+    var rowPadding: CGFloat = 18
+    var showsSeparator = true
+    /// 要滚动到可见位置的那一条（例如点"回复"后，行内回复框撑高了这一行）。
+    var revealID: String?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -54,6 +59,8 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         private var headerHeight: CGFloat = 0
         private var lastNearEndCount = -1
         private var resizeWork: DispatchWorkItem?
+        private var revealedID: String?
+        private var pendingReveal: String?
 
         let itemID = NSUserInterfaceItemIdentifier("TimelineItem")
 
@@ -97,6 +104,8 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         func update(_ new: TimelineList) {
             parent = new
             layout.columnWidth = new.columnWidth
+            layout.rowPadding = new.rowPadding
+            layout.showsSeparator = new.showsSeparator
             layout.horizontalPadding = new.horizontalPadding
             updateHeader(new.header)
 
@@ -109,6 +118,7 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             let width = contentWidth
             if width != measuredWidth { heights.removeAll(); measuredWidth = width }
             for item in unique where heights[item.id] == nil { heights[item.id] = measure(item, width: width) }
+            if new.revealID != revealedID { revealedID = new.revealID; pendingReveal = new.revealID }
 
             // 同一条但状态变了（点赞等）：重建内容；高度不变（互动栏高度固定）。
             var changed: [String] = []
@@ -129,8 +139,27 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
                 if replaced { scrollView.scrollToTop() }
                 lastNearEndCount = -1
             }
-            for id in changed { refreshVisible(id) }
+            // 状态变了的行：内容重建，高度重新量（行内回复框、展开回复这类会改变行高）。
+            var heightChanged = false
+            for id in changed {
+                if let item = itemsByID[id] {
+                    let h = measure(item, width: width)
+                    if h != heights[id] { heights[id] = h; heightChanged = true }
+                }
+                refreshVisible(id)
+            }
+            if heightChanged { layout.invalidateLayout() }
+            if let id = pendingReveal { pendingReveal = nil; reveal(id) }
             checkNearEnd()
+        }
+
+        private func reveal(_ id: String) {
+            guard let index = ids.firstIndex(of: id) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self else { return }
+                self.collectionView.animator().scrollToItems(
+                    at: [IndexPath(item: index, section: 0)], scrollPosition: .centeredVertically)
+            }
         }
 
         private func refreshVisible(_ id: String) {
@@ -152,7 +181,7 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             measurer.rootView = wrap(AnyView(parent.content(item).frame(width: width)))
             measurer.frame = NSRect(x: 0, y: 0, width: width, height: 100)
             measurer.layoutSubtreeIfNeeded()
-            return ceil(measurer.fittingSize.height) + TimelineLayout.verticalPadding * 2 + 1   // +1：分隔线
+            return ceil(measurer.fittingSize.height) + parent.rowPadding * 2 + (parent.showsSeparator ? 1 : 0)
         }
 
         // MARK: Header
@@ -224,7 +253,8 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
 
 /// 单列时间线布局：每条高度由外部提供（已缓存），整列在窗口里居中。
 final class TimelineLayout: NSCollectionViewLayout {
-    static let verticalPadding: CGFloat = 18
+    var rowPadding: CGFloat = 18 { didSet { if rowPadding != oldValue { invalidateLayout() } } }
+    var showsSeparator = true
 
     var heightProvider: (Int) -> CGFloat = { _ in 200 }
     var columnWidth: CGFloat = 680
@@ -302,8 +332,11 @@ final class TimelineItemView: NSCollectionViewItem {
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        let pad = TimelineLayout.verticalPadding
-        host.frame = NSRect(x: 0, y: pad, width: view.bounds.width, height: max(view.bounds.height - pad * 2 - 1, 0))
+        let layout = collectionView?.collectionViewLayout as? TimelineLayout
+        let pad = layout?.rowPadding ?? 18
+        let sep: CGFloat = (layout?.showsSeparator ?? true) ? 1 : 0
+        separator.isHidden = sep == 0
+        host.frame = NSRect(x: 0, y: pad, width: view.bounds.width, height: max(view.bounds.height - pad * 2 - sep, 0))
         separator.frame = NSRect(x: 0, y: 0, width: view.bounds.width, height: 1)
     }
 }

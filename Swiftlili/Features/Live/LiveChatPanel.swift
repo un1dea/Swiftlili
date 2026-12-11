@@ -52,15 +52,17 @@ struct LiveChatCard: View {
     @ObservedObject var chat: LiveChatModel
     let isPinned: Bool
     let onTogglePin: () -> Void
+    /// 放进窗口右侧栏时为 false：不要自己的标题栏 / 圆角（右侧栏本身就是容器，标签在窗口工具栏里）。
+    var showsChrome = true
     /// 鼠标停在消息列表上时不自动滚到底，免得正在看的内容被顶走。
     @State private var isReading = false
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            if showsChrome { header } else { statusLine }
             messageList
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: showsChrome ? 24 : 0, style: .continuous))
     }
 
     private var header: some View {
@@ -95,6 +97,16 @@ struct LiveChatCard: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(AppTheme.separator.opacity(0.5)).frame(height: 0.5)
         }
+    }
+
+    /// 右侧栏里的状态行：连接状态 / 观看人数。
+    private var statusLine: some View {
+        HStack(spacing: 6) {
+            Circle().fill(chat.state == .connected ? Color.green : Color.orange).frame(width: 6, height: 6)
+            Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     /// 标题下面那行小字：连接状态优先，其次观看人数。

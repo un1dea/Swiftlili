@@ -198,6 +198,6 @@ private struct LiveInspector: View {
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
-        LiveChatCard(chat: center.chat, isPinned: true, onTogglePin: { appState.isInspectorOpen = false })
+        LiveChatCard(chat: center.chat, isPinned: true, onTogglePin: { appState.isInspectorOpen = false }, showsChrome: false)
     }
 }

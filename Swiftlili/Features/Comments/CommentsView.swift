@@ -37,7 +37,7 @@ struct CommentsView: View {
     let paneWidth: CGFloat
     /// 放在圆角卡片里时为 true：评论区自己的底色换成卡片底色，不然会在卡片里露出一块不一样的灰。
     var embeddedInCard = false
-    private var surface: Color { embeddedInCard ? AppTheme.cardBackground : AppTheme.background }
+    private var surface: Color { embeddedInCard ? AppTheme.cardBackground : Color.clear }
 
     /// 栏宽很窄（视频页右侧栏只有导航栏那么宽）时的紧凑排版：
     /// 头部上下两行、头像缩小、回复不带头像、操作行分两行，免得字被挤成一列一列的。
@@ -46,72 +46,45 @@ struct CommentsView: View {
     /// 评论正文与头像左缘的缩进（回复整块也按这个缩进）。
     private var replyIndent: CGFloat { isCompact ? 36 : 50 }
 
+    /// 列表里的一行：一条根评论（连同它的楼中楼回复）。
+    private struct RootRow: Identifiable { let comment: Comment; var id: String { String(comment.rpid) } }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-                .padding(.horizontal, isCompact ? 12 : 18)
-                .padding(.vertical, isCompact ? 10 : 14)
+                .padding(.horizontal, rowInset)
+                .padding(.bottom, 8)
 
-            Divider()
-
-            ScrollViewReader { proxy in
-                List {
-                    commentComposer
-                        .id("comments-list-top")
-                        .listRowInsets(EdgeInsets(top: 12, leading: rowInset, bottom: 8, trailing: rowInset))
-                        .listRowBackground(surface)
-
-                    ForEach(model.displayComments) { comment in
-                        // 每条评论是一个独立的"相等即跳过"的单元：打字、点赞别的评论、
-                        // appState 变化这些让 CommentsView 重算的事，不会把没变的评论行也重算一遍。
-                        EquatableCommentRow(key: rowKey(for: comment)) {
-                            rootComment(comment)
-                        }
-                        .equatable()
-                        .listRowInsets(EdgeInsets(top: 0, leading: rowInset, bottom: 0, trailing: rowInset))
-                        .listRowBackground(surface)
-                    }
-
-                    if model.displayComments.isEmpty, !model.isLoading, model.errorMessage == nil {
-                        Text("还没有评论，来发表第一条评论吧")
-                            .font(.system(size: 13))
-                            .foregroundStyle(AppTheme.secondaryText)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 34)
-                            .listRowBackground(surface)
-                    }
-
-                    if let error = model.errorMessage {
-                        Label(error, systemImage: "exclamationmark.circle.fill")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.red)
-                            .padding(16)
-                            .listRowBackground(surface)
-                    }
+            // 评论列表是 AppKit 的复用列表（`TimelineList`）：只有可见的几条评论有视图，
+            // 每条的高度量好后缓存，滚动时没有测量；内容仍用下面的 SwiftUI 行。
+            ZStack {
+                TimelineList(
+                    items: model.displayComments.map(RootRow.init),
+                    columnWidth: .greatestFiniteMagnitude,
+                    horizontalPadding: 0,
+                    header: AnyView(commentComposer
+                        .padding(.horizontal, rowInset).padding(.top, 4).padding(.bottom, 10)),
+                    signature: { row in String(describing: rowKey(for: row.comment)).hashValue },
+                    content: { row in AnyView(rootComment(row.comment).padding(.horizontal, rowInset)) },
+                    rowPadding: 0,
+                    revealID: replyTarget.map { String($0.root == 0 ? $0.rpid : $0.root) }
+                )
+                if model.displayComments.isEmpty, !model.isLoading, model.errorMessage == nil {
+                    Text("还没有评论，来发表第一条评论吧")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .padding(.top, 120).frame(maxHeight: .infinity, alignment: .top)
                 }
-                .listStyle(.plain)
-                .background(surface)
-                .overlay {
-                    if model.isLoading {
-                        ZStack {
-                            surface.opacity(model.displayComments.isEmpty ? 0.9 : 0.68)
-                            ProgressView("正在加载评论…")
-                                .controlSize(.small)
-                        }
-                    }
+                if let error = model.errorMessage {
+                    Label(error, systemImage: "exclamationmark.circle.fill")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.red)
+                        .padding(16).frame(maxHeight: .infinity, alignment: .bottom)
                 }
-                .onChange(of: model.pageRevision) { _ in
-                    proxy.scrollTo("comments-list-top", anchor: .top)
-                }
-                // 点"回复"后行内回复框会撑高这一行，可能落在可视区外：等布局完成后把这一行挪进视野。
-                .onChange(of: replyTarget?.rpid) { _ in
-                    guard let target = replyTarget else { return }
-                    let rootID = target.root == 0 ? target.rpid : target.root
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(rootID, anchor: .center)
-                        }
+                if model.isLoading {
+                    ZStack {
+                        surface.opacity(model.displayComments.isEmpty ? 0.9 : 0.6)
+                        ProgressView().controlSize(.small)
                     }
+                    .allowsHitTesting(false)
                 }
             }
 
@@ -169,61 +142,23 @@ struct CommentsView: View {
     private var systemSelectionTint: Color { Color(nsColor: .controlAccentColor) }
 
     private var header: some View {
-        Group {
-            if isCompact {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("评论")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("\(Formatters.count(model.totalCount)) 条")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(AppTheme.secondaryText)
-                        Spacer(minLength: 0)
-                    }
-                    sortPills(fill: true)
-                }
-            } else {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("评论")
-                            .font(.system(size: 20, weight: .semibold))
-                        Text("共 \(Formatters.count(model.totalCount)) 条")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(AppTheme.secondaryText)
-                    }
-                    Spacer()
-                    sortPills(fill: false)
-                }
-            }
-        }
-        .foregroundStyle(AppTheme.primaryText)
-    }
-
-    private func sortPills(fill: Bool) -> some View {
-        HStack(spacing: 4) {
-            ForEach(CommentSort.allCases) { sort in
-                Button {
+        HStack(spacing: 10) {
+            Text("共 \(Formatters.count(model.totalCount)) 条")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Picker("排序", selection: Binding(
+                get: { model.sort },
+                set: { sort in
                     guard model.sort != sort else { return }
                     Task { await model.reload(subject: subject, sort: sort) }
-                } label: {
-                    Text(sort.title)
-                        .frame(maxWidth: fill ? .infinity : nil)
-                        .padding(.horizontal, fill ? 0 : 11)
-                        .frame(height: fill ? 26 : 28)
-                        .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(model.sort == sort ? Color.white : AppTheme.secondaryText)
-                .background(
-                    model.sort == sort ? Color.accentColor : Color.clear,
-                    in: Capsule()
-                )
+            )) {
+                ForEach(CommentSort.allCases) { Text($0.title).tag($0) }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 110)
         }
-        .padding(3)
-        .background(AppTheme.hover, in: Capsule())
     }
 
     private var pagination: some View {
