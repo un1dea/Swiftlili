@@ -19,11 +19,19 @@ struct UserView: View {
     init(mid: Int64) { _model = StateObject(wrappedValue: UserViewModel(mid: mid)) }
 
     var body: some View {
-        Group {
-            switch model.tab {
-            case .videos: videosPage
-            case .dynamics: dynamicsPage
+        // 资料块 + 标签条是页面**固定的头部**，只有这一份，切换标签时不重建；
+        // 下面只换内容区域（视频网格 / 动态列表）。
+        // （早先每个标签的列表里各带一份头，切换时整个滚动视图销毁重建，头部先以 0 高度出现再撑开，页面整体跳动。）
+        VStack(spacing: 0) {
+            headerBar
+            Divider().opacity(0.6)
+            Group {
+                switch model.tab {
+                case .videos: videosPage
+                case .dynamics: dynamicsPage
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(AppTheme.background)
         .task { await model.load() }
@@ -52,40 +60,26 @@ struct UserView: View {
         } message: { Text(model.relationMessage ?? "") }
     }
 
-    // MARK: - 投稿视频
+    // MARK: - 固定头部
 
-    private var videosPage: some View {
-        ZStack {
-            VideoGrid(
-                videos: model.videos,
-                header: AnyView(VStack(alignment: .leading, spacing: 14) { profileBlock; videoControls }
-                    .padding(.horizontal, VideoGridMetrics.horizontalInset)
-                    .padding(.top, 8).padding(.bottom, 4)),
-                onNearEnd: { Task { await model.loadMoreVideosIfNeeded(current: model.videos.last ?? emptyVideo) } }
-            )
-            .ignoresSafeArea(.container, edges: .top)
-            GridStatus(
-                isEmpty: model.videos.isEmpty,
-                isLoading: model.isLoadingVideos,
-                errorMessage: model.videosError,
-                emptySymbol: "play.rectangle",
-                emptyText: model.videoKeyword.isEmpty ? "TA 还没有投稿" : "TA 的投稿里没有匹配「\(model.videoKeyword)」的内容",
-                retry: { Task { await model.loadVideos(reset: true) } }
-            )
-            // 资料块占据顶部，状态信息放在它下面，不盖住资料。
-            .padding(.top, 190)
+    private var headerBar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            profileBlock
+            HStack(spacing: 12) {
+                tabPicker
+                Spacer(minLength: 12)
+                if model.tab == .videos { videoControls }
+            }
         }
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// `loadMoreVideosIfNeeded(current:)` 要一个当前卡片；网格只在滚到底时回调，这里取最后一张即可。
-    private var emptyVideo: Video {
-        Video(id: "", title: "", creator: "", views: "", published: "", duration: "", thumbnailURL: nil, ownerID: nil)
-    }
-
+    /// 投稿视频的搜索和排序（只在「投稿视频」标签下出现，放在标签条同一行右侧）。
     private var videoControls: some View {
-        HStack(spacing: 12) {
-            tabPicker
-            Spacer(minLength: 12)
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("在 TA 的投稿中搜索", text: $videoKeywordInput)
@@ -115,17 +109,32 @@ struct UserView: View {
         }
     }
 
-    // MARK: - 动态
+    // MARK: - 内容：投稿视频
+
+    private var videosPage: some View {
+        ZStack {
+            VideoGrid(
+                videos: model.videos,
+                onNearEnd: { Task { if let last = model.videos.last { await model.loadMoreVideosIfNeeded(current: last) } } }
+            )
+            GridStatus(
+                isEmpty: model.videos.isEmpty,
+                isLoading: model.isLoadingVideos,
+                errorMessage: model.videosError,
+                emptySymbol: "play.rectangle",
+                emptyText: model.videoKeyword.isEmpty ? "TA 还没有投稿" : "TA 的投稿里没有匹配「\(model.videoKeyword)」的内容",
+                retry: { Task { await model.loadVideos(reset: true) } }
+            )
+        }
+    }
+
+    // MARK: - 内容：动态
 
     private var dynamicsPage: some View {
         ZStack {
             TimelineList(
                 items: model.dynamics,
                 columnWidth: columnWidth,
-                header: AnyView(VStack(alignment: .leading, spacing: 14) {
-                    profileBlock
-                    HStack { tabPicker; Spacer() }
-                }.padding(.top, 8).padding(.bottom, 6)),
                 signature: { [model] item in
                     var h = Hasher()
                     h.combine(model.isLiked(item)); h.combine(model.likeCount(item))
@@ -144,7 +153,6 @@ struct UserView: View {
                 },
                 onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } }
             )
-            .ignoresSafeArea(.container, edges: .top)
             GridStatus(
                 isEmpty: model.dynamics.isEmpty,
                 isLoading: model.isLoadingDynamics,
@@ -153,7 +161,6 @@ struct UserView: View {
                 emptyText: "TA 还没有发过动态",
                 retry: { Task { await model.loadDynamics(reset: true) } }
             )
-            .padding(.top, 190)
         }
     }
 
@@ -171,8 +178,8 @@ struct UserView: View {
     @ViewBuilder private var profileBlock: some View {
         if let profile = model.profile {
             HStack(alignment: .center, spacing: 16) {
-                CachedAsyncImage.avatar(url: secureURL(profile.face), pointSize: 72)
-                    .frame(width: 72, height: 72)
+                CachedAsyncImage.avatar(url: secureURL(profile.face), pointSize: 60)
+                    .frame(width: 60, height: 60)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(Color.primary.opacity(0.1), lineWidth: 1))
 
@@ -203,7 +210,7 @@ struct UserView: View {
                 followButton
             }
         } else if model.isLoading {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 72)
+            ProgressView().frame(maxWidth: .infinity, minHeight: 60)
         } else if let error = model.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
         }
