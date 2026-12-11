@@ -60,6 +60,12 @@ enum DebugCommands {
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()
+        case "user":        // arg: mid
+            if let mid = Int64(arg) { state.openUser(mid) }
+        case "video":       // arg: bvid
+            state.openVideo(arg)
+        case "tab":         // arg: videos | dynamics（UP 主主页）
+            NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugTab"), object: arg)
         case "settings":
             controller.showSettings()
         case "refresh":

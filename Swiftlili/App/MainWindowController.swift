@@ -260,7 +260,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     /// 与菜单栏、页面共用同一份 `appState`；这里只把状态写到 AppKit 控件上。
     private func refresh() {
         let page = appState.selection
-        if window.title != page.title { window.title = page.title }
+        let title = appState.titleOverride ?? page.title
+        if window.title != title { window.title = title }
 
         // 增减页面专属的工具栏项（NSToolbarItem.isHidden 需要 macOS 15，所以用 insert/remove）。
         syncToolbarItems()

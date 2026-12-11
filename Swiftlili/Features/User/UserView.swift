@@ -1,322 +1,153 @@
 import SwiftUI
 
+/// UP 主主页。
+///
+/// 这一页只做三件事：知道 TA 是谁、能关注、浏览 TA 的投稿和动态。
+/// - 资料块在最上面（头像、名字、等级 / 认证、签名、粉丝与关注、充电标识、关注按钮）。
+/// - 标签、排序、搜索全部用系统控件（分段控件、菜单、搜索框样式的输入框），不再手绘。
+/// - 「投稿视频」：资料块 + 控件是网格的页头，下面是和首页同一套的视频网格。
+/// - 「动态」：和「动态」页同一条 680pt 阅读列。
 struct UserView: View {
     @StateObject private var model: UserViewModel
     @State private var commentTarget: DynamicItem?
     /// 搜索框的输入值。与模型里的 `videoKeyword` 分开：输入过程中不该每敲一个字就打接口。
     @State private var videoKeywordInput = ""
     @EnvironmentObject private var appState: AppState
-    private let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: Metrics.cardSpacing)]
+
+    private let columnWidth: CGFloat = 680
+
     init(mid: Int64) { _model = StateObject(wrappedValue: UserViewModel(mid: mid)) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let profile = model.profile {
-                    header(profile)
-                } else if model.isLoading {
-                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
-                }
-
-                // 标签页：用户明确说「动态和投稿视频」是主要的，其余次要。
-                if model.profile != nil {
-                    tabBar
-                }
-
-                switch model.tab {
-                case .videos: videosSection
-                case .dynamics: dynamicsSection
-                }
-
-                if let error = model.errorMessage {
-                    Text(error).font(.system(size: 13)).foregroundStyle(.red)
-                }
+        Group {
+            switch model.tab {
+            case .videos: videosPage
+            case .dynamics: dynamicsPage
             }
-            .padding(Metrics.pagePadding)
         }
         .background(AppTheme.background)
         .task { await model.load() }
+        .onReceive(model.$profile) { appState.titleOverride = $0?.name }
+        .onDisappear { appState.titleOverride = nil }
         .task(id: model.tab) {
             if model.tab == .dynamics { await model.loadDynamicsIfNeeded() }
         }
-        .sheet(item: $commentTarget) { item in
-            DynamicCommentsSheet(item: item)
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("SwiftliliDebugTab"))) { note in
+            if let raw = note.object as? String, let tab = UserViewModel.Tab(rawValue: raw) { model.tab = tab }
         }
+        #endif
+        .sheet(item: $commentTarget) { item in DynamicCommentsSheet(item: item) }
         .alert("提示", isPresented: Binding(
             get: { model.dynamicActionMessage != nil },
             set: { if !$0 { model.dynamicActionMessage = nil } }
         )) {
             Button("好", role: .cancel) { model.dynamicActionMessage = nil }
-        } message: {
-            Text(model.dynamicActionMessage ?? "")
-        }
+        } message: { Text(model.dynamicActionMessage ?? "") }
         .alert("提示", isPresented: Binding(
             get: { model.relationMessage != nil },
             set: { if !$0 { model.relationMessage = nil } }
         )) {
             Button("好", role: .cancel) { model.relationMessage = nil }
-        } message: {
-            Text(model.relationMessage ?? "")
-        }
-    }
-
-    // MARK: - 头部
-
-    @ViewBuilder
-    private func header(_ profile: UserProfile) -> some View {
-        HStack(alignment: .center, spacing: 20) {
-            CachedAsyncImage(url: secureURL(profile.face))
-                .frame(width: 84, height: 84)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(AppTheme.separator.opacity(0.9), lineWidth: 1))
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(profile.name)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineLimit(1)
-                    if profile.level > 0 {
-                        Text("LV\(profile.level)")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .frame(height: 16)
-                            .background(Color.biliPink, in: Capsule())
-                    }
-                    if let role = profile.officialRoleTitle {
-                        Text(role)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(Color.biliPink)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .frame(height: 18)
-                            .background(Color.biliPink.opacity(0.12), in: Capsule())
-                    }
-                }
-
-                Text(profile.sign.isEmpty ? "这个人很神秘，什么都没有写" : profile.sign)
-                    .font(.system(size: 13))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineSpacing(3)
-                    .lineLimit(2)
-
-                HStack(spacing: 18) {
-                    if let stat = model.stat {
-                        statItem(Formatters.count(stat.follower), "粉丝")
-                        statItem(Formatters.count(stat.following), "关注")
-                    }
-                    // 充电：只在确实开通时显示。实测未开通时 `total=0` 且 `user_card={}`，
-                    // 而两个信号在个别账号上会互相矛盾，所以不显示"未开通"这种结论。
-                    if let upower = model.upower, upower.isChargingEnabled {
-                        HStack(spacing: 4) {
-                            Image(systemName: "bolt.fill").font(.system(size: 10))
-                            Text(chargingText(upower)).font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(Color.biliPink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 20)
-                        .background(Color.biliPink.opacity(0.10), in: Capsule())
-                        .help(upower.isHighTier ? "已开通高档充电" : "已开通充电")
-                    }
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            followButton
-        }
-        .padding(.bottom, 4)
-    }
-
-    /// 数字加粗、说明文字淡一档：「447.6万 粉丝」。
-    private func statItem(_ value: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(value)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.primaryText)
-                .monospacedDigit()
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.secondaryText)
-        }
-    }
-
-    /// 标签条：下划线式，与视频页右侧栏的标签同一个样式；整条宽度，下面一条分隔线。
-    private var tabBar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 28) {
-                ForEach(UserViewModel.Tab.allCases) { tab in
-                    let isSelected = model.tab == tab
-                    Button {
-                        model.tab = tab
-                    } label: {
-                        VStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            Text(tab.title)
-                                .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? AppTheme.primaryText : AppTheme.secondaryText)
-                            Spacer(minLength: 0)
-                            Capsule()
-                                .fill(isSelected ? Color.biliPink : Color.clear)
-                                .frame(height: 3)
-                        }
-                        .frame(height: 42)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                Spacer(minLength: 0)
-            }
-            Divider()
-        }
-    }
-
-    /// 关注 / 取关。**不给自己显示**（点了也会被服务端拒：`22001 不能关注自己`）。
-    @ViewBuilder
-    private var followButton: some View {
-        if appState.user?.id != model.mid {
-            let isFollowing = model.relation?.isFollowing ?? false
-            Button {
-                Task { await model.toggleFollow() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isFollowing ? "checkmark" : "plus")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(isFollowing ? "已关注" : "关注")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(isFollowing ? AppTheme.secondaryText : .white)
-                .frame(width: 96, height: 36)
-                .background(
-                    isFollowing ? AppTheme.hover : Color.biliPink,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().stroke(
-                        isFollowing ? AppTheme.separator.opacity(0.8) : Color.clear,
-                        lineWidth: 1
-                    )
-                )
-            }
-            .buttonStyle(.plain)
-            .pointerCursor()
-            .disabled(model.isUpdatingRelation)
-            .help(isFollowing ? "取消关注" : "关注")
-        }
+        } message: { Text(model.relationMessage ?? "") }
     }
 
     // MARK: - 投稿视频
 
-    @ViewBuilder
-    private var videosSection: some View {
-        HStack(spacing: 14) {
-            // 在**这个 UP 主的投稿内**搜索（服务端过滤，走 arc/search 的 keyword 参数）
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryText)
+    private var videosPage: some View {
+        ZStack {
+            VideoGrid(
+                videos: model.videos,
+                header: AnyView(VStack(alignment: .leading, spacing: 14) { profileBlock; videoControls }
+                    .padding(.horizontal, VideoGridMetrics.horizontalInset)
+                    .padding(.top, 8).padding(.bottom, 4)),
+                onNearEnd: { Task { await model.loadMoreVideosIfNeeded(current: model.videos.last ?? emptyVideo) } }
+            )
+            .ignoresSafeArea(.container, edges: .top)
+            GridStatus(
+                isEmpty: model.videos.isEmpty,
+                isLoading: model.isLoadingVideos,
+                errorMessage: model.videosError,
+                emptySymbol: "play.rectangle",
+                emptyText: model.videoKeyword.isEmpty ? "TA 还没有投稿" : "TA 的投稿里没有匹配「\(model.videoKeyword)」的内容",
+                retry: { Task { await model.loadVideos(reset: true) } }
+            )
+            // 资料块占据顶部，状态信息放在它下面，不盖住资料。
+            .padding(.top, 190)
+        }
+    }
+
+    /// `loadMoreVideosIfNeeded(current:)` 要一个当前卡片；网格只在滚到底时回调，这里取最后一张即可。
+    private var emptyVideo: Video {
+        Video(id: "", title: "", creator: "", views: "", published: "", duration: "", thumbnailURL: nil, ownerID: nil)
+    }
+
+    private var videoControls: some View {
+        HStack(spacing: 12) {
+            tabPicker
+            Spacer(minLength: 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("在 TA 的投稿中搜索", text: $videoKeywordInput)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
                     .onSubmit { Task { await model.searchVideos(keyword: videoKeywordInput) } }
                 if !videoKeywordInput.isEmpty {
                     Button {
                         videoKeywordInput = ""
                         Task { await model.searchVideos(keyword: "") }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppTheme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .help("清空搜索")
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空搜索")
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(AppTheme.hover, in: Capsule())
-            .overlay(Capsule().stroke(AppTheme.separator.opacity(0.6), lineWidth: 1))
-            .frame(maxWidth: 300)
+            .padding(.horizontal, 10)
+            .frame(width: 220, height: 28)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-            Spacer(minLength: 0)
-
-            // 排序：与评论区的排序切换同一个样式（胶囊分段，选中为品牌粉）。
-            HStack(spacing: 4) {
-                ForEach(UserVideoOrder.allCases) { order in
-                    let isSelected = model.videoOrder == order
-                    Button {
-                        guard !isSelected else { return }
-                        Task { await model.changeVideoOrder(order) }
-                    } label: {
-                        Text(order.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : AppTheme.secondaryText)
-                            .padding(.horizontal, 13)
-                            .frame(height: 28)
-                            .background(isSelected ? Color.biliPink : Color.clear, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                }
+            Picker("排序", selection: Binding(
+                get: { model.videoOrder },
+                set: { order in Task { await model.changeVideoOrder(order) } }
+            )) {
+                ForEach(UserVideoOrder.allCases) { Text($0.title).tag($0) }
             }
-            .padding(3)
-            .background(AppTheme.hover, in: Capsule())
-        }
-
-        if model.videos.isEmpty, model.isLoadingVideos {
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
-        } else if model.videos.isEmpty, !model.videoKeyword.isEmpty {
-            Text("TA 的投稿里没有匹配「\(model.videoKeyword)」的内容")
-                .font(.system(size: 13))
-                .foregroundStyle(AppTheme.secondaryText)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 30)
-        } else {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                ForEach(model.videos) { video in
-                    VideoCard(video: video)
-                        .onAppear {
-                            guard video.id == model.videos.last?.id else { return }
-                            Task { await model.loadMoreVideosIfNeeded(current: video) }
-                        }
-                }
-            }
-        }
-        if model.isLoadingVideos, !model.videos.isEmpty {
-            ProgressView().frame(maxWidth: .infinity).padding()
-        }
-        if let error = model.videosError {
-            Button {
-                Task { await model.loadVideos(reset: true) }
-            } label: {
-                Label("\(error)，点击重试", systemImage: "exclamationmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.red)
-            }
-            .buttonStyle(.plain)
-            .pointerCursor()
+            .labelsHidden()
+            .fixedSize()
         }
     }
 
-    // MARK: - TA 的动态
+    // MARK: - 动态
 
-    @ViewBuilder
-    private var dynamicsSection: some View {
+    private var dynamicsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                profileBlock
+                HStack { tabPicker; Spacer() }
+                dynamicsList
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .frame(maxWidth: columnWidth)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder private var dynamicsList: some View {
         if model.isLoadingDynamics, model.dynamics.isEmpty {
             ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
         } else if model.dynamics.isEmpty {
-            Text(model.dynamicsError ?? "TA 还没有发过动态")
-                .font(.system(size: 13))
-                .foregroundStyle(AppTheme.secondaryText)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
+            VStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
+                Text(model.dynamicsError == nil ? "TA 还没有发过动态" : "加载失败").font(.headline)
+                if let error = model.dynamicsError {
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                    Button("重试") { Task { await model.loadDynamics(reset: true) } }.buttonStyle(.borderedProminent)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 50)
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
+                Divider()
                 ForEach(Array(model.dynamics.enumerated()), id: \.element.id) { index, item in
                     DynamicCard(
                         item: item,
@@ -326,18 +157,110 @@ struct UserView: View {
                         onLike: { Task { await model.toggleDynamicLike(item) } },
                         onComment: { commentTarget = item }
                     )
-                    .padding(.vertical, 22)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 18)
                     .onAppear {
                         guard item.id == model.dynamics.last?.id else { return }
                         Task { await model.loadMoreDynamicsIfNeeded(current: item) }
                     }
-                    if index < model.dynamics.count - 1 {
-                        Divider().padding(.leading, 60)
-                    }
+                    if index < model.dynamics.count - 1 { Divider() }
+                }
+                if model.isLoadingDynamics {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 20)
                 }
             }
-            if model.isLoadingDynamics { ProgressView().frame(maxWidth: .infinity).padding() }
+        }
+    }
+
+    // MARK: - 资料块（两个标签共用）
+
+    private var tabPicker: some View {
+        Picker("内容", selection: $model.tab) {
+            ForEach(UserViewModel.Tab.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 180)
+    }
+
+    @ViewBuilder private var profileBlock: some View {
+        if let profile = model.profile {
+            HStack(alignment: .center, spacing: 16) {
+                CachedAsyncImage.avatar(url: secureURL(profile.face), pointSize: 72)
+                    .frame(width: 72, height: 72)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Color.primary.opacity(0.1), lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(profile.name).font(.system(size: 20, weight: .semibold)).lineLimit(1)
+                        if profile.level > 0 { tag("LV\(profile.level)", tinted: true) }
+                        if let role = profile.officialRoleTitle { tag(role, tinted: false) }
+                    }
+                    Text(profile.sign.isEmpty ? "这个人很神秘，什么都没有写" : profile.sign)
+                        .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
+                    HStack(spacing: 16) {
+                        if let stat = model.stat {
+                            statItem(Formatters.count(stat.follower), "粉丝")
+                            statItem(Formatters.count(stat.following), "关注")
+                        }
+                        // 充电：只在确实开通时显示。实测未开通时 `total=0` 且 `user_card={}`，
+                        // 而两个信号在个别账号上会互相矛盾，所以不显示"未开通"这种结论。
+                        if let upower = model.upower, upower.isChargingEnabled {
+                            Label(chargingText(upower), systemImage: "bolt.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .help(upower.isHighTier ? "已开通高档充电" : "已开通充电")
+                        }
+                    }
+                }
+                Spacer(minLength: 12)
+                followButton
+            }
+        } else if model.isLoading {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 72)
+        } else if let error = model.errorMessage {
+            Text(error).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func tag(_ text: String, tinted: Bool) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(tinted ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 7)
+            .frame(height: 18)
+            .background((tinted ? Color.accentColor : Color.primary).opacity(0.10), in: Capsule())
+    }
+
+    /// 数字加粗、说明淡一档：「447.6万 粉丝」。
+    private func statItem(_ value: String, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 关注 / 取关。**不给自己显示**（点了也会被服务端拒：`22001 不能关注自己`）。
+    /// 未关注是主操作（强调色实心）；已关注是次要状态（描边按钮）。
+    @ViewBuilder private var followButton: some View {
+        if appState.user?.id != model.mid {
+            let isFollowing = model.relation?.isFollowing ?? false
+            Group {
+                if isFollowing {
+                    Button { Task { await model.toggleFollow() } } label: {
+                        Label("已关注", systemImage: "checkmark").frame(width: 76)
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button { Task { await model.toggleFollow() } } label: {
+                        Label("关注", systemImage: "plus").frame(width: 76)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .controlSize(.large)
+            .disabled(model.isUpdatingRelation)
+            .help(isFollowing ? "取消关注" : "关注")
         }
     }
 
@@ -349,9 +272,6 @@ struct UserView: View {
     }
 
     private func secureURL(_ value: String) -> URL? {
-        let normalized = value.hasPrefix("//")
-            ? "https:\(value)"
-            : value.replacingOccurrences(of: "http://", with: "https://")
-        return URL(string: normalized)
+        URL(string: value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://"))
     }
 }

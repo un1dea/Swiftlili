@@ -184,12 +184,9 @@ private struct DynamicAttachments: View {
                     .font(.system(size: 14, weight: .medium))
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
-                HStack(spacing: 10) {
-                    Label(archive.stat.play, systemImage: "play.fill")
-                    Label(archive.stat.danmaku, systemImage: "text.bubble")
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                Text("\(archive.stat.play) 播放 · \(archive.stat.danmaku) 弹幕")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: 440, alignment: .leading)
             .contentShape(Rectangle())
