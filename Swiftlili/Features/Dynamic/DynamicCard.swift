@@ -201,21 +201,31 @@ private struct DynamicAttachments: View {
 }
 
 /// 图片宫格。1 张：一张较大的图；2 或 4 张：两列；其余：三列。最多显示 9 张。
+/// 点任意一张打开窗口内的图片浏览层（`ImageLightbox`），带上这条动态的**全部**图片，可以左右切换。
 private struct PictureGrid: View {
     let urls: [URL]
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         let shown = Array(urls.prefix(9))
         let columns = shown.count == 1 ? 1 : (shown.count == 2 || shown.count == 4 ? 2 : 3)
         let maxWidth: CGFloat = columns == 1 ? 360 : (columns == 2 ? 320 : 440)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, url in
-                Color.clear
-                    .aspectRatio(columns == 1 ? 4.0 / 3.0 : 1, contentMode: .fit)
-                    .overlay {
-                        CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            ForEach(Array(shown.enumerated()), id: \.offset) { index, url in
+                Button {
+                    appState.lightbox = LightboxState(urls: urls, index: index)
+                } label: {
+                    Color.clear
+                        .aspectRatio(columns == 1 ? 4.0 / 3.0 : 1, contentMode: .fit)
+                        .overlay {
+                            CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("查看图片")
+                .accessibilityLabel("图片 \(index + 1)，共 \(urls.count) 张，点按查看")
             }
         }
         .frame(maxWidth: maxWidth, alignment: .leading)
