@@ -45,7 +45,7 @@ struct CommentsView: View {
                 CommentList(
                     rows: model.displayComments.map(rowInput(for:)),
                     header: AnyView(composer(placeholder: appState.user == nil ? "登录后参与评论" : "友善地发表一条评论…",
-                                             button: "发表评论", height: 72, replyingTo: nil)
+                                             button: "发表评论", height: 56, replyingTo: nil)
                         .padding(.horizontal, rowInset).padding(.top, 4).padding(.bottom, 10)),
                     actions: actions,
                     composer: { target in

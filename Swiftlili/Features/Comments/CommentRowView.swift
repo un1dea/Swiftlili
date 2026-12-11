@@ -140,7 +140,7 @@ final class CommentRowView: NSView {
             f.color.nsColor.setFill()
             NSBezierPath(roundedRect: f.rect, xRadius: f.radius, yRadius: f.radius).fill()
         }
-        CommentColor.separator.nsColor.withAlphaComponent(0.35).setFill()
+        CommentColor.separator.nsColor.withAlphaComponent(0.55).setFill()
         for line in l.lines { line.fill() }
 
         if let a = l.avatar { drawImage(a, circle: true, ctx: ctx, l) }

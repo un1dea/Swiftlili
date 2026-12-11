@@ -47,7 +47,7 @@ enum CommentColor {
         case .secondary: return .secondaryLabelColor
         case .tertiary: return .tertiaryLabelColor
         case .accent: return .controlAccentColor
-        case .boxFill: return NSColor.labelColor.withAlphaComponent(0.055)
+        case .boxFill: return NSColor.labelColor.withAlphaComponent(0.04)
         case .cardFill: return NSColor.labelColor.withAlphaComponent(0.07)
         case .separator: return .separatorColor
         case .imagePlaceholder: return .quaternaryLabelColor
@@ -88,11 +88,13 @@ final class CommentRowLayout {
 
     // MARK: 常量
 
-    static let inset: CGFloat = 14
-    static let avatarSize: CGFloat = 32
+    static let inset: CGFloat = 16
+    static let avatarSize: CGFloat = 34
+    static let replyAvatarSize: CGFloat = 22
     static let textX: CGFloat = inset + avatarSize + 10
     static let composerHeight: CGFloat = 118
     private static let regex = try? NSRegularExpression(pattern: "\\[[^\\[\\]]+\\]")
+    private static let replyPrefix = try? NSRegularExpression(pattern: "^回复 @[^:：]+[:：]")
 
     // MARK: 构建
 
@@ -100,44 +102,35 @@ final class CommentRowLayout {
         let l = CommentRowLayout()
         l.width = width
         let textW = max(width - textX - inset, 60)
+        var y: CGFloat = 16
 
-        if let url = secureURL(input.root.member.avatar) {
-            l.avatar = ImageItem(url: url, rect: CGRect(x: inset, y: 14, width: avatarSize, height: avatarSize),
-                                 radius: avatarSize / 2, pixelSize: Int(avatarSize * 3))
-            if let mid = Int64(input.root.member.mid), mid > 0 {
-                l.hits.append((l.avatar!.rect, .user(input.root.member.mid)))
-            }
-        }
-
-        var y: CGFloat = 14
-        l.block(input.root, input: input, isReply: false, x: textX, w: textW, y: &y)
-        y += 10
+        l.block(input.root, input: input, isReply: false, x: textX, w: textW, y: &y,
+                avatarRect: CGRect(x: inset, y: 16, width: avatarSize, height: avatarSize))
+        y += 12
 
         if !input.replies.isEmpty {
             let boxTop = y
-            let pad: CGFloat = 10
-            y += 4
+            let pad: CGFloat = 12
+            y += 12
             for (i, reply) in input.replies.enumerated() {
-                l.block(reply, input: input, isReply: true, x: textX + pad, w: textW - pad * 2, y: &y)
-                if i < input.replies.count - 1 {
-                    y += 6
-                    l.lines.append(CGRect(x: textX + pad, y: y, width: textW - pad * 2, height: 1))
-                    y += 7
-                }
+                let ax = textX + pad
+                l.block(reply, input: input, isReply: true, x: ax + replyAvatarSize + 8, w: textW - pad * 2 - replyAvatarSize - 8, y: &y,
+                        avatarRect: CGRect(x: ax, y: y, width: replyAvatarSize, height: replyAvatarSize))
+                if i < input.replies.count - 1 { y += 14 }
             }
-            y += 6
+            y += 12
             l.fills.append(FillItem(rect: CGRect(x: textX, y: boxTop, width: textW, height: y - boxTop), radius: 10, color: .boxFill))
-            y += 6
+            y += 8
         }
 
         if let title = input.moreTitle {
-            let text = input.isLoadingMore ? "正在加载…" : "\(title) ›"
+            let text = input.isLoadingMore ? "正在加载…" : "\(title)  ›"
             let s = NSAttributedString(string: text, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: CommentColor.accent.nsColor])
-            let rect = CGRect(x: textX, y: y, width: textW, height: 18)
+                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: CommentColor.accent.nsColor])
+            let rect = CGRect(x: textX, y: y, width: textW, height: 20)
             l.texts.append(TextItem(string: s, rect: rect))
-            if !input.isLoadingMore { l.hits.append((rect, .more(input.root))) }
-            y += 22
+            if !input.isLoadingMore { l.hits.append((rect.insetBy(dx: -4, dy: -2), .more(input.root))) }
+            y += 24
         }
 
         if input.composerFor != nil {
@@ -146,30 +139,40 @@ final class CommentRowLayout {
             y += composerHeight + 4
         }
 
-        y += 10
+        y += 14
         l.height = ceil(y)
-        l.lines.append(CGRect(x: inset, y: l.height - 1, width: width - inset * 2, height: 1))
+        // 行与行之间一条很淡的分隔线，从文字列起始画起（不压头像）。
+        l.lines.append(CGRect(x: textX, y: l.height - 0.5, width: width - textX - inset, height: 0.5))
         return l
     }
 
     // MARK: 一条评论（根或回复）
 
-    private func block(_ c: Comment, input: CommentRowInput, isReply: Bool, x: CGFloat, w: CGFloat, y: inout CGFloat) {
-        // 昵称
-        let nameFont = NSFont.systemFont(ofSize: isReply ? 12 : 12.5, weight: .medium)
-        let name = NSAttributedString(string: c.member.uname, attributes: [.font: nameFont, .foregroundColor: CommentColor.secondary.nsColor])
-        let nameRect = CGRect(x: x, y: y, width: w, height: 16)
-        texts.append(TextItem(string: name, rect: nameRect))
-        if isReply, let mid = Int64(c.member.mid), mid > 0 {
-            let nameW = min(ceil(name.size().width), w)
-            hits.append((CGRect(x: x, y: y, width: nameW, height: 16), .user(c.member.mid)))
+    private func block(_ c: Comment, input: CommentRowInput, isReply: Bool, x: CGFloat, w: CGFloat, y: inout CGFloat, avatarRect: CGRect) {
+        if let url = Self.secureURL(c.member.avatar) {
+            let item = ImageItem(url: url, rect: avatarRect, radius: avatarRect.width / 2, pixelSize: Int(avatarRect.width * 3))
+            if isReply { images.append(item) } else { avatar = item }
+            if let mid = Int64(c.member.mid), mid > 0 { hits.append((avatarRect, .user(c.member.mid))) }
         }
-        y += 20
+
+        // 昵称（半粗、主色）+ 时间（三级灰），同一行。
+        let nameFont = NSFont.systemFont(ofSize: isReply ? 12 : 13, weight: .semibold)
+        let name = NSAttributedString(string: c.member.uname, attributes: [.font: nameFont, .foregroundColor: CommentColor.label.nsColor])
+        let nameW = min(ceil(name.size().width), w)
+        let nameRect = CGRect(x: x, y: y, width: nameW, height: 17)
+        texts.append(TextItem(string: name, rect: nameRect))
+        if let mid = Int64(c.member.mid), mid > 0 { hits.append((nameRect.insetBy(dx: -2, dy: -2), .user(c.member.mid))) }
+        let time = Self.timeText(c)
+        if !time.isEmpty, nameW + 10 < w {
+            let t = NSAttributedString(string: time, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: CommentColor.tertiary.nsColor])
+            texts.append(TextItem(string: t, rect: CGRect(x: x + nameW + 8, y: y + 2, width: w - nameW - 8, height: 14)))
+        }
+        y += 21
 
         // 正文
         if !c.content.message.isEmpty {
-            let font = NSFont.systemFont(ofSize: isReply ? 13 : 14)
-            let attr = Self.messageString(c, font: font, into: &attachments)
+            let font = NSFont.systemFont(ofSize: isReply ? 12.5 : 13)
+            let attr = Self.messageString(c, font: font, isReply: isReply, into: &attachments)
             let h = Self.measure(attr, width: w)
             let rect = CGRect(x: x, y: y, width: w, height: h)
             texts.append(TextItem(string: attr, rect: rect))
@@ -182,24 +185,24 @@ final class CommentRowLayout {
             Self.secureURL(p.source).map { (p, $0) }
         }
         if !urls.isEmpty {
-            let aw = min(320, w)
+            let aw = min(300, w)
             if urls.count == 1, let (p, url) = urls.first {
-                let h: CGFloat = (p.width > 0 && p.height > 0) ? min(220, max(120, aw * CGFloat(p.height) / CGFloat(p.width))) : 180
+                let h: CGFloat = (p.width > 0 && p.height > 0) ? min(200, max(110, aw * CGFloat(p.height) / CGFloat(p.width))) : 170
                 let rect = CGRect(x: x, y: y, width: aw, height: h)
                 images.append(ImageItem(url: url, rect: rect, radius: 8, pixelSize: Int(max(aw, h) * 2)))
                 hits.append((rect, .picture(url)))
-                y += h + 6
+                y += h + 8
             } else {
-                let gap: CGFloat = 6
-                let cols = max(1, min(3, Int((aw + gap) / 96)))
-                let cw = floor((aw - CGFloat(cols - 1) * gap) / CGFloat(cols)), ch = cw * 0.78
+                let gap: CGFloat = 4
+                let cols = max(1, min(3, Int((aw + gap) / 90)))
+                let cw = floor((aw - CGFloat(cols - 1) * gap) / CGFloat(cols)), ch = cw
                 for (i, (_, url)) in urls.enumerated() {
                     let r = CGRect(x: x + CGFloat(i % cols) * (cw + gap), y: y + CGFloat(i / cols) * (ch + gap), width: cw, height: ch)
-                    images.append(ImageItem(url: url, rect: r, radius: 8, pixelSize: Int(cw * 2)))
+                    images.append(ImageItem(url: url, rect: r, radius: 6, pixelSize: Int(cw * 2)))
                     hits.append((r, .picture(url)))
                 }
                 let rows = (urls.count + cols - 1) / cols
-                y += CGFloat(rows) * ch + CGFloat(rows - 1) * gap + 6
+                y += CGFloat(rows) * ch + CGFloat(rows - 1) * gap + 8
             }
         }
 
@@ -207,46 +210,44 @@ final class CommentRowLayout {
         if let cvid = c.noteCVID, cvid != "0", !cvid.isEmpty {
             let rect = CGRect(x: x, y: y, width: min(w, 280), height: 44)
             fills.append(FillItem(rect: rect, radius: 9, color: .cardFill))
-            symbols.append(SymbolItem(name: "note.text", rect: CGRect(x: rect.minX + 10, y: rect.minY + 13, width: 18, height: 18), color: .accent))
+            symbols.append(SymbolItem(name: "note.text", rect: CGRect(x: rect.minX + 11, y: rect.minY + 13, width: 18, height: 18), color: .accent))
             let title = NSAttributedString(string: input.isLoadingNote ? "正在打开笔记…" : "视频笔记", attributes: [
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: CommentColor.label.nsColor])
             let sub = NSAttributedString(string: "点击查看完整笔记", attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: CommentColor.secondary.nsColor])
-            texts.append(TextItem(string: title, rect: CGRect(x: rect.minX + 36, y: rect.minY + 6, width: rect.width - 46, height: 16)))
-            texts.append(TextItem(string: sub, rect: CGRect(x: rect.minX + 36, y: rect.minY + 23, width: rect.width - 46, height: 14)))
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CommentColor.secondary.nsColor])
+            texts.append(TextItem(string: title, rect: CGRect(x: rect.minX + 38, y: rect.minY + 6, width: rect.width - 48, height: 16)))
+            texts.append(TextItem(string: sub, rect: CGRect(x: rect.minX + 38, y: rect.minY + 23, width: rect.width - 48, height: 14)))
             if !input.isLoadingNote { hits.append((rect, .note(cvid: cvid, fallback: c.content.message))) }
             y += 52
         }
 
-        // 时间 · 回复 · 点赞 · 删除
+        // 操作：点赞（图标 + 数字）· 回复 · 删除。每项高 22pt，点击区域比文字大。
         var cx = x
-        let metaFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        func put(_ text: String, color: CommentColor, hit: CommentHit?) {
-            let s = NSAttributedString(string: text, attributes: [.font: metaFont, .foregroundColor: color.nsColor])
-            let tw = ceil(s.size().width)
-            let rect = CGRect(x: cx, y: y, width: tw, height: 18)
-            texts.append(TextItem(string: s, rect: rect))
-            if let hit { hits.append((rect.insetBy(dx: -4, dy: -3), hit)) }
-            cx += tw + 16
-        }
-        let time = Self.timeText(c)
-        if !time.isEmpty { put(time, color: .secondary, hit: nil) }
+        let metaFont = NSFont.systemFont(ofSize: 11.5)
         let busy = input.working.contains(c.rpid)
-        put("回复", color: .secondary, hit: busy ? nil : .reply(c))
-        // 点赞：图标 + 数字
         let liked = c.action == 1
         let likeColor: CommentColor = liked ? .accent : .secondary
-        let count = c.like > 0 ? Formatters.count(c.like) : ""
+        let count = c.like > 0 ? Formatters.count(c.like) : "赞"
         let countAttr = NSAttributedString(string: count, attributes: [.font: metaFont, .foregroundColor: likeColor.nsColor])
-        let cw = count.isEmpty ? 0 : ceil(countAttr.size().width)
-        let likeRect = CGRect(x: cx, y: y, width: 14 + (count.isEmpty ? 0 : 4 + cw), height: 18)
+        let cw = ceil(countAttr.size().width)
+        let likeRect = CGRect(x: cx, y: y, width: 16 + 4 + cw, height: 22)
         symbols.append(SymbolItem(name: liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                                  rect: CGRect(x: cx, y: y + 2, width: 14, height: 14), color: likeColor))
-        if !count.isEmpty { texts.append(TextItem(string: countAttr, rect: CGRect(x: cx + 18, y: y, width: cw, height: 18))) }
-        if !busy { hits.append((likeRect.insetBy(dx: -4, dy: -3), .like(c))) }
-        cx += likeRect.width + 16
-        if let mid = input.userMID, c.member.mid == mid { put("删除", color: .secondary, hit: busy ? nil : .delete(c)) }
-        y += 18
+                                  rect: CGRect(x: cx, y: y + 4, width: 14, height: 14), color: likeColor))
+        texts.append(TextItem(string: countAttr, rect: CGRect(x: cx + 19, y: y + 3, width: cw + 2, height: 16)))
+        if !busy { hits.append((likeRect.insetBy(dx: -6, dy: -2), .like(c))) }
+        cx += likeRect.width + 18
+
+        func put(_ text: String, hit: CommentHit?) {
+            let s = NSAttributedString(string: text, attributes: [.font: metaFont, .foregroundColor: CommentColor.secondary.nsColor])
+            let tw = ceil(s.size().width)
+            let rect = CGRect(x: cx, y: y + 3, width: tw, height: 16)
+            texts.append(TextItem(string: s, rect: rect))
+            if let hit { hits.append((CGRect(x: cx, y: y, width: tw, height: 22).insetBy(dx: -6, dy: -2), hit)) }
+            cx += tw + 18
+        }
+        put("回复", hit: busy ? nil : .reply(c))
+        if let mid = input.userMID, c.member.mid == mid { put("删除", hit: busy ? nil : .delete(c)) }
+        y += 22
     }
 
     // MARK: 工具
@@ -257,15 +258,24 @@ final class CommentRowLayout {
     }
 
     /// 正文：`[表情名]` 换成行内图片附件（图取到之前留出同样大小的空位，不会因为图片加载而重排）。
-    private static func messageString(_ c: Comment, font: NSFont,
+    private static func messageString(_ c: Comment, font: NSFont, isReply: Bool,
                                       into attachments: inout [(attachment: NSTextAttachment, url: URL, points: CGFloat)]) -> NSAttributedString {
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
+        para.lineSpacing = 2.5
         para.lineBreakMode = .byWordWrapping
         let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: CommentColor.label.nsColor, .paragraphStyle: para]
         let message = c.content.message
         let emotes = c.content.emotes
-        guard !emotes.isEmpty, let regex = regex else { return NSAttributedString(string: message, attributes: base) }
+        func finish(_ attr: NSMutableAttributedString) -> NSAttributedString {
+            // 楼中楼里的 "回复 @某人：" 前缀：@ 用强调色，一眼看出在回复谁。
+            if isReply, let prefix = replyPrefix,
+               let m = prefix.firstMatch(in: attr.string, range: NSRange(location: 0, length: min(attr.length, 60))) {
+                let r = NSRange(location: m.range.location + 3, length: max(m.range.length - 4, 0))
+                if r.length > 0 { attr.addAttribute(.foregroundColor, value: CommentColor.accent.nsColor, range: r) }
+            }
+            return attr
+        }
+        guard !emotes.isEmpty, let regex = regex else { return finish(NSMutableAttributedString(string: message, attributes: base)) }
         let ns = message as NSString
         let result = NSMutableAttributedString()
         var cursor = 0
@@ -286,7 +296,7 @@ final class CommentRowLayout {
             result.append(NSAttributedString(string: ns.substring(from: cursor), attributes: base))
         }
         result.addAttributes(base, range: NSRange(location: 0, length: result.length))
-        return result
+        return finish(result)
     }
 
     static func secureURL(_ value: String) -> URL? {
