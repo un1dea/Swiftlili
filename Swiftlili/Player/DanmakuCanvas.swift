@@ -1,7 +1,9 @@
 import AppKit
+import IOSurface
 import SwiftUI
 
-/// 弹幕引擎：纯 Core Animation，主线程每帧不做任何事。
+/// 弹幕引擎。**滚动弹幕改为单图层绘制**：所有弹幕每帧画进同一块 IOSurface 缓冲，整个弹幕只占 1 个图层、没有任何 Core Animation 动画。
+/// （原先每条弹幕一个图层 + 一个位移动画，全屏 + 拖进度条会让整机的窗口服务卡死；见项目记录。）
 ///
 /// 两种形式：
 /// - **正常弹幕**：滚动（右→左）+ 顶部 / 底部固定。每条弹幕是一个预渲染好的位图图层，
@@ -35,6 +37,24 @@ final class DanmakuCanvasView: NSView {
     // MARK: 内部状态
 
     private let root = CALayer()
+    /// 滚动 / 固定弹幕的唯一图层，内容是 IOSurface 缓冲（三缓冲轮换）。
+    private let canvasLayer = CALayer()
+    private var surfaces: [IOSurface] = []
+    private var surfaceIndex = 0
+    private var surfacePixelSize = CGSize.zero
+    private var canvasDirty = true
+    private var refVideo = 0.0, refWall = 0.0, lastReported = -1.0
+    private struct Sprite {
+        let image: CGImage
+        let size: CGSize
+        let y: CGFloat
+        let start: Double
+        let travel: Double      // 0 = 固定弹幕
+        let from: CGFloat
+        let to: CGFloat
+        let end: Double
+    }
+    private var sprites: [Sprite] = []
     private var timer: Timer?
     private var nextIndex = 0
     private var lastTime = 0.0
@@ -77,6 +97,9 @@ final class DanmakuCanvasView: NSView {
         root.frame = bounds
         // 不要再翻转：本视图 `isFlipped == true`，它的图层坐标已经是 y 向下，轨道 0 就在画面顶部。
         layer?.addSublayer(root)
+        canvasLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        canvasLayer.magnificationFilter = .nearest
+        layer?.addSublayer(canvasLayer)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -87,7 +110,7 @@ final class DanmakuCanvasView: NSView {
         super.viewDidMoveToWindow()
         timer?.invalidate(); timer = nil
         guard window != nil else { return }
-        let t = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -97,6 +120,7 @@ final class DanmakuCanvasView: NSView {
     override func layout() {
         super.layout()
         root.frame = bounds
+        canvasLayer.frame = bounds
         if bounds.size != lastSize { lastSize = bounds.size; needsReset = true; lastChange = CACurrentMediaTime() }
     }
     private var lastSize: CGSize = .zero
@@ -127,6 +151,11 @@ final class DanmakuCanvasView: NSView {
         }
 
         removeExpired(at: now)
+        // 视频时间以约 10Hz 更新；两次更新之间按墙钟外推，弹幕才走得平滑。
+        let wall = CACurrentMediaTime()
+        if now != lastReported { lastReported = now; refVideo = now; refWall = wall }
+        let t = playing ? min(refVideo + (wall - refWall) * rate, refVideo + 0.35) : refVideo
+        if (style == .scrolling && playing) || canvasDirty { drawCanvas(at: t) }
         guard playing else { lastTime = now; return }
 
         // 生成这一段时间里到点的弹幕。
@@ -163,6 +192,8 @@ final class DanmakuCanvasView: NSView {
         needsReset = false
         for l in live { l.layer.removeFromSuperlayer() }
         live.removeAll()
+        sprites.removeAll()
+        canvasDirty = true
         simpleItems.removeAll()
         root.sublayers?.forEach { $0.removeFromSuperlayer() }
         // 本地时间冻结在 0：之后加入的弹幕动画都以它为基准，随后 `applyTiming` 按播放状态让它走起来。
@@ -200,12 +231,6 @@ final class DanmakuCanvasView: NSView {
         let image = Self.render(m.text, color: m.color, fontSize: fontSize, scale: backingScale)
         guard let image else { return }
         let size = CGSize(width: CGFloat(image.width) / backingScale, height: CGFloat(image.height) / backingScale)
-        let layer = CALayer()
-        layer.contents = image
-        layer.contentsScale = backingScale
-        layer.bounds = CGRect(origin: .zero, size: size)
-        layer.anchorPoint = CGPoint(x: 0, y: 0)
-
         let v = pixelsPerSecond
         if m.mode == 4 || m.mode == 5 {                       // 底部 / 顶部：居中停留 4 秒
             let indices = m.mode == 5 ? Array(laneFreeAt.indices) : Array(laneFreeAt.indices.reversed())
@@ -213,40 +238,78 @@ final class DanmakuCanvasView: NSView {
             guard let lane = indices.first(where: { laneFreeAt[$0] <= m.time && laneBusyUntil[$0] <= m.time }) else { return }
             laneFreeAt[lane] = m.time + fixedDuration
             laneBusyUntil[lane] = m.time + fixedDuration
-            let y = CGFloat(lane) * laneHeight + 4
-            layer.position = CGPoint(x: (bounds.width - size.width) / 2, y: y)
             let end = m.time + fixedDuration
             guard end > now else { return }
-            add(layer, endTime: end)
+            let x = (bounds.width - size.width) / 2
+            sprites.append(Sprite(image: image, size: size, y: CGFloat(lane) * laneHeight + 4, start: m.time, travel: 0, from: x, to: x, end: end))
+            canvasDirty = true
             return
         }
 
         // 滚动：找一条"上一条已经完全进入屏幕"的轨道（同速度 → 不会追尾）。
-        // 轨道在"上一条弹幕的尾巴完全进入屏幕（再留 0.4 秒间隔）"之后才空闲；所有弹幕同速，所以后一条永远追不上前一条。
-        // 补放（跳转 / 重建）时 `m.time` 在过去，要用**弹幕自己的时间**算，所以这里必须用 `m.time` 而不是 `now`。
         guard let lane = laneFreeAt.firstIndex(where: { $0 <= m.time }) else { return }
         laneFreeAt[lane] = m.time + Double(size.width / v) + 0.4
         laneBusyUntil[lane] = m.time + Double(bounds.width + size.width) / Double(v)
         let travel = Double(bounds.width + size.width) / Double(v)
         let end = m.time + travel
         guard end > now else { return }
-        let y = CGFloat(lane) * laneHeight + 4
         let reverse = m.mode == 6
         let from = reverse ? -size.width : bounds.width
         let to = reverse ? bounds.width : -size.width
-        // 补放（跳转 / 重建）的弹幕：直接从"此刻应该在的位置"出发、只跑剩下的时长。
-        // 不再用"负的 beginTime + 动画不移除"那套：跳转后一次补放几十条，会留下几十个时间轴在过去的、永不移除的动画。
-        let progress = min(0.98, max(0, lag / travel))
-        let startX = from + (to - from) * CGFloat(progress)
-        layer.position = CGPoint(x: startX, y: y)
-        let a = CABasicAnimation(keyPath: "position.x")
-        a.fromValue = startX; a.toValue = to
-        a.duration = travel * (1 - progress)
-        a.timingFunction = CAMediaTimingFunction(name: .linear)
-        a.fillMode = .forwards; a.isRemovedOnCompletion = true
-        a.beginTime = localTime
-        layer.add(a, forKey: "scroll")
-        add(layer, endTime: end)
+        // 位置是视频时间的纯函数：x(t) = from + (to - from) * (t - start) / travel。补放、暂停、倍速、跳转都不需要特殊处理。
+        sprites.append(Sprite(image: image, size: size, y: CGFloat(lane) * laneHeight + 4, start: m.time, travel: travel, from: from, to: to, end: end))
+        canvasDirty = true
+    }
+
+    // MARK: 单图层绘制
+
+    private func ensureSurfaces() -> Bool {
+        let scale = backingScale
+        let w = Int(bounds.width * scale), h = Int(bounds.height * scale)
+        guard w > 0, h > 0, w < 8192, h < 8192 else { return false }
+        if surfacePixelSize == CGSize(width: w, height: h), surfaces.count == 3 { return true }
+        let props: [IOSurfacePropertyKey: Any] = [
+            .width: w, .height: h, .bytesPerElement: 4,
+            .pixelFormat: 0x42475241 as UInt32          // 'BGRA'
+        ]
+        let made = (0..<3).compactMap { _ in IOSurface(properties: props) }
+        guard made.count == 3 else { return false }
+        surfaces = made
+        surfacePixelSize = CGSize(width: w, height: h)
+        canvasLayer.contentsScale = scale
+        return true
+    }
+
+    private func drawCanvas(at t: Double) {
+        guard ensureSurfaces() else { return }
+        surfaceIndex = (surfaceIndex + 1) % surfaces.count
+        let surface = surfaces[surfaceIndex]
+        surface.lock(options: [], seed: nil)
+        defer { surface.unlock(options: [], seed: nil) }
+        let w = Int(surfacePixelSize.width), h = Int(surfacePixelSize.height)
+        memset(surface.baseAddress, 0, surface.bytesPerRow * h)
+        if let ctx = CGContext(data: surface.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                               bytesPerRow: surface.bytesPerRow,
+                               space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            let scale = backingScale
+            ctx.scaleBy(x: scale, y: scale)
+            let height = bounds.height
+            for sp in sprites {
+                let x: CGFloat
+                if sp.travel > 0 {
+                    let progress = min(1, max(0, (t - sp.start) / sp.travel))
+                    x = sp.from + (sp.to - sp.from) * CGFloat(progress)
+                } else {
+                    guard t >= sp.start, t <= sp.end else { continue }
+                    x = sp.from
+                }
+                guard x < bounds.width, x + sp.size.width > 0 else { continue }
+                ctx.draw(sp.image, in: CGRect(x: x, y: height - sp.y - sp.size.height, width: sp.size.width, height: sp.size.height))
+            }
+        }
+        canvasLayer.contents = surface
+        canvasDirty = false
     }
 
     private func spawnSimple(_ m: DanmakuMessage, now: Double) {
@@ -305,6 +368,11 @@ final class DanmakuCanvasView: NSView {
     }
 
     private func removeExpired(at now: Double) {
+        if !sprites.isEmpty {
+            let before = sprites.count
+            sprites.removeAll { now >= $0.end + 0.2 }
+            if sprites.count != before { canvasDirty = true }
+        }
         if style == .simple, !simpleItems.isEmpty {
             let before = simpleItems.count
             for item in simpleItems where now >= item.endTime { fade(item.layer, remove: true) }
