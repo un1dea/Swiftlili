@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainWindowController.shared.show()
             Task { await AppState.shared.restoreSession() }
             DebugSnapshot.installIfRequested()   // TEMP-DEBUG
+            #if DEBUG
+            DebugCommands.install()
+            #endif
         }
     }
 

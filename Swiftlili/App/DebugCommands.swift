@@ -1,0 +1,74 @@
+#if DEBUG
+import AppKit
+
+/// 仅 Debug 构建：自动化测试用的命令通道。
+///
+/// 为什么有它：测试时不该抢开发者的窗口焦点和鼠标。用 `open -g` 启动（不激活）+ `screencapture -l`
+/// 截取后台窗口之后，剩下的"切页面 / 折叠侧栏 / 改窗口大小 / 滚动"都通过分布式通知发给应用，
+/// 由应用自己执行，不需要任何 HID 事件，也不要求应用在最前。Release 构建里没有这段代码。
+///
+/// 用法（任意进程）：
+///   DistributedNotificationCenter.default().post(name: "life.vae.Swiftlili.debug", object: nil,
+///       userInfo: ["cmd": "goto", "arg": "history"])
+@MainActor
+enum DebugCommands {
+    static let name = Notification.Name("life.vae.Swiftlili.debug")
+    private static var token: NSObjectProtocol?
+
+    static func install() {
+        token = DistributedNotificationCenter.default().addObserver(
+            forName: name, object: nil, queue: .main) { note in
+            let cmd = note.userInfo?["cmd"] as? String ?? ""
+            let arg = note.userInfo?["arg"] as? String ?? ""
+            MainActor.assumeIsolated { run(cmd, arg) }
+        }
+    }
+
+    private static func run(_ cmd: String, _ arg: String) {
+        guard let controller = MainWindowController.shared else { return }
+        let window = controller.window
+        let state = AppState.shared
+        switch cmd {
+        case "goto":        // arg: AppDestination.rawValue（home popular dynamic live watchLater favorites history following search）
+            if let d = AppDestination(rawValue: arg) { state.selection = d }
+        case "sidebar":     // arg: toggle | show | hide
+            let item = controller.splitViewController.splitViewItems[0]
+            switch arg {
+            case "show": item.animator().isCollapsed = false
+            case "hide": item.animator().isCollapsed = true
+            default: controller.toggleSidebar()
+            }
+        case "resize":      // arg: "宽x高"（内容尺寸）
+            let p = arg.split(separator: "x").compactMap { Double($0) }
+            if p.count == 2 { window.setContentSize(NSSize(width: p[0], height: p[1])) }
+        case "scroll":      // arg: 距顶部的像素偏移（绝对值）
+            if let y = Double(arg), let scroll = mainScrollView(in: window.contentView) {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: y - scroll.contentInsets.top))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        case "search":      // arg: 关键词（提交搜索）
+            state.searchText = arg
+            state.submitSearch()
+        case "settings":
+            controller.showSettings()
+        case "refresh":
+            state.requestRefresh()
+        default: break
+        }
+    }
+
+    /// 窗口里面积最大的 NSScrollView（内容区的主滚动视图）。
+    private static func mainScrollView(in view: NSView?) -> NSScrollView? {
+        var best: (NSScrollView, CGFloat)?
+        func walk(_ v: NSView) {
+            if let s = v as? NSScrollView, s.documentView != nil {
+                let area = s.bounds.width * s.bounds.height
+                if best == nil || area > best!.1 { best = (s, area) }
+            }
+            v.subviews.forEach(walk)
+        }
+        if let view { walk(view) }
+        return best?.0
+    }
+}
+#endif
