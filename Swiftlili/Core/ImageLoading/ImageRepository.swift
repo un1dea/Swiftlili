@@ -35,6 +35,11 @@ final class ImageRepository {
         )
     }
 
+    /// 内存缓存里已有就同步返回。原生列表行回收复用时用它：滚回来时头像、图片立刻就在，不闪占位。
+    func cachedImage(for url: URL, maximumPixelSize: Int = ImageRepository.defaultMaximumPixelSize) -> NSImage? {
+        cache.object(forKey: Self.cacheKey(for: DecodeKey(url: url, maximumPixelSize: maximumPixelSize)))
+    }
+
     /// - Parameter maximumPixelSize: the longest edge the caller will ever draw
     ///   this image at, in pixels. Decoding a 38pt avatar at 960px costs ~3.6MB
     ///   of cache per face and makes every scrolled frame resample it, so pass a

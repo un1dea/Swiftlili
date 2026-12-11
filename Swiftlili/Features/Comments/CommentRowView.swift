@@ -1,0 +1,272 @@
+import AppKit
+import SwiftUI
+
+struct CommentRowActions {
+    var openUser: (String) -> Void = { _ in }
+    var like: (Comment) -> Void = { _ in }
+    var reply: (Comment) -> Void = { _ in }
+    var delete: (Comment) -> Void = { _ in }
+    var picture: (URL) -> Void = { _ in }
+    var note: (String, String) -> Void = { _, _ in }
+    var more: (Comment) -> Void = { _ in }
+}
+
+/// 一行评论。**一个 NSView，所有内容在 `draw(_:)` 里一次画完**（背景块、头像、文字、行内表情、配图、图标），
+/// 层级是 layer-backed：画一次变成位图，滚动时只是搬运这张位图，没有任何子视图要遍历、布局、更新追踪区域。
+/// 只有"正在写回复"的那一行会多一个承载 SwiftUI 输入框的子视图。
+final class CommentRowView: NSView {
+    private(set) var rowLayout: CommentRowLayout?
+    var actions = CommentRowActions()
+    private var tasks: [Task<Void, Never>] = []
+    private var pressed: Int?
+    private var composerHost: NSHostingView<AnyView>?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    // MARK: 配置
+
+    func configure(_ layout: CommentRowLayout, composer: AnyView?) {
+        cancelTasks()
+        self.rowLayout = layout
+        // 内存缓存里已有的图同步放上，滚回来不闪占位。
+        for item in allImages(layout) where layout.loadedImages[item.url] == nil {
+            if let img = ImageRepository.shared.cachedImage(for: item.url, maximumPixelSize: item.pixelSize) {
+                layout.loadedImages[item.url] = img; layout.version += 1
+            }
+        }
+        updateComposer(composer)
+        needsLayout = true
+        needsDisplay = true
+        loadMissing(layout)
+    }
+
+    func recycle() {
+        cancelTasks()
+        rowLayout = nil
+        updateComposer(nil)
+    }
+
+    private func allImages(_ l: CommentRowLayout) -> [CommentRowLayout.ImageItem] {
+        (l.avatar.map { [$0] } ?? []) + l.images
+    }
+
+    private func cancelTasks() { tasks.forEach { $0.cancel() }; tasks.removeAll() }
+
+    private func loadMissing(_ l: CommentRowLayout) {
+        for item in allImages(l) where l.loadedImages[item.url] == nil {
+            tasks.append(Task { [weak self] in
+                guard let image = try? await ImageRepository.shared.image(for: item.url, maximumPixelSize: item.pixelSize),
+                      !Task.isCancelled, let self, self.rowLayout === l else { return }
+                l.loadedImages[item.url] = image
+                l.version += 1
+                self.needsDisplay = true
+            })
+        }
+        for (attachment, url, points) in l.attachments where attachment.image == nil {
+            tasks.append(Task { [weak self] in
+                guard let loaded = try? await ImageRepository.shared.image(for: url, maximumPixelSize: Int(points * 3)),
+                      !Task.isCancelled, let self, self.rowLayout === l else { return }
+                let sized = (loaded.copy() as? NSImage) ?? loaded
+                sized.size = NSSize(width: points, height: points)
+                attachment.image = sized
+                l.version += 1
+                self.needsDisplay = true
+            })
+        }
+    }
+
+    private func updateComposer(_ composer: AnyView?) {
+        guard let composer else { composerHost?.removeFromSuperview(); composerHost = nil; return }
+        if let host = composerHost { host.rootView = composer } else {
+            let host = NSHostingView(rootView: composer)
+            addSubview(host)
+            composerHost = host
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if let rect = rowLayout?.composerRect { composerHost?.frame = rect }
+    }
+
+    // MARK: 绘制
+
+    /// 行内容画成一张位图贴在图层上，并缓存在排版结果里：行被回收后再滚回来，直接换上缓存，不重画。
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        guard let l = rowLayout, let layer else { return }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let key = "\(l.version)|\(scale)|\(dark)"
+        let image: CGImage?
+        if let cached = l.bitmaps[key] { image = cached } else {
+            image = render(l, scale: scale)
+            l.bitmaps.removeAll(keepingCapacity: true)       // 只留当前这一份
+            if let image { l.bitmaps[key] = image }
+        }
+        layer.contentsScale = scale
+        layer.contentsGravity = .topLeft
+        layer.contents = image
+    }
+
+    private func render(_ l: CommentRowLayout, scale: CGFloat) -> CGImage? {
+        let pw = Int(ceil(l.width * scale)), ph = Int(ceil(l.height * scale))
+        guard pw > 0, ph > 0,
+              let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        // 自上而下的坐标系（y 向下），与排版时一致。
+        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.scaleBy(x: scale, y: -scale)
+        let previous = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        defer { NSGraphicsContext.current = previous }
+        effectiveAppearance.performAsCurrentDrawingAppearance { drawContent(l, ctx: ctx) }
+        return ctx.makeImage()
+    }
+
+    private func drawContent(_ l: CommentRowLayout, ctx: CGContext) {
+        for f in l.fills {
+            f.color.nsColor.setFill()
+            NSBezierPath(roundedRect: f.rect, xRadius: f.radius, yRadius: f.radius).fill()
+        }
+        CommentColor.separator.nsColor.withAlphaComponent(0.35).setFill()
+        for line in l.lines { line.fill() }
+
+        if let a = l.avatar { drawImage(a, circle: true, ctx: ctx, l) }
+        for item in l.images { drawImage(item, circle: false, ctx: ctx, l) }
+
+        for t in l.texts {
+            t.string.draw(with: t.rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+        for s in l.symbols {
+            guard let base = NSImage(systemSymbolName: s.name, accessibilityDescription: nil) else { continue }
+            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+                .applying(.init(paletteColors: [s.color.nsColor]))
+            (base.withSymbolConfiguration(config) ?? base).draw(in: s.rect)
+        }
+    }
+
+    private func drawImage(_ item: CommentRowLayout.ImageItem, circle: Bool, ctx: CGContext, _ l: CommentRowLayout) {
+        let path = circle ? NSBezierPath(ovalIn: item.rect)
+                          : NSBezierPath(roundedRect: item.rect, xRadius: item.radius, yRadius: item.radius)
+        guard let image = l.loadedImages[item.url] else {
+            CommentColor.imagePlaceholder.nsColor.setFill(); path.fill(); return
+        }
+        ctx.saveGState()
+        path.addClip()
+        // 铺满裁切（aspect fill）。
+        let size = image.size
+        let scale = max(item.rect.width / size.width, item.rect.height / size.height)
+        let w = size.width * scale, h = size.height * scale
+        let target = CGRect(x: item.rect.midX - w / 2, y: item.rect.midY - h / 2, width: w, height: h)
+        image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        ctx.restoreGState()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    // MARK: 交互
+
+    private func hitIndex(at point: NSPoint) -> Int? {
+        guard let l = rowLayout else { return nil }
+        return l.hits.lastIndex { $0.rect.contains(point) }
+    }
+
+    /// 这一点上有没有可点的东西（光标由列表统一设置，行自己不加 cursor rect —— 每个 cursor rect 都是一个
+    /// 追踪区域，滚动时 AppKit 要逐个重算，实测占主线程约 10%）。
+    func isInteractive(at point: NSPoint) -> Bool { hitIndex(at: point) != nil }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed = hitIndex(at: convert(event.locationInWindow, from: nil))
+        if pressed == nil { super.mouseDown(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressed = nil }
+        guard let l = rowLayout, let p = pressed, p == hitIndex(at: convert(event.locationInWindow, from: nil)) else { return }
+        switch l.hits[p].hit {
+        case .user(let mid): actions.openUser(mid)
+        case .like(let c): actions.like(c)
+        case .reply(let c): actions.reply(c)
+        case .delete(let c): actions.delete(c)
+        case .picture(let url): actions.picture(url)
+        case .note(let cvid, let fallback): actions.note(cvid, fallback)
+        case .more(let c): actions.more(c)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let l = rowLayout else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let message = l.messages.first(where: { $0.rect.insetBy(dx: -6, dy: -4).contains(point) })?.text else { return nil }
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "复制评论", action: #selector(copyMessage(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = message
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func copyMessage(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    // MARK: 无障碍
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? {
+        guard let l = rowLayout else { return nil }
+        return l.messages.map(\.text).joined(separator: "；")
+    }
+}
+
+final class CommentRowItem: NSCollectionViewItem {
+    var row: CommentRowView { view as! CommentRowView }
+    override func loadView() { view = CommentRowView() }
+    override func prepareForReuse() { super.prepareForReuse(); row.recycle() }
+}
+
+
+/// 整个列表只有一个鼠标追踪：指针在可点击的位置上变手型。
+final class CommentCollectionView: NSCollectionView {
+    private var showsHand = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        var interactive = false
+        if let path = indexPathForItem(at: point), let item = item(at: path) as? CommentRowItem {
+            interactive = item.row.isInteractive(at: item.row.convert(event.locationInWindow, from: nil))
+        }
+        if interactive { NSCursor.pointingHand.set(); showsHand = true }
+        else if showsHand { NSCursor.arrow.set(); showsHand = false }
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if showsHand { NSCursor.arrow.set(); showsHand = false }
+    }
+}

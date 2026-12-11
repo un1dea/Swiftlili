@@ -16,38 +16,23 @@ private struct CommentMediaPreview: Identifiable {
     let content: Content
 }
 
+
 struct CommentsView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model = CommentsViewModel()
-    @State private var draft = ""
     @State private var replyTarget: Comment?
-    @State private var isSubmitting = false
     @State private var workingCommentIDs: Set<Int64> = []
     @State private var pendingDeletion: Comment?
     @State private var feedback: CommentFeedback?
     @State private var mediaPreview: CommentMediaPreview?
     @State private var isLoadingNote = false
-    @State private var composerFocused = false
-    /// 行内回复框的输入与焦点。与顶部的"发表新评论"分开：回复就在被回复的那条评论底下写，
-    /// 不用再翻回列表顶部。
-    @State private var replyDraft = ""
-    @State private var replyComposerFocused = false
     /// 评论对象：视频（type=1）或动态（type=17）。
     let subject: CommentSubject
     let paneWidth: CGFloat
-    /// 放在圆角卡片里时为 true：评论区自己的底色换成卡片底色，不然会在卡片里露出一块不一样的灰。
+    /// 兼容旧调用；右侧栏里不再是卡片。
     var embeddedInCard = false
-    private var surface: Color { embeddedInCard ? AppTheme.cardBackground : Color.clear }
 
-    /// 栏宽很窄（视频页右侧栏只有导航栏那么宽）时的紧凑排版：
-    /// 头部上下两行、头像缩小、回复不带头像、操作行分两行，免得字被挤成一列一列的。
-    private var isCompact: Bool { paneWidth < 280 }
-    private var rowInset: CGFloat { isCompact ? 10 : 16 }
-    /// 评论正文与头像左缘的缩进（回复整块也按这个缩进）。
-    private var replyIndent: CGFloat { isCompact ? 36 : 50 }
-
-    /// 列表里的一行：一条根评论（连同它的楼中楼回复）。
-    private struct RootRow: Identifiable { let comment: Comment; var id: String { String(comment.rpid) } }
+    private var rowInset: CGFloat { 14 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -55,19 +40,19 @@ struct CommentsView: View {
                 .padding(.horizontal, rowInset)
                 .padding(.bottom, 8)
 
-            // 评论列表是 AppKit 的复用列表（`TimelineList`）：只有可见的几条评论有视图，
-            // 每条的高度量好后缓存，滚动时没有测量；内容仍用下面的 SwiftUI 行。
+            // 评论列表是 AppKit 的原生绘制列表（`CommentList`）：每行一次画完、排版缓存，滚动时只搬运位图。
             ZStack {
-                TimelineList(
-                    items: model.displayComments.map(RootRow.init),
-                    columnWidth: .greatestFiniteMagnitude,
-                    horizontalPadding: 0,
-                    header: AnyView(commentComposer
+                CommentList(
+                    rows: model.displayComments.map(rowInput(for:)),
+                    header: AnyView(composer(placeholder: appState.user == nil ? "登录后参与评论" : "友善地发表一条评论…",
+                                             button: "发表评论", height: 72, replyingTo: nil)
                         .padding(.horizontal, rowInset).padding(.top, 4).padding(.bottom, 10)),
-                    signature: { row in String(describing: rowKey(for: row.comment)).hashValue },
-                    content: { row in AnyView(rootComment(row.comment).padding(.horizontal, rowInset)) },
-                    rowPadding: 0,
-                    revealID: replyTarget.map { String($0.root == 0 ? $0.rpid : $0.root) }
+                    actions: actions,
+                    composer: { target in
+                        AnyView(composer(placeholder: "回复 @\(target.member.uname)…", button: "回复", height: 66,
+                                         replyingTo: target, accent: true))
+                    },
+                    revealID: replyTarget.map { $0.root == 0 ? $0.rpid : $0.root }
                 )
                 if model.displayComments.isEmpty, !model.isLoading, model.errorMessage == nil {
                     Text("还没有评论，来发表第一条评论吧")
@@ -81,42 +66,25 @@ struct CommentsView: View {
                 }
                 if model.isLoading {
                     ZStack {
-                        surface.opacity(model.displayComments.isEmpty ? 0.9 : 0.6)
+                        Color.clear.background(.ultraThinMaterial.opacity(model.displayComments.isEmpty ? 0.9 : 0.5))
                         ProgressView().controlSize(.small)
                     }
                     .allowsHitTesting(false)
                 }
             }
 
-            if model.isPageLimitReached {
-                signInForMoreCommentsHint
-            }
+            if model.isPageLimitReached { signInForMoreCommentsHint }
 
             Divider()
             pagination
                 .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.vertical, 8)
         }
-        .background(surface)
         .task(id: subject) { await model.reload(subject: subject) }
-        .onChange(of: composerFocused) { _ in
-            appState.isTextInputFocused = composerFocused || replyComposerFocused
-        }
-        .onChange(of: replyComposerFocused) { _ in
-            appState.isTextInputFocused = composerFocused || replyComposerFocused
-        }
-        .onDisappear {
-            if composerFocused || replyComposerFocused { appState.isTextInputFocused = false }
-        }
-        .sheet(item: $mediaPreview) { preview in
-            CommentMediaPreviewView(preview: preview)
-        }
+        .sheet(item: $mediaPreview) { preview in CommentMediaPreviewView(preview: preview) }
         .confirmationDialog(
             "确定删除这条评论？",
-            isPresented: Binding(
-                get: { pendingDeletion != nil },
-                set: { if !$0 { pendingDeletion = nil } }
-            )
+            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } })
         ) {
             Button("删除评论", role: .destructive) {
                 guard let comment = pendingDeletion else { return }
@@ -130,16 +98,49 @@ struct CommentsView: View {
             Button("取消", role: .cancel) { pendingDeletion = nil }
         }
         .alert(item: $feedback) { value in
-            Alert(
-                title: Text(value.title),
-                message: Text(value.message),
-                dismissButton: .default(Text("好"))
-            )
+            Alert(title: Text(value.title), message: Text(value.message), dismissButton: .default(Text("好")))
         }
     }
 
-    /// 可选中文本的选中高亮色（见 VideoDetailView 同名属性说明）。
-    private var systemSelectionTint: Color { Color(nsColor: .controlAccentColor) }
+    // MARK: 行数据与动作
+
+    private func rowInput(for comment: Comment) -> CommentRowInput {
+        let replies = model.replies(for: comment)
+        let total = comment.replyCount
+        return CommentRowInput(
+            root: comment,
+            replies: replies,
+            moreTitle: model.canLoadMoreReplies(for: comment)
+                ? (replies.isEmpty ? "查看全部 \(total) 条回复" : "加载更多回复") : nil,
+            isLoadingMore: model.loadingReplyRoots.contains(comment.rpid),
+            working: workingCommentIDs,
+            composerFor: ([comment] + replies).first { $0.rpid == replyTarget?.rpid },
+            userMID: appState.user.map { String($0.id) },
+            isLoadingNote: isLoadingNote)
+    }
+
+    private var actions: CommentRowActions {
+        CommentRowActions(
+            openUser: { mid in if let id = Int64(mid), id > 0 { appState.openUser(id) } },
+            like: { comment in
+                guard appState.user != nil else {
+                    feedback = CommentFeedback(title: "需要登录", message: "请先登录后再点赞评论")
+                    return
+                }
+                performCommentAction(comment) {
+                    try await model.toggleLike(subject: subject, comment: comment)
+                    return comment.action == 1 ? "已取消点赞" : "已点赞"
+                }
+            },
+            reply: { comment in replyTarget = (replyTarget?.rpid == comment.rpid) ? nil : comment },
+            delete: { comment in pendingDeletion = comment },
+            picture: { url in mediaPreview = CommentMediaPreview(content: .image(url)) },
+            note: { cvid, fallback in openNote(cvid: cvid, fallback: fallback) },
+            more: { comment in Task { await model.loadMoreReplies(subject: subject, root: comment) } }
+        )
+    }
+
+    // MARK: 头部 / 翻页
 
     private var header: some View {
         HStack(spacing: 10) {
@@ -164,526 +165,72 @@ struct CommentsView: View {
     private var pagination: some View {
         HStack(spacing: 6) {
             Spacer(minLength: 0)
-
-            pageNavigationButton(symbol: "chevron.left", tooltip: "上一页") {
-                Task { await model.goToPreviousPage(subject: subject) }
-            }
-            .disabled(!model.canGoToPreviousPage || model.isLoading)
-
-            pageNavigationButton(symbol: "chevron.right", tooltip: "下一页") {
-                Task { await model.goToNextPage(subject: subject) }
-            }
-            .disabled(!model.canGoToNextPage || model.isLoading)
+            pageButton("chevron.left", "上一页") { Task { await model.goToPreviousPage(subject: subject) } }
+                .disabled(!model.canGoToPreviousPage || model.isLoading)
+            pageButton("chevron.right", "下一页") { Task { await model.goToNextPage(subject: subject) } }
+                .disabled(!model.canGoToNextPage || model.isLoading)
         }
     }
 
-    private func pageNavigationButton(
-        symbol: String,
-        tooltip: String,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func pageButton(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(AppTheme.secondaryText)
-            .frame(width: 28, height: 28)
-            .background(AppTheme.hover, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 24)
         }
-        .buttonStyle(.plain)
-                .pointerCursor()
-        .help(tooltip)
+        .buttonStyle(.bordered)
+        .help(tip)
+        .accessibilityLabel(tip)
     }
 
-    /// 未登录时 B 站只下发第一页评论，且不再给翻页游标（网页端同样如此，
-    /// 也会提示登录）。这里照做：明确告诉用户原因，而不是把"只有几条"当成全部。
+    /// 未登录时 B 站只下发第一页评论，且不再给翻页游标（网页端同样如此，也会提示登录）。
     private var signInForMoreCommentsHint: some View {
         HStack(spacing: 9) {
             Image(systemName: appState.user == nil ? "person.crop.circle.badge.exclamationmark" : "info.circle")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(appState.user == nil ? Color.accentColor : AppTheme.secondaryText)
-
+                .foregroundStyle(appState.user == nil ? Color.accentColor : .secondary)
             Text(appState.user == nil
                  ? "登录后可查看全部 \(Formatters.count(model.totalCount)) 条评论"
                  : "当前只加载了部分评论（共 \(Formatters.count(model.totalCount)) 条）")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.secondaryText)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
             Spacer(minLength: 6)
-
             if appState.user == nil {
                 Button("登录") { appState.isShowingLogin = true }
-                    .buttonStyle(.plain)
-                .pointerCursor()
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .help("扫码登录后可查看全部评论")
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(AppTheme.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
-    private var commentComposer: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .leading, spacing: 10) {
-                CommentTextEditor(
-                    text: $draft,
-                    isFocused: $composerFocused,
-                    isEditable: appState.user != nil && !isSubmitting,
-                    placeholder: appState.user == nil ? "登录后参与评论" : "友善地发表一条评论…"
-                )
-                .frame(height: isCompact ? 60 : 72)
-                .background(AppTheme.hover, in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(AppTheme.separator.opacity(0.8), lineWidth: 1)
-                }
-                .frame(maxWidth: .infinity)
+    // MARK: 输入框
 
-                HStack {
-                    Spacer()
-                    Button(appState.user == nil ? "登录" : (isSubmitting ? "发送中…" : "发表评论")) {
-                        if appState.user == nil {
-                            appState.isShowingLogin = true
-                        } else {
-                            submitComment()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.accentColor)
-                    .controlSize(isCompact ? .regular : .large)
-                    .disabled(isSubmitting || (appState.user != nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                }
-            }
-        }
-    }
-
-    /// 这一行**会影响渲染的全部输入**。键相等就跳过这一行的 body，所以凡是 `rootComment`
-    /// 里读到的、会变的东西都必须在这里：评论内容本身发布后不会变，会变的是点赞状态与数量、
-    /// 回复列表、展开 / 加载状态、正在操作的评论、笔记加载中、当前用户、排版。
-    private func rowKey(for comment: Comment) -> CommentRowKey {
-        let replies = model.replies(for: comment)
-        return CommentRowKey(
-            rpid: comment.rpid,
-            like: comment.like,
-            action: comment.action,
-            replyCount: comment.replyCount,
-            replies: replies.map { CommentRowKey.Reply(rpid: $0.rpid, like: $0.like, action: $0.action) },
-            canLoadMoreReplies: model.canLoadMoreReplies(for: comment),
-            isLoadingReplies: model.loadingReplyRoots.contains(comment.rpid),
-            workingIDs: Set(([comment.rpid] + replies.map(\.rpid)).filter { workingCommentIDs.contains($0) }),
-            isLoadingNote: isLoadingNote,
-            replyTargetHere: ([comment.rpid] + replies.map(\.rpid)).contains(replyTarget?.rpid ?? -1) ? replyTarget?.rpid : nil,
-            isSubmitting: isSubmitting,
-            userID: appState.user?.id,
-            isCompact: isCompact,
-            paneWidth: paneWidth
+    /// 发表评论 / 行内回复共用的输入框。**自己持有草稿和焦点状态**：它被放进列表页头 / 列表行里的独立视图，
+    /// 不能依赖外层视图的 `@State`（外层重绘不会驱动它们）。
+    private func composer(placeholder: String, button: String, height: CGFloat,
+                          replyingTo target: Comment?, accent: Bool = false) -> some View {
+        CommentComposer(
+            placeholder: placeholder, buttonTitle: button, height: height, emphasized: accent,
+            isSignedIn: appState.user != nil,
+            onLogin: { appState.isShowingLogin = true },
+            onCancel: target == nil ? nil : { replyTarget = nil },
+            onSubmit: { message in
+                try await model.postComment(subject: subject, message: message, replyingTo: target)
+                if target != nil { replyTarget = nil }
+                feedback = CommentFeedback(title: "发送成功", message: target == nil ? "评论已发布" : "回复已发布")
+            },
+            onFailure: { error in feedback = CommentFeedback(title: "发送失败", message: error.localizedDescription) }
         )
     }
 
-    @ViewBuilder
-    private func rootComment(_ comment: Comment) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            commentBody(comment, isReply: false)
+    // MARK: 操作
 
-            let replies = model.replies(for: comment)
-            if !replies.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(replies) { reply in
-                        commentBody(reply, isReply: true)
-                        if reply.id != replies.last?.id {
-                            if !isCompact { Divider().padding(.leading, 39) } else { Divider() }
-                        }
-                    }
-                }
-                .padding(.horizontal, isCompact ? 8 : 13)
-                .padding(.vertical, 3)
-                .background(AppTheme.hover.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
-                .padding(.leading, replyIndent)
-            }
-
-            if model.canLoadMoreReplies(for: comment) {
-                Button {
-                    Task { await model.loadMoreReplies(subject: subject, root: comment) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.loadingReplyRoots.contains(comment.rpid) {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(replies.isEmpty ? "查看全部 \(comment.replyCount) 条回复" : "加载更多回复")
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .padding(.leading, replyIndent)
-                .padding(.top, 8)
-                .disabled(model.loadingReplyRoots.contains(comment.rpid))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 17)
-    }
-
-    private func commentBody(_ comment: Comment, isReply: Bool) -> some View {
-        // 紧凑排版里回复不放头像：回复整块已经缩进，再放头像正文就只剩一条窄缝。
-        let showsAvatar = !(isCompact && isReply)
-        let avatarSize: CGFloat = isCompact ? 28 : (isReply ? 30 : 38)
-        return HStack(alignment: .top, spacing: isCompact ? 8 : (isReply ? 9 : 12)) {
-            if showsAvatar {
-            Button {
-                if let mid = Int64(comment.member.mid), mid > 0 { appState.openUser(mid) }
-            } label: {
-                CachedAsyncImage.avatar(
-                    url: secureURL(comment.member.avatar),
-                    pointSize: avatarSize
-                )
-                    .frame(width: avatarSize, height: avatarSize)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-                .pointerCursor()
-            }
-            // No `.help` here on purpose. Each tooltip is an NSTrackingArea, and
-            // AppKit recomputes every tracking area inside a scroll view each
-            // time the clip view's bounds change - i.e. on every wheel tick, for
-            // every comment row currently realised.
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text(comment.member.uname)
-                    .font(.system(size: isReply ? 12 : 13, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryText)
-
-                if !comment.content.message.isEmpty {
-                    commentMessage(comment.content.message, emotes: comment.content.emotes, isReply: isReply)
-                }
-
-                commentPictures(comment.content.pictures, isReply: isReply)
-
-                if let cvid = comment.noteCVID, cvid != "0", !cvid.isEmpty {
-                    Button { openNote(cvid: cvid, fallback: comment.content.message) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: "note.text")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("视频笔记")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text("点击查看完整笔记")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(AppTheme.secondaryText)
-                            }
-                            Spacer()
-                            if isLoadingNote { ProgressView().controlSize(.small) }
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(10)
-                        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    .buttonStyle(.plain)
-                .pointerCursor()
-                    .disabled(isLoadingNote)
-                }
-
-                // 紧凑排版把时间单独放一行，回复 / 点赞 / 删除放下一行，免得挤出栏外。
-                if isCompact {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(commentTime(comment)).lineLimit(1)
-                        HStack(spacing: 12) { commentActionButtons(comment) }
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .disabled(workingCommentIDs.contains(comment.rpid))
-                    .opacity(workingCommentIDs.contains(comment.rpid) ? 0.55 : 1)
-                } else {
-                    HStack(spacing: 14) {
-                        Text(commentTime(comment))
-                        commentActionButtons(comment)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .disabled(workingCommentIDs.contains(comment.rpid))
-                    .opacity(workingCommentIDs.contains(comment.rpid) ? 0.55 : 1)
-                }
-
-                if replyTarget?.rpid == comment.rpid {
-                    inlineReplyComposer(for: comment)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, isReply ? 9 : 2)
-    }
-
-    /// 评论操作：回复 / 点赞 / （自己的评论）删除。
-    @ViewBuilder
-    private func commentActionButtons(_ comment: Comment) -> some View {
-        Button("回复") { beginReply(to: comment) }
-            .buttonStyle(.plain)
-            .pointerCursor()
-        Button {
-            guard appState.user != nil else {
-                feedback = CommentFeedback(title: "需要登录", message: "请先登录后再点赞评论")
-                return
-            }
-            performCommentAction(comment) {
-                try await model.toggleLike(subject: subject, comment: comment)
-                return comment.action == 1 ? "已取消点赞" : "已点赞"
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: comment.action == 1 ? "hand.thumbsup.fill" : "hand.thumbsup")
-                if comment.like > 0 { Text(Formatters.count(comment.like)) }
-            }
-            .foregroundStyle(comment.action == 1 ? Color.accentColor : AppTheme.secondaryText)
-        }
-        .buttonStyle(.plain)
-        .pointerCursor()
-        if isOwnComment(comment) {
-            Button("删除") { pendingDeletion = comment }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .foregroundStyle(.red.opacity(0.85))
-        }
-    }
-
-    /// 可选中文字是评论行里最贵的东西：每个允许选中的 `Text` 都带一套自己的选择机制，
-    /// 列表是懒加载的，这笔开销就落在捲动的时候。
-    ///
-    /// 所以**默认关闭**，改用右键菜单的「复制评论」取文字。想恢复成可直接划选：
-    /// `defaults write life.vae.Swiftlili commentTextSelectionEnabled -bool YES`，重启生效。
-    ///
-    /// 键名特意换成了 `...Enabled`：旧键 `commentTextSelection` 的默认值是"开"，
-    /// 已经有机器上存着旧值 `1`，沿用旧键会让新的默认值永远不生效。
-    @ViewBuilder
-    private func commentMessage(
-        _ message: String,
-        emotes: [String: Comment.Content.Emote],
-        isReply: Bool
-    ) -> some View {
-        let fontSize: CGFloat = isReply ? 13.5 : 14.5
-        let text = CommentEmoteText(message: message, emotes: emotes, fontSize: fontSize)
-            .font(.system(size: fontSize))
-            .foregroundStyle(AppTheme.primaryText)
-            .lineSpacing(4)
-        if Self.isCommentTextSelectable {
-            text.textSelection(.enabled).tint(systemSelectionTint)
-        } else {
-            text.contextMenu {
-                Button("复制评论") {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(message, forType: .string)
-                }
-            }
-        }
-    }
-
-    private static let isCommentTextSelectable =
-        UserDefaults.standard.object(forKey: "commentTextSelectionEnabled") as? Bool ?? false
-
-    @ViewBuilder
-    private func commentPictures(
-        _ pictures: [Comment.Content.Picture],
-        isReply: Bool
-    ) -> some View {
-        let availableWidth = commentMediaWidth(isReply: isReply)
-        // 先把解析得出 URL 的图片挑出来。
-        // 旧实现是"在渲染时 if let"：单图那条 URL 解析失败时会掉进多图分支，
-        // 而多图分支同样解析失败，于是**渲染一片空白**，既没有占位也没有提示。
-        let valid = pictures.compactMap { picture -> (Comment.Content.Picture, URL)? in
-            guard let url = secureURL(picture.source) else { return nil }
-            return (picture, url)
-        }
-
-        if valid.isEmpty {
-            if !pictures.isEmpty {
-                // 有图但一张都取不到地址：明确说一句，不要静默留白。
-                Text("图片无法显示")
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .padding(.vertical, 3)
-            }
-        } else if valid.count == 1, let (picture, url) = valid.first {
-            pictureButton(
-                url: url,
-                width: availableWidth,
-                height: singlePictureHeight(picture, width: availableWidth)
-            )
-                .padding(.vertical, 2)
-        } else {
-            let spacing: CGFloat = 8
-            let columnCount = max(1, min(3, Int((availableWidth + spacing) / 96)))
-            let cellWidth = floor(
-                (availableWidth - CGFloat(columnCount - 1) * spacing) / CGFloat(columnCount)
-            )
-            LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.fixed(cellWidth), spacing: spacing),
-                    count: columnCount
-                ),
-                alignment: .leading,
-                spacing: spacing
-            ) {
-                ForEach(valid, id: \.0.id) { _, url in
-                    pictureButton(url: url, width: cellWidth, height: cellWidth * 0.78)
-                }
-            }
-            .frame(width: availableWidth, alignment: .leading)
-            .padding(.vertical, 2)
-        }
-    }
-
-    private func commentMediaWidth(isReply: Bool) -> CGFloat {
-        // Account for the List row insets, avatar, body spacing and the extra
-        // indentation used by nested replies. Keeping this width explicit also
-        // prevents AppKit-backed List rows from retaining an old image width
-        // after the window is resized.
-        let horizontalChrome: CGFloat = isCompact ? (isReply ? 92 : 56) : (isReply ? 158 : 96)
-        return max(isCompact ? 80 : 120, min(320, paneWidth - horizontalChrome))
-    }
-
-    private func pictureButton(url: URL, width: CGFloat, height: CGFloat) -> some View {
-        Button {
-            mediaPreview = CommentMediaPreview(content: .image(url))
-        } label: {
-            CachedAsyncImage(
-                url: url,
-                maximumPixelSize: Int((max(width, height) * 2).rounded(.up))
-            )
-                .frame(width: width, height: height)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(5)
-                        .background(.black.opacity(0.55), in: Circle())
-                        .padding(5)
-                }
-        }
-        .buttonStyle(.plain)
-                .pointerCursor()
-    }
-
-    private func singlePictureHeight(
-        _ picture: Comment.Content.Picture,
-        width: CGFloat
-    ) -> CGFloat {
-        guard picture.width > 0, picture.height > 0 else { return 180 }
-        return min(220, max(120, width * CGFloat(picture.height) / CGFloat(picture.width)))
-    }
-
-    private func submitComment() {
-        guard !isSubmitting, appState.user != nil else { return }
-        let message = draft
-        isSubmitting = true
-        Task {
-            defer { isSubmitting = false }
-            do {
-                try await model.postComment(subject: subject, message: message, replyingTo: nil)
-                draft = ""
-                feedback = CommentFeedback(title: "发送成功", message: "评论已发布")
-            } catch {
-                feedback = CommentFeedback(title: "发送失败", message: error.localizedDescription)
-            }
-        }
-    }
-
-    /// 行内回复：发到 `replyTarget` 底下。
-    private func submitReply() {
-        guard !isSubmitting, appState.user != nil, let target = replyTarget else { return }
-        let message = replyDraft
-        isSubmitting = true
-        Task {
-            defer { isSubmitting = false }
-            do {
-                try await model.postComment(subject: subject, message: message, replyingTo: target)
-                replyDraft = ""
-                replyTarget = nil
-                replyComposerFocused = false
-                feedback = CommentFeedback(title: "发送成功", message: "回复已发布")
-            } catch {
-                feedback = CommentFeedback(title: "发送失败", message: error.localizedDescription)
-            }
-        }
-    }
-
-    private func beginReply(to comment: Comment) {
-        guard replyTarget?.rpid != comment.rpid else {
-            replyComposerFocused = true
-            return
-        }
-        replyTarget = comment
-        replyComposerFocused = true
-    }
-
-    private func cancelReply() {
-        replyTarget = nil
-        replyDraft = ""
-        replyComposerFocused = false
-    }
-
-    /// 写在被回复评论底下的回复框。
-    private func inlineReplyComposer(for comment: Comment) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CommentTextEditor(
-                text: $replyDraft,
-                isFocused: $replyComposerFocused,
-                isEditable: appState.user != nil && !isSubmitting,
-                placeholder: appState.user == nil ? "登录后参与评论" : "回复 @\(comment.member.uname)…"
-            )
-            .frame(height: isCompact ? 58 : 66)
-            .background(AppTheme.hover, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .stroke(Color.accentColor.opacity(0.55), lineWidth: 1)
-            }
-
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Button("取消") { cancelReply() }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryText)
-                Button(appState.user == nil ? "登录" : (isSubmitting ? "发送中…" : "回复")) {
-                    if appState.user == nil {
-                        appState.isShowingLogin = true
-                    } else {
-                        submitReply()
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.accentColor)
-                .controlSize(.small)
-                .disabled(isSubmitting || (appState.user != nil && replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func performCommentAction(
-        _ comment: Comment,
-        action: @escaping () async throws -> String
-    ) {
+    private func performCommentAction(_ comment: Comment, action: @escaping () async throws -> String) {
         guard !workingCommentIDs.contains(comment.rpid) else { return }
         workingCommentIDs.insert(comment.rpid)
         Task {
             defer { workingCommentIDs.remove(comment.rpid) }
             do {
-                let message = try await action()
-                feedback = CommentFeedback(title: "操作成功", message: message)
+                feedback = CommentFeedback(title: "操作成功", message: try await action())
             } catch {
                 feedback = CommentFeedback(title: "操作失败", message: error.localizedDescription)
             }
@@ -697,41 +244,67 @@ struct CommentsView: View {
             defer { isLoadingNote = false }
             do {
                 let note = try await model.loadNote(cvid: cvid)
-                let images = note.imageURLs.compactMap(secureURL)
+                let images = note.imageURLs.compactMap(CommentRowLayout.secureURL)
                 let body = note.summary?.nonEmpty ?? fallback.nonEmpty ?? "暂无笔记摘要"
                 mediaPreview = CommentMediaPreview(
-                    content: .note(title: note.title?.nonEmpty ?? "视频笔记", body: body, images: images)
-                )
+                    content: .note(title: note.title?.nonEmpty ?? "视频笔记", body: body, images: images))
             } catch {
                 feedback = CommentFeedback(title: "笔记加载失败", message: error.localizedDescription)
             }
         }
     }
+}
 
-    private func isOwnComment(_ comment: Comment) -> Bool {
-        guard let user = appState.user else { return false }
-        return comment.member.mid == String(user.id)
+/// 输入框：文字编辑器 + 发送按钮。草稿、焦点、发送中状态都在自己里面。
+private struct CommentComposer: View {
+    let placeholder: String
+    let buttonTitle: String
+    let height: CGFloat
+    let emphasized: Bool
+    let isSignedIn: Bool
+    let onLogin: () -> Void
+    let onCancel: (() -> Void)?
+    let onSubmit: (String) async throws -> Void
+    let onFailure: (Error) -> Void
+
+    @EnvironmentObject private var appState: AppState
+    @State private var draft = ""
+    @State private var focused = false
+    @State private var isSubmitting = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CommentTextEditor(text: $draft, isFocused: $focused, isEditable: isSignedIn && !isSubmitting, placeholder: placeholder)
+                .frame(height: height)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(emphasized ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.12), lineWidth: 1)
+                }
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if let onCancel { Button("取消", action: onCancel).buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12)) }
+                Button(isSignedIn ? (isSubmitting ? "发送中…" : buttonTitle) : "登录") {
+                    if isSignedIn { submit() } else { onLogin() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(isSubmitting || (isSignedIn && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
+        }
+        .onChange(of: focused) { appState.isTextInputFocused = $0 }
+        .onDisappear { if focused { appState.isTextInputFocused = false } }
     }
 
-    private func commentTime(_ comment: Comment) -> String {
-        if let value = comment.replyControl?.timeDescription?.nonEmpty { return value }
-        guard comment.ctime > 0 else { return "" }
-        return Self.commentDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(comment.ctime)))
+    private func submit() {
+        guard !isSubmitting else { return }
+        let message = draft
+        isSubmitting = true
+        Task {
+            defer { isSubmitting = false }
+            do { try await onSubmit(message); draft = "" } catch { onFailure(error) }
+        }
     }
-
-    private func secureURL(_ value: String) -> URL? {
-        let normalized = value.hasPrefix("//")
-            ? "https:\(value)"
-            : value.replacingOccurrences(of: "http://", with: "https://")
-        return URL(string: normalized)
-    }
-
-    private static let commentDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
 }
 
 private struct CommentMediaPreviewView: View {
@@ -954,119 +527,3 @@ private extension String {
 }
 
 
-/// 评论正文，把 `[doge]` 这类占位文本换成 B 站表情图。
-///
-/// 做法是 `Text` 拼接：文字段用 `Text(String)`，表情用 `Text(Image(nsImage:))`，
-/// 这样表情是**行内**的，跟文字一起换行、一起被选中。`Text` 里的图片按
-/// `NSImage.size` 的点尺寸画，所以下面把图缩成"字号的若干倍"再放进去。
-///
-/// 表情图是异步取的：没取到之前先显示原来的占位文本，取到后再替换，
-/// 没有表情的评论完全不走这条路，开销不变。
-private struct CommentEmoteText: View {
-    let message: String
-    let emotes: [String: Comment.Content.Emote]
-    let fontSize: CGFloat
-
-    @State private var images: [String: NSImage] = [:]
-
-    private static let placeholder = try? NSRegularExpression(pattern: "\\[[^\\[\\]]+\\]")
-
-    /// 正文里真正有对应图片地址的表情名，按出现顺序。
-    private var emoteNames: [String] {
-        guard !emotes.isEmpty, let regex = Self.placeholder else { return [] }
-        let ns = message as NSString
-        return regex.matches(in: message, range: NSRange(location: 0, length: ns.length))
-            .map { ns.substring(with: $0.range) }
-            .filter { emotes[$0] != nil }
-    }
-
-    var body: some View {
-        let names = emoteNames
-        if names.isEmpty {
-            Text(message)
-        } else {
-            composed
-                .task(id: names) { await loadImages(for: names) }
-        }
-    }
-
-    private var composed: Text {
-        guard let regex = Self.placeholder else { return Text(message) }
-        let ns = message as NSString
-        var result = Text("")
-        var cursor = 0
-        for match in regex.matches(in: message, range: NSRange(location: 0, length: ns.length)) {
-            let name = ns.substring(with: match.range)
-            guard let image = images[name] else { continue }   // 没取到：留在文字段里原样显示
-            if match.range.location > cursor {
-                result = result + Text(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
-            }
-            // 往下压一点，让图片垂直居中在文字的 x-height 附近。
-            result = result + Text(Image(nsImage: image)).baselineOffset(-fontSize * 0.22)
-            cursor = match.range.location + match.range.length
-        }
-        if cursor < ns.length {
-            result = result + Text(ns.substring(from: cursor))
-        }
-        return result
-    }
-
-    private func loadImages(for names: [String]) async {
-        for name in Set(names) where images[name] == nil {
-            guard let emote = emotes[name], let url = Self.secureURL(emote.url) else { continue }
-            let points = fontSize * (emote.size >= 2 ? 2.4 : 1.45)
-            // 按 3 倍像素取，Retina 下也清楚。
-            guard let loaded = try? await ImageRepository.shared.image(
-                for: url,
-                maximumPixelSize: Int((points * 3).rounded(.up))
-            ) else { continue }
-            let sized = (loaded.copy() as? NSImage) ?? loaded
-            sized.size = NSSize(width: points, height: points)
-            images[name] = sized
-        }
-    }
-
-    private static func secureURL(_ value: String) -> URL? {
-        let normalized = value.hasPrefix("//")
-            ? "https:\(value)"
-            : value.replacingOccurrences(of: "http://", with: "https://")
-        return URL(string: normalized)
-    }
-}
-
-
-/// 评论行的"相等键"，见 `CommentsView.rowKey(for:)`。
-private struct CommentRowKey: Equatable {
-    struct Reply: Equatable {
-        let rpid: Int64
-        let like: Int
-        let action: Int
-    }
-    let rpid: Int64
-    let like: Int
-    let action: Int
-    let replyCount: Int
-    let replies: [Reply]
-    let canLoadMoreReplies: Bool
-    let isLoadingReplies: Bool
-    let workingIDs: Set<Int64>
-    let isLoadingNote: Bool
-    /// 行内回复框开在这一行的哪条评论底下（不在这一行就是 nil）。
-    let replyTargetHere: Int64?
-    let isSubmitting: Bool
-    let userID: Int64?
-    let isCompact: Bool
-    let paneWidth: CGFloat
-}
-
-/// 键相等就不重算内容的包装。内容闭包捕获的是创建它时的 `CommentsView`，
-/// 动作里写的 `@State` / 模型都指向同一份存储，闭包过期不影响行为；
-/// 而渲染用的输入全在 `key` 里，变了就会换上新的闭包。
-private struct EquatableCommentRow<Content: View>: View, Equatable {
-    let key: CommentRowKey
-    let content: () -> Content
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
-
-    var body: some View { content() }
-}
