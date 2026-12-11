@@ -183,7 +183,7 @@ struct LivePlayInfo: Sendable {
     let qualities: [LiveQuality]
     /// 服务端实际给出的档位。未登录时通常低于请求值。
     let currentQN: Int
-    /// 按优先级排好的候选地址：FLV（多个节点）→ HLS(ts) → HLS(fmp4)。
+    /// 按优先级排好的候选地址：HLS(fmp4) → HLS(ts) → FLV（AVFoundation 只认 HLS，FLV 留作兜底）。
     /// 逐个尝试，前面的失败就换下一个。
     let candidateURLs: [URL]
 }
@@ -254,7 +254,7 @@ struct LivePlayInfoPayload: Decodable, Sendable {
             isLive: liveStatus == 1,
             qualities: qualities,
             currentQN: currentQN,
-            candidateURLs: flv + hlsTS + hlsFMP4
+            candidateURLs: hlsFMP4 + hlsTS + flv
         )
     }
 }

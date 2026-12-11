@@ -107,7 +107,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     /// 播放核心。**刻意做成静态单例**：视频画布在控制器 `init` 期间就要拿到它
     /// （`MPVSoftwareVideoView(player:)`），而 Swift 不允许在 `init` 里先于 `self`
     /// 使用实例属性 —— 用 static 是最干净的绕法，且天然只有一个 core。
-    static let core = MPVPlayerCore()
+    static let core = AVPlayerCore()
 
     private var aid: Int64?
     private var duration = 0
@@ -126,9 +126,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var loadGeneration = 0
     /// 已交给核心的装载代次。核心事件只有与它一致时才被采纳。
     private var pendingLoadGeneration = 0
-    private var renderTimer: Timer?
-    private var renderTickScheduled = false
-    private var renderTickCounter = 0
+    private var lastFullscreenToggle = Date.distantPast
 
     /// 承载画面的 AppKit 视图。与 VLC 时代同构：页面预留一块矩形，
     /// 播放器的画布贴在同一个人尺寸上。
@@ -139,25 +137,12 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var videoFullscreenChangedWindowMode = false
     private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
 
-    /// 默认 GPU 渲染（`MPVOpenGLVideoView`）。想改用软件渲染（调试用）：
-    /// `defaults write life.vae.Swiftlili SoftwareRenderer -bool YES`，重启生效。
-    static let usesOpenGL = !UserDefaults.standard.bool(forKey: "SoftwareRenderer")
-
     private override init() {
-        videoSurface = Self.usesOpenGL
-            ? MPVOpenGLVideoView(player: MPVPlaybackController.core)
-            : MPVSoftwareVideoView(player: MPVPlaybackController.core)
+        videoSurface = MPVPlaybackController.core.surface
         super.init()
         configureCore()
-        if let glView = videoSurface as? MPVOpenGLVideoView {
-            // **必须在 mpv 初始化之后、且 GL 上下文 current 的情况下创建渲染上下文。**
-            glView.makeRenderContextCurrent()
-            if !Self.core.createOpenGLRenderContext() { MPVLogSink.write("[gl] GPU 渲染上下文创建失败，画面可能黑屏") }
-        } else {
-            Self.core.createSoftwareRenderContext()
-        }
         videoSurface.onFrameRendered = { [weak self] in
-            self?.renderTickScheduled = true
+            _ = self
         }
         NotificationCenter.default.addObserver(
             self,
@@ -168,27 +153,6 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     }
 
     private func configureCore() {
-        Self.core.configure(options: [
-            "vo": "libmpv",                    // 由 App 提供渲染（本构建不能自己开窗）
-            // 解码用 VideoToolbox 硬件解码，但用 `-copy`：解码结果拷回内存、再作为普通纹理交给 GPU。
-            // **不要改回零拷贝的 `videotoolbox`**：它把 IOSurface 直接当 OpenGL 纹理用，实测（系统 WindowServer 看门狗报告：
-            // IOGPU Completion 24 秒没有完成任何任务）会让 GPU 挂死、整台电脑无响应，只能强制重启。
-            "hwdec": "videotoolbox-copy",
-            "ao": "coreaudio",                 // macOS 原生音频输出
-            "keep-open": "yes",                // 播完停在结尾，不退出
-            "terminal": "no",
-            "msg-level": "all=warn",
-            // **B 站取流必需的两个头**，用 mpv 的专用选项而不是
-            // `http-header-fields`：后者是逗号分隔的列表，而 User-Agent
-            // 自带逗号（`(KHTML, like Gecko)`），塞进去会被切成两半 →
-            // 畸形头 → 服务端 400。专用选项各占独立字段，没有这个问题。
-            "referrer": "https://www.bilibili.com/",
-            "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-            // 注：这里**不要**加 `ytdl=no` —— 这份 libmpv 的构建里没有 ytdl 支持，
-            // 设置了会报 "option not found"（无害但会污染日志，且说明选项名拼错时
-            // 同样只有一行日志，容易漏看）。
-        ])
         Self.core.onStateChange = { [weak self] state in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -203,32 +167,6 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         Self.core.onTimeChange = { [weak self] time, total in
             MainActor.assumeIsolated { self?.applyProgress(time: time, duration: total) }
         }
-        startRenderLoop()
-    }
-
-    /// 画面刷新循环。
-    ///
-    /// 软件渲染是把每一帧"拉"出来的：必须有人定时向 core 要帧并触发视图重绘。
-    /// 用主线程定时器而不是 `CVDisplayLink`：后者在后台线程回调，
-    /// 而这里的渲染结果要交给 AppKit 视图，跨线程反而多一层同步。
-    private func startRenderLoop() {
-        guard renderTimer == nil else { return }
-        // 30Hz 而不是 60Hz：B 站视频源普遍是 25~30fps，按 60Hz 拉帧只是白烧 CPU
-        // （软件渲染每帧都要做色彩转换+缩放）。超过源帧率的渲染没有任何观感收益。
-        // 页面捲动期间只渲染一半的帧（约 15Hz）：画面渲染和页面捲动抢的是同一个主线程，
-        // 实测（用户）"暂停影片再捲动就变顺了"，说明卡顿的来源是播放中的渲染负载。
-        // 捲动停下（最后一个滚轮事件后 0.15 秒）立刻恢复满帧率。
-        ScrollActivity.shared.startMonitoringIfNeeded()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.renderTickCounter &+= 1
-                if ScrollActivity.shared.isScrolling, self.renderTickCounter % 2 != 0 { return }
-                self.videoSurface.renderTick()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        renderTimer = timer
     }
 
     // MARK: - 播放项装载
@@ -529,6 +467,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     // MARK: - 视频全屏
 
     func toggleFullScreen() {
+        // 全屏切换要走一次 Space 动画（约 0.7 秒）；动画期间的重复请求（菜单快捷键、按键监视器、双击、按钮可能同时触发）一律忽略，
+        // 否则会在转场中途又被翻回去，窗口和画面尺寸错乱。
+        guard Date().timeIntervalSince(lastFullscreenToggle) > 0.9 else { return }
+        lastFullscreenToggle = Date()
         if !FlightRecorder.isRecording {
             FlightRecorder.begin(fullscreenContext())
         }
@@ -669,7 +611,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
 
     // MARK: - 状态与进度
 
-    private func apply(coreState state: MPVPlayerCore.State) {
+    private func apply(coreState state: PlayerState) {
         switch state {
         case .idle:
             isPlaying = false
