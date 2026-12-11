@@ -9,7 +9,7 @@ enum SearchKind: String, CaseIterable, Identifiable {
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, watchLater, favorites, history, following, settings
+    case home, popular, search, video, user, dynamic, live, liveRoom, watchLater, favorites, history, following, settings
 
     var id: String { rawValue }
 
@@ -21,6 +21,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .video: "视频"
         case .user: "UP主"
         case .dynamic: "动态"
+        case .live: "直播"
+        case .liveRoom: "直播间"
         case .watchLater: "稍后再看"
         case .favorites: "收藏"
         case .history: "历史"
@@ -37,6 +39,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .video: "play.rectangle"
         case .user: "person.crop.circle"
         case .dynamic: "bolt.horizontal"
+        case .live: "dot.radiowaves.left.and.right"
+        case .liveRoom: "play.tv"
         case .watchLater: "clock"
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
@@ -47,9 +51,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .dynamic, .search, .watchLater, .favorites, .history, .following, .settings:
+        case .home, .popular, .dynamic, .live, .search, .watchLater, .favorites, .history, .following, .settings:
             true
-        case .video, .user:
+        case .video, .user, .liveRoom:
             false
         }
     }
@@ -59,7 +63,15 @@ enum AppDestination: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     @Published var selection: AppDestination = .home
     @Published var isSidebarCollapsed = false
-    @Published var isCommentsCollapsed = true
+    /// 视频播放页右侧卡片是否收起（躲到窗口边缘）。记在本机，重启 App 依然生效。
+    /// 与直播间的卡片（`LiveChatCenter.isPinned`）分开记，两个页面各自一份。
+    @Published var isCommentsCollapsed = UserDefaults.standard.bool(forKey: "videoSidePaneCollapsed") {
+        didSet { UserDefaults.standard.set(isCommentsCollapsed, forKey: "videoSidePaneCollapsed") }
+    }
+    /// 视频页右侧栏当前的标签。放在这里是因为栏宽取决于它（相关推荐窄、评论宽），
+    /// 而播放器宽度由 `RootView` 按栏宽算出来。
+    enum VideoSidePaneTab: Hashable { case comments, related }
+    @Published var videoSidePaneTab: VideoSidePaneTab = .related
     @Published var searchText = ""
     @Published var searchKind: SearchKind = .video
     @Published var searchFocusRequest = 0
@@ -72,9 +84,55 @@ final class AppState: ObservableObject {
     @Published var isRestoringSession = true
     @Published var isShowingLogin = false
     @Published var selectedBVID: String?
+    /// 要打开的分P cid。多分P 稿件必须带它，否则只能播第一个分P。
+    @Published var selectedCID: Int64?
     @Published private(set) var videoPresentationID = 0
     @Published var selectedUserMID: Int64?
-    private(set) var navigationHistory: [AppDestination] = []
+    /// 当前直播间。直播间是**独立于视频页**的一个页面（`.liveRoom`）。
+    @Published var selectedLiveRoomID: Int64?
+    /// 每次进入直播间都 +1，作为页面的 `.id`：同一个直播间重复进入、或从历史退回来时视图会重建。
+    @Published private(set) var liveRoomPresentationID = 0
+    /// 一步可回退的导航状态。
+    ///
+    /// **必须连"是哪个视频 / 哪个 UP"一起存。** 早先只存 `AppDestination`：
+    /// 在视频页里点开另一个视频会把 `.video` 压栈，而 `goBack()` 只是把
+    /// `selection` 再设成 `.video` —— 视频标识（`selectedBVID`）没变，
+    /// 于是按返回**界面毫无反应**，用户得连按与跳转次数相同的次数把栈弹空。
+    /// 对外开放只是因为 `navigationHistory` 的 `.isEmpty` 被工具栏读；
+    /// 字段本身不打算给外部用。
+    struct NavigationEntry {
+        var selection: AppDestination
+        var bvid: String?
+        var cid: Int64?
+        var userMID: Int64?
+        var liveRoomID: Int64?
+    }
+
+    private(set) var navigationHistory: [NavigationEntry] = []
+
+    /// 记录"当前这一屏"的完整状态。
+    private func snapshot() -> NavigationEntry {
+        NavigationEntry(
+            selection: selection,
+            bvid: selectedBVID,
+            cid: selectedCID,
+            userMID: selectedUserMID,
+            liveRoomID: selectedLiveRoomID
+        )
+    }
+
+    /// 恢复到某一屏。视频要 bump `videoPresentationID` —— 详情页的 `.id` 由
+    /// `videoPresentationID` + `cid` 组成（**不含 bvid**），不 bump 的话
+    /// 回到"同 cid 不同 bvid"的历史条目时视图不会重建。
+    private func restore(_ entry: NavigationEntry) {
+        selectedBVID = entry.bvid
+        selectedCID = entry.cid
+        selectedUserMID = entry.userMID
+        selectedLiveRoomID = entry.liveRoomID
+        if entry.selection == .video { videoPresentationID += 1 }
+        if entry.selection == .liveRoom { liveRoomPresentationID += 1 }
+        selection = entry.selection
+    }
 
     init() {
         searchHistory = Array(
@@ -84,7 +142,9 @@ final class AppState: ObservableObject {
 
     var sidebarSelection: AppDestination? {
         if selection.appearsInSidebar { return selection }
-        return navigationHistory.reversed().first(where: \.appearsInSidebar)
+        return navigationHistory.reversed()
+            .first(where: { $0.selection.appearsInSidebar })?
+            .selection
     }
 
     func focusSearch() { searchFocusRequest += 1 }
@@ -92,12 +152,6 @@ final class AppState: ObservableObject {
     func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.22)) {
             isSidebarCollapsed.toggle()
-        }
-    }
-
-    func toggleComments() {
-        withAnimation(.easeInOut(duration: 0.24)) {
-            isCommentsCollapsed.toggle()
         }
     }
 
@@ -124,22 +178,77 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
     }
 
-    func openVideo(_ bvid: String) {
-        navigationHistory.append(selection)
+    /// 打开视频页。
+    ///
+    /// - Parameter rememberHistory: 是否往导航历史里压一条。**自动连播必须传
+    ///   false**：合集连看 60 集会在历史里堆 60 条，用户按一次返回只退一集，
+    ///   而且再也回不到进入合集之前的那个页面。
+    /// 这次打开视频是否属于"**续播**"（自动连播到下一集 / 用户点队列里另一集）。
+    ///
+    /// 续播必须**无视"打开视频自动播放"开关**直接起播。否则一旦用户关掉了自动播放
+    /// （或历史上被存成了 `false`），连播会变成"换集但停着" —— 表现为"播完就停、
+    /// 连播不生效"，而且很容易误判成连播逻辑坏了。
+    private(set) var videoContinuesPlayback = false
+
+    func openVideo(_ bvid: String, cid: Int64? = nil, rememberHistory: Bool = true,
+                   continuesPlayback: Bool = false) {
+        if rememberHistory { navigationHistory.append(snapshot()) }
+        PlaybackTrace.log("openVideo bvid=\(bvid) rememberHistory=\(rememberHistory) 历史=\(navigationHistory.count) 栈顶=\(navigationHistory.last.map { "\($0.selection)" } ?? "-")")
         selectedBVID = bvid
+        selectedCID = cid
+        videoContinuesPlayback = continuesPlayback
         videoPresentationID += 1
         selection = .video
     }
 
+    func openLiveRoom(_ roomID: Int64) {
+        navigationHistory.append(snapshot())
+        selectedLiveRoomID = roomID
+        liveRoomPresentationID += 1
+        selection = .liveRoom
+    }
+
     func openUser(_ mid: Int64) {
-        navigationHistory.append(selection)
+        navigationHistory.append(snapshot())
         selectedUserMID = mid
         selection = .user
     }
 
     func goBack() {
-        guard let previous = navigationHistory.popLast() else { return }
-        selection = previous
+        guard let previous = navigationHistory.popLast() else {
+            PlaybackTrace.log("goBack 被调用但历史为空")
+            return
+        }
+        PlaybackTrace.log("goBack 弹出 \(previous.selection) bvid=\(previous.bvid ?? "-")，剩余历史=\(navigationHistory.count)")
+        restore(previous)
+    }
+
+    /// 关闭视频，直接回到"进入第一个视频之前的那一页"。
+    ///
+    /// 导航历史里压的是**离开**的那一屏，所以第一个视频是从哪一页点进来的，
+    /// 就是历史里第一个 `.video` 条目的前一条；历史里还没有视频条目时
+    /// （当前这个就是第一个视频），就是栈顶那条。
+    /// 回去之后把这一条及之后的历史都清掉，再按"返回"会接着退到更早的页面，
+    /// 不会又退回视频里。调用方负责先停掉播放器（关闭不进入小窗）。
+    func closeVideoToOrigin() {
+        let origin: Int?
+        if let firstVideo = navigationHistory.firstIndex(where: { $0.selection == .video }) {
+            origin = firstVideo > 0 ? firstVideo - 1 : nil
+        } else {
+            origin = navigationHistory.indices.last
+        }
+        videoContinuesPlayback = false
+        if let origin {
+            let entry = navigationHistory[origin]
+            navigationHistory.removeSubrange(origin...)
+            PlaybackTrace.log("closeVideo -> \(entry.selection)，剩余历史=\(navigationHistory.count)")
+            restore(entry)
+        } else {
+            navigationHistory.removeAll()
+            selectedBVID = nil
+            selectedCID = nil
+            selection = .home
+        }
     }
 
     func restoreSession() async {

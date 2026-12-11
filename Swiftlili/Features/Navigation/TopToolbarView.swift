@@ -6,9 +6,15 @@ struct TopToolbarView: View {
     @FocusState private var searchFocused: Bool
     @State private var avatarImage: NSImage?
     @State private var isShowingAccountPopover = false
-    @State private var isShowingSearchSuggestions = false
     @State private var isSearchEditing = false
     @State private var acceptsSearchEditingEvents = false
+    /// 每 +1 表示发生了一次"下拉该关"的事件（失焦 / 回车 / 切换页面 / 切到别的 App）。
+    @State private var searchPopoverCloseRevision = 0
+    /// 已经关到哪一版。仅当它与上面相等时，下拉才允许显示。
+    @State private var searchPopoverClosedRevision = 0
+    /// NSPopover 的真实绑定值。由 showsSearchPopover 单向同步过来，
+    /// 不用 `.constant(...)`，避免 SwiftUI 关闭时写回只读派生值。
+    @State private var isShowingSearchPopover = false
     var showsSidebarButton = true
 
     var body: some View {
@@ -29,77 +35,30 @@ struct TopToolbarView: View {
             }
             .padding(.horizontal, 4)
             .modifier(ToolbarCapsuleSurface())
-            Spacer(minLength: 20)
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(SearchKind.allCases) { kind in
-                        Button {
-                            selectSearchKind(kind)
-                        } label: {
-                            if appState.searchKind == kind {
-                                Label(kind.title, systemImage: "checkmark")
-                            } else {
-                                Text(kind.title)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(appState.searchKind.title)
-                            .font(.system(size: 12, weight: .medium))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("选择搜索类型")
-
-                Divider()
-                    .frame(height: 18)
-
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(
-                    "搜索视频 / UP 主",
-                    text: $appState.searchText,
-                    onEditingChanged: { editing in
-                        setSearchEditing(editing)
-                    }
-                )
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .onSubmit { submitSearch() }
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            acceptsSearchEditingEvents = true
-                            setSearchEditing(true)
-                        }
-                    )
-                Text("⌘K").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: 520, minHeight: 38)
-            .modifier(ToolbarCapsuleSurface(isFocused: searchFocused))
-            .popover(isPresented: $isShowingSearchSuggestions, arrowEdge: .bottom) {
-                searchSuggestionsPopover
-            }
-            Spacer(minLength: 20)
             if appState.selection == .video {
-                IconButton(
-                    symbol: "text.bubble",
-                    tooltip: appState.isCommentsCollapsed ? "展开评论区" : "折叠评论区"
-                ) {
-                    appState.toggleComments()
+                // 关闭视频：直接回到进入第一个视频之前的页面，并且彻底停止播放，
+                // 不进入小窗。
+                IconButton(symbol: "xmark", tooltip: "关闭视频") {
+                    MPVPlaybackController.shared.stop()
+                    appState.closeVideoToOrigin()
                 }
                 .modifier(ToolbarCapsuleSurface())
             }
+            if appState.selection == .liveRoom {
+                // 关闭直播间：停掉直播流并回到上一页（直播列表），不进入小窗。
+                IconButton(symbol: "xmark", tooltip: "关闭直播间") {
+                    MPVPlaybackController.shared.stop()
+                    appState.goBack()
+                }
+                .modifier(ToolbarCapsuleSurface())
+            }
+            Spacer(minLength: 20)
             if let user = appState.user {
                 Button { isShowingAccountPopover.toggle() } label: {
                     accountAvatar(size: 30)
                 }
-                .buttonStyle(.plain).frame(width: 36).help(user.name)
+                .buttonStyle(.plain)
+                .pointerCursor().frame(width: 36).help(user.name)
                 .popover(isPresented: $isShowingAccountPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 10) {
@@ -134,22 +93,53 @@ struct TopToolbarView: View {
                 Button { appState.isShowingLogin = true } label: {
                     Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain).help("扫码登录")
+                .buttonStyle(.plain)
+                .pointerCursor().help("扫码登录")
             }
         }
         .padding(.horizontal, 16)
         .frame(height: Metrics.toolbarHeight)
+        // 搜索框放在 overlay 里，相对整条工具栏**居中**，不随左右两侧按钮数量变化而偏移
+        // （影片页左边多一个关闭按钮、右边多一个评论按钮）。左右各留出按钮区的宽度，
+        // 窗口很窄时搜索框自己收窄，不会压到按钮。
+        .overlay {
+            searchBar
+                .padding(.horizontal, Self.searchSideInset)
+        }
         .onChange(of: appState.searchFocusRequest) { _ in
             acceptsSearchEditingEvents = true
             isSearchEditing = true
-            isShowingSearchSuggestions = true
+            // ⌘K / 侧栏「搜索」也是"用户想搜索"的入口，重新武装下拉。
+            rearmSearchPopoverIfNeeded()
             searchFocused = true
         }
         .onChange(of: searchFocused) { focused in
             // Monterey can lag behind NSTextField's actual editing state.
             // Trust FocusState only when it confirms focus; the field's
             // onEditingChanged callback owns the loss-of-focus transition.
-            if focused { setSearchEditing(true) }
+            if focused {
+                // 启动期的临时焦点不是用户操作，忽略（见 onAppear）。
+                guard acceptsSearchEditingEvents else { return }
+                // 点进输入框 = 用户想搜索：重新武装下拉。
+                rearmSearchPopoverIfNeeded()
+                setSearchEditing(true)
+            } else {
+                // 失焦是"该关"的事件之一。
+                closeSearchPopover()
+            }
+        }
+        .onChange(of: appState.searchText) { newValue in
+            // 关键补丁：onEditingChanged(begin) 会被启动期抑制逻辑丢掉
+            // （见 onAppear），所以不能只依赖它来判断"用户正在搜索"。
+            // 只要文本在变，就认定搜索区处于活动状态。
+            setSearchEditing(true)
+            // 清空输入框时重新武装：让下拉切回"搜索历史"并保持可见。
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                rearmSearchPopoverIfNeeded()
+            }
+        }
+        .onChange(of: showsSearchPopover) { visible in
+            isShowingSearchPopover = visible
         }
         .onChange(of: appState.selection) { _ in deactivateSearch() }
         .onDisappear {
@@ -160,12 +150,10 @@ struct TopToolbarView: View {
         }
         .task(id: searchSuggestionRequestID) {
             let keyword = appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isSearchEditing else {
-                suggestionModel.clear()
-                isShowingSearchSuggestions = false
-                return
-            }
-            isShowingSearchSuggestions = true
+            // 下拉的可见性由 showsSearchPopover 派生，这里只负责取建议。
+            // 旧实现是在这里把下拉关掉，"每次按键都关一次"，
+            // 一旦 isSearchEditing 为假，打字期间就永远弹不出来。
+            guard isSearchActive else { return }
             guard !keyword.isEmpty else {
                 suggestionModel.clear()
                 return
@@ -175,9 +163,7 @@ struct TopToolbarView: View {
                 try Task.checkCancellation()
                 await suggestionModel.load(keyword)
                 try Task.checkCancellation()
-                guard isSearchEditing,
-                      keyword == appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                isShowingSearchSuggestions = true
+                guard keyword == appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             } catch {
                 // A new keystroke cancels the previous debounce task. That is
                 // expected and should not surface as an error in the toolbar.
@@ -203,8 +189,125 @@ struct TopToolbarView: View {
         }
     }
 
+    /// 左右两侧按钮区预留的宽度（取较宽的那一侧，左右对称才能让搜索框居中）。
+    private static let searchSideInset: CGFloat = 200
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(SearchKind.allCases) { kind in
+                    Button {
+                        selectSearchKind(kind)
+                    } label: {
+                        if appState.searchKind == kind {
+                            Label(kind.title, systemImage: "checkmark")
+                        } else {
+                            Text(kind.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(appState.searchKind.title)
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("选择搜索类型")
+
+            Divider()
+                .frame(height: 18)
+
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(
+                "搜索视频 / UP 主",
+                text: $appState.searchText,
+                onEditingChanged: { editing in
+                    setSearchEditing(editing)
+                }
+            )
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .onSubmit { submitSearch() }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        acceptsSearchEditingEvents = true
+                        setSearchEditing(true)
+                        restoreSearchPopoverIfDismissed()
+                    }
+                )
+            Text("⌘K").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 520, minHeight: 38)
+        .modifier(ToolbarCapsuleSurface(isFocused: searchFocused))
+        .popover(isPresented: $isShowingSearchPopover, arrowEdge: .bottom) {
+            searchSuggestionsPopover
+        }
+    }
+
     private var searchSuggestionRequestID: String {
-        "\(isSearchEditing)|\(appState.searchKind.rawValue)|\(appState.searchText)"
+        // 用 isSearchActive 而不是 isSearchEditing：从"非活动"变"活动"时
+        // 也要重启这个任务，否则第一次打字不会去取建议。
+        "\(isSearchActive)|\(appState.searchKind.rawValue)|\(appState.searchText)"
+    }
+
+    // MARK: - 搜索下拉的可见性
+
+    /// 是否有任何"正在搜索"的迹象。三个信号取或，任一命中即算活动。
+    ///
+    /// 不用单一回调的理由：onAppear 会抑制 onEditingChanged(begin)，
+    /// 该回调一旦被丢掉，旧实现里的 isSearchEditing 永远是 false。
+    private var isSearchActive: Bool {
+        // 启动期（`acceptsSearchEditingEvents == false`）系统会把搜索框临时设成
+        // 第一响应者，`searchFocused` 因此短暂为真，下拉就会闪一下再消失。
+        // 这段时间里的焦点不算"用户在搜索"。
+        (searchFocused && acceptsSearchEditingEvents) || isSearchEditing || appState.isTextInputFocused
+    }
+
+    /// 下拉里是否有东西可展示：空输入显示搜索历史，有输入显示建议。
+    private var searchPopoverHasContent: Bool {
+        appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || isSearchEditing
+            || !suggestionModel.suggestions.isEmpty
+    }
+
+    /// 唯一决定下拉是否可见的地方。
+    private var showsSearchPopover: Bool {
+        searchPopoverClosedRevision == searchPopoverCloseRevision
+            && isSearchActive
+            && searchPopoverHasContent
+    }
+
+    /// 已激活时再点一下搜索框，NSPopover（transient）会把这次点击当成"点在弹层外面"而自行关闭，
+    /// 并把 `isShowingSearchPopover` 写回 false。可见性派生值 `showsSearchPopover` 全程为真、
+    /// 没有变化，`onChange(of: showsSearchPopover)` 不会再触发，下拉就再也弹不出来。
+    /// 点击不应该改变激活状态，所以在这里把被系统关掉的下拉补回去。
+    /// 绑定值的回写时机不固定，分两次检查。
+    private func restoreSearchPopoverIfDismissed() {
+        for delay in [0.0, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if showsSearchPopover && !isShowingSearchPopover {
+                    isShowingSearchPopover = true
+                }
+            }
+        }
+    }
+
+    /// 关闭下拉：版本号 +1，showsSearchPopover 立刻变假。
+    private func closeSearchPopover() {
+        searchPopoverCloseRevision += 1
+    }
+
+    /// 重新武装：把"已关版本"追平到"关版本"，让下拉可以再次弹出。
+    /// 调用时机：聚焦、⌘K / 侧栏搜索、输入框被清空。
+    private func rearmSearchPopoverIfNeeded() {
+        searchPopoverClosedRevision = searchPopoverCloseRevision
     }
 
     private var searchSuggestionsPopover: some View {
@@ -286,15 +389,16 @@ struct TopToolbarView: View {
     private func setSearchEditing(_ editing: Bool) {
         guard acceptsSearchEditingEvents || !editing else { return }
         isSearchEditing = editing
-        isShowingSearchSuggestions = editing
         appState.isTextInputFocused = editing
+        // 不再直接操作下拉可见性，只登记"该关"这一事实。
+        if !editing { closeSearchPopover() }
     }
 
     private func deactivateSearch() {
         isSearchEditing = false
-        isShowingSearchSuggestions = false
         searchFocused = false
         appState.isTextInputFocused = false
+        closeSearchPopover()
     }
 
     private func selectSearchKind(_ kind: SearchKind) {
@@ -344,6 +448,7 @@ private struct SearchHistoryRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+                .pointerCursor()
 
             Button(action: deleteAction) {
                 Image(systemName: "xmark")
@@ -353,6 +458,7 @@ private struct SearchHistoryRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+                .pointerCursor()
             .help("删除这条搜索历史")
         }
         .padding(.leading, 12)
@@ -421,6 +527,7 @@ private struct SearchSuggestionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+                .pointerCursor()
         .padding(.horizontal, 5)
         .onHover { hovered in
             withAnimation(.easeOut(duration: 0.1)) { isHovered = hovered }
@@ -453,8 +560,9 @@ private struct AccountPopoverAction: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+                .pointerCursor()
         .onHover { hovered in
-            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovered }
+            withAnimation(.easeOut(duration: 0.1)) { isHovered = hovered }
         }
     }
 }
@@ -615,6 +723,7 @@ struct ToolbarAccountButton: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .pointerCursor()
                 .help(user.name)
                 .popover(isPresented: $isShowingAccountPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {

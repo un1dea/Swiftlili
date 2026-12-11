@@ -7,10 +7,10 @@ struct SearchView: View {
 
     var body: some View {
         Group {
-            if appState.searchSubmissionID == 0 || currentSearchTextIsEmpty {
-                searchPrompt
-            } else {
+            if isShowingSearchResults {
                 searchResults
+            } else {
+                searchPrompt
             }
         }
         .background(AppTheme.background)
@@ -22,10 +22,27 @@ struct SearchView: View {
                 reset: true
             )
         }
+        .task(id: appState.searchText) {
+            let keyword = appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 用户清空输入框：立刻丢掉上一次的结果，回到空态。
+            // 否则重新打字时会把上一个关键词的结果画出来。
+            guard !keyword.isEmpty else {
+                model.reset()
+                return
+            }
+            // 输入框里有新内容：作废上一批结果与分页游标，
+            // 并让迟到的旧响应被代际检查丢弃。
+            model.prepare(keyword: keyword)
+        }
     }
 
-    private var currentSearchTextIsEmpty: Bool {
-        appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// 结果页只在"提交过搜索"且"输入框里还有内容"时显示。
+    /// 两个条件都要：只看 searchText 会让结果页赖着不走；
+    /// 只看 submittedSearchText 会让清空后的旧结果继续渲染。
+    private var isShowingSearchResults: Bool {
+        appState.searchSubmissionID > 0
+            && !appState.submittedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var searchPrompt: some View {
@@ -64,6 +81,7 @@ struct SearchView: View {
                         .background(Color.accentColor, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .pointerCursor()
                 .padding(.top, 3)
             }
             .padding(.horizontal, 30)
@@ -83,7 +101,7 @@ struct SearchView: View {
                         ForEach(model.videos) { video in
                             VideoCard(video: video).task {
                                 if video.id == model.videos.last?.id {
-                                    await model.search(appState.submittedSearchText, kind: appState.submittedSearchKind)
+                                    await model.loadNextPage()
                                 }
                             }
                         }
@@ -110,9 +128,10 @@ struct SearchView: View {
                                 .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
                             }
                             .buttonStyle(.plain)
+                .pointerCursor()
                             .task {
                                 if user.id == model.users.last?.id {
-                                    await model.search(appState.submittedSearchText, kind: appState.submittedSearchKind)
+                                    await model.loadNextPage()
                                 }
                             }
                         }

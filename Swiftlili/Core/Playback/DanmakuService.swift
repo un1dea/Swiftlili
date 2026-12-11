@@ -1,12 +1,5 @@
 import Foundation
 
-struct DanmakuMessage: Identifiable, Sendable {
-    let id: UInt64
-    let time: TimeInterval
-    let text: String
-    let color: UInt32
-}
-
 actor DanmakuService {
     static let shared = DanmakuService()
     static let segmentDuration: TimeInterval = 6 * 60
@@ -51,18 +44,41 @@ private enum ProtobufDanmakuParser {
     }
 
     private static func parseElement(_ data: Data) -> DanmakuMessage? {
-        var reader = WireReader(data); var id: UInt64 = 0, progress: UInt64 = 0, color: UInt64 = 0xFFFFFF; var text = ""
+        var reader = WireReader(data)
+        var id: UInt64 = 0
+        var progress: UInt64 = 0
+        var color: UInt64 = 0xFFFFFF
+        var text = ""
+        // 这三个字段以前被直接 skip 掉，导致客户端没有任何可过滤维度。
+        var mode: UInt64 = 1      // 字段 3：类型（1/2/3 滚动，4 底部，5 顶部，6 逆向）
+        var pool: UInt64 = 0      // 字段 6：所属池（0 普通，1 字幕，2 特殊）
+        var weight: UInt64 = 0    // 字段 9：权重（文档区间 [1,10]）
+        var attr: UInt64 = 0      // 字段 13：属性位（bit0 保护 / bit2 高赞）
         while let tag = reader.varint() {
             let field = tag >> 3, wire = tag & 7
             switch (field, wire) {
             case (1, 0): id = reader.varint() ?? 0
             case (2, 0): progress = reader.varint() ?? 0
+            case (3, 0): mode = reader.varint() ?? mode
             case (5, 0): color = reader.varint() ?? color
+            case (6, 0): pool = reader.varint() ?? pool
             case (7, 2): if let bytes = reader.bytes() { text = String(data: bytes, encoding: .utf8) ?? "" }
+            case (9, 0): weight = reader.varint() ?? weight
+            case (13, 0): attr = reader.varint() ?? attr
             default: reader.skip(wire: wire)
             }
         }
-        return text.isEmpty ? nil : DanmakuMessage(id: id, time: Double(progress) / 1000, text: text, color: UInt32(color))
+        guard !text.isEmpty else { return nil }
+        return DanmakuMessage(
+            id: id,
+            time: Double(progress) / 1000,
+            text: text,
+            color: UInt32(truncatingIfNeeded: color),
+            mode: Int(mode),
+            pool: Int(pool),
+            weight: Int(weight),
+            attr: Int(attr)
+        )
     }
 }
 

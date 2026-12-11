@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MiniPlayerView: View {
-    @ObservedObject private var session = VLCPlaybackController.shared
+    @ObservedObject private var session = MPVPlaybackController.shared
     @EnvironmentObject private var appState: AppState
 
     var body: some View {

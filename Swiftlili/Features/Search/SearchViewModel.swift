@@ -7,27 +7,91 @@ final class SearchViewModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
     private var activeSearch = ""
+    private var query = ""
     private var page = 0
+    /// 代际计数。reset / prepare 时 +1，用来丢弃"上一批关键词"的迟到响应。
+    /// 否则"清空输入框的瞬间刚好有请求返回"会把旧数据写回列表。
+    private var generation = 0
+
+    /// 输入框内容变化时调用：作废上一批结果与分页状态，并让在飞的旧请求作废。
+    /// 幂等：同一个关键词重复调用只会清一次。
+    func prepare(keyword: String) {
+        guard keyword != query else { return }
+        generation += 1
+        activeSearch = ""
+        query = keyword
+        videos = []
+        users = []
+        page = 0
+        errorMessage = nil
+        isLoading = false
+    }
+
+    /// 输入框被清空时调用：回到空态。
+    func reset() {
+        generation += 1
+        activeSearch = ""
+        query = ""
+        videos = []
+        users = []
+        page = 0
+        errorMessage = nil
+        isLoading = false
+    }
+
+    /// 加载下一页。用内部记录的关键词，而不是调用方手里的"上一次提交词"。
+    func loadNextPage() async {
+        guard !activeSearch.isEmpty, !isLoading else { return }
+        await performSearch(activeSearch, page: page + 1)
+    }
 
     func search(_ keyword: String, kind: SearchKind, reset: Bool = false) async {
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { videos = []; users = []; return }
-        let searchKey = "\(kind.rawValue):\(keyword)"
-        if reset || searchKey != activeSearch {
-            activeSearch = searchKey
-            videos = []
-            users = []
-            page = 0
-            errorMessage = nil
+        guard !keyword.isEmpty else {
+            self.reset()
+            return
         }
+        let searchKey = "\(kind.rawValue):\(keyword)"
+        let isNewSearch = reset || searchKey != activeSearch
+        if isNewSearch {
+            beginNewSearch(searchKey: searchKey, keyword: keyword)
+        }
+        await performSearch(searchKey, page: 1)
+    }
+
+    private func beginNewSearch(searchKey: String, keyword: String) {
+        generation += 1
+        activeSearch = searchKey
+        query = keyword
+        videos = []
+        users = []
+        page = 0
+        errorMessage = nil
+        isLoading = false
+    }
+
+    /// - Parameters:
+    ///   - searchKey: "kind:keyword"，用于解析关键词与搜索类型。
+    ///   - page: 本次要请求的页码。
+    private func performSearch(_ searchKey: String, page requestedPage: Int) async {
+        guard let separator = searchKey.firstIndex(of: ":") else { return }
+        let kind = SearchKind(rawValue: String(searchKey[searchKey.startIndex..<separator])) ?? .video
+        let keyword = String(searchKey[searchKey.index(after: separator)...])
         guard !isLoading else { return }
-        isLoading = true; defer { isLoading = false }
+        let requestGeneration = generation
+        isLoading = true
+        defer {
+            if requestGeneration == generation { isLoading = false }
+        }
         do {
-            page += 1
+            page = requestedPage
             switch kind {
             case .video:
                 let response = try await APIClient.shared.send(SearchEndpoint(keyword: keyword, page: page))
-                guard response.code == 0, let data = response.data else { throw APIError.server(code: response.code, message: response.message) }
+                guard response.code == 0, let data = response.data else {
+                    throw APIError.server(code: response.code, message: response.message)
+                }
+                guard requestGeneration == generation else { return }
                 let known = Set(videos.map(\.id))
                 videos.append(contentsOf: data.videos.map(Video.init).filter { !known.contains($0.id) })
             case .user:
@@ -46,10 +110,17 @@ final class SearchViewModel: ObservableObject {
                     "web_location": "1430654"
                 ])
                 let response = try await APIClient.shared.send(UserSearchEndpoint(signedItems: signedItems))
-                guard response.code == 0, let data = response.data else { throw APIError.server(code: response.code, message: response.message) }
+                guard response.code == 0, let data = response.data else {
+                    throw APIError.server(code: response.code, message: response.message)
+                }
+                guard requestGeneration == generation else { return }
                 let known = Set(users.map(\.id))
                 users.append(contentsOf: data.users.filter { !known.contains($0.id) })
             }
-        } catch { page = max(0, page - 1); errorMessage = error.localizedDescription }
+        } catch {
+            guard requestGeneration == generation else { return }
+            page = max(0, requestedPage - 1)
+            errorMessage = error.localizedDescription
+        }
     }
 }

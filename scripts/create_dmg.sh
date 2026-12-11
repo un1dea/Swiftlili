@@ -47,8 +47,20 @@ trap cleanup EXIT
 mkdir -p "$STAGING_DIR/.background"
 ditto "$APP_PATH" "$STAGING_DIR/Swiftlili.app"
 ln -s /Applications "$STAGING_DIR/Applications"
-sips -s format png "$BACKGROUND_SVG" \
-    --out "$STAGING_DIR/.background/background.png" >/dev/null
+# 背景图必须同时带 1x 和 2x 两份，合成一个 HiDPI 的 TIFF（Finder 会按屏幕自动选）。
+# 只有 1x（660x420 像素）时，Retina 屏上 Finder 会把它放大一倍，整张图就是糊的。
+# SVG 是矢量，所以 2x 是直接按 1320x840 重新渲染的，不是把 1x 拉大。
+BG_WIDTH=660
+BG_HEIGHT=420
+sips -s format png -z "$BG_HEIGHT" "$BG_WIDTH" "$BACKGROUND_SVG" \
+    --out "$WORK_DIR/background-1x.png" >/dev/null
+sips -s format png -z "$((BG_HEIGHT * 2))" "$((BG_WIDTH * 2))" "$BACKGROUND_SVG" \
+    --out "$WORK_DIR/background-2x.png" >/dev/null
+# 2x 那份要标成 144 dpi，tiffutil 才会把它识别成"2 倍图"。
+sips -s dpiWidth 72 -s dpiHeight 72 "$WORK_DIR/background-1x.png" >/dev/null
+sips -s dpiWidth 144 -s dpiHeight 144 "$WORK_DIR/background-2x.png" >/dev/null
+tiffutil -cathidpicheck "$WORK_DIR/background-1x.png" "$WORK_DIR/background-2x.png" \
+    -out "$STAGING_DIR/.background/background.tiff" >/dev/null
 touch "$STAGING_DIR/.metadata_never_index"
 
 APP_ICON="$APP_PATH/Contents/Resources/Swiftlili-Icon.icns"
@@ -101,7 +113,7 @@ tell application "Finder"
         set arrangement of viewOptions to not arranged
         set icon size of viewOptions to 112
         set text size of viewOptions to 13
-        set background picture of viewOptions to file ".background:background.png"
+        set background picture of viewOptions to file ".background:background.tiff"
 
         set position of item "Swiftlili.app" to {170, 235}
         set position of item "Applications" to {490, 235}

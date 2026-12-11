@@ -1,0 +1,9 @@
+module MpvClient {
+    header "mpv/client.h"
+    export *
+}
+module MpvRender {
+    header "mpv/render.h"
+    header "mpv/render_gl.h"
+    export *
+}

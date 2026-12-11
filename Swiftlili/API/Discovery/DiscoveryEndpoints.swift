@@ -32,10 +32,10 @@ struct SearchEndpoint: BiliEndpoint {
 
 struct UserSearchEndpoint: BiliEndpoint {
     typealias Response = BiliEnvelope<UserSearchPayload>
-    let signedItems: [URLQueryItem]
+    let signedItems: WBISigner.SignedQuery
     let host = "api.bilibili.com"
     let path = "/x/web-interface/wbi/search/type"
-    var queryItems: [URLQueryItem] { signedItems }
+    var queryItems: [URLQueryItem] { signedItems.items }
 }
 
 struct SearchSuggestionEndpoint: BiliEndpoint {

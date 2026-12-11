@@ -2,14 +2,15 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var appState: AppState
-    private let playbackSession = VLCPlaybackController.shared
+    private let playbackSession = MPVPlaybackController.shared
+    @ObservedObject private var sidePaneCenter = VideoSidePaneCenter.shared
     @State private var playbackBVID: String?
     @State private var videoIsFullscreen = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             applicationShell
-            if appState.selection != .video && playbackBVID != nil {
+            if appState.selection != .video && appState.selection != .liveRoom && playbackBVID != nil {
                 MiniPlayerView().padding(18)
             }
         }
@@ -24,6 +25,35 @@ struct RootView: View {
                         .ignoresSafeArea(.all)
                         .allowsHitTesting(videoIsFullscreen)
                         .zIndex(99)
+
+                    // 右侧卡片（视频页的评论 / 相关推荐，直播间的直播消息）。
+                    //
+                    // **必须画在这个 ZStack 里、压在播放器上面**：卡片收起后滑出来时会盖在画面上，
+                    // 画在别的层就会被浮动的播放器挡住；顶边也要用跟播放器**同一个坐标系**（`rootGlobalFrame`）
+                    // 换算，才能与画面上沿对齐 —— 在另一层里用另一个原点去换算，会差出一截。
+                    if !videoIsFullscreen {
+                        let top = playerGeometry.playerBounds.map { $0.minY - rootGlobalFrame.minY }
+                            ?? (Metrics.toolbarHeight + Metrics.pagePadding)
+                        if appState.selection == .liveRoom {
+                            LiveChatDock(center: LiveChatCenter.shared)
+                                .padding(.trailing, LiveChatDock.trailingMargin)
+                                .padding(.top, top)
+                                .padding(.bottom, Metrics.pagePadding)
+                                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topTrailing)
+                                .zIndex(200)
+                        } else if appState.selection == .video, let sidePaneModel = sidePaneCenter.model {
+                            SlidingSideDock(
+                                isPinned: !appState.isCommentsCollapsed,
+                                width: Metrics.videoSidePaneWidth,
+                                trailingMargin: Metrics.sidePaneTrailingMargin
+                            ) { VideoSidePaneView(model: sidePaneModel) }
+                                .padding(.trailing, Metrics.sidePaneTrailingMargin)
+                                .padding(.top, top)
+                                .padding(.bottom, Metrics.pagePadding)
+                                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topTrailing)
+                                .zIndex(200)
+                        }
+                    }
 
                     if playbackBVID != nil,
                        let globalFrame = playerGeometry.playerBounds {
@@ -55,11 +85,11 @@ struct RootView: View {
                             placeholderGlobal: globalFrame,
                             viewportGlobal: playerGeometry.viewportBounds,
                             rootGlobal: rootGlobalFrame,
-                            isMini: appState.selection != .video,
+                            isMini: appState.selection != .video && appState.selection != .liveRoom,
                             accepted: isPlayerFrameUsable
                         )
                         if isPlayerFrameUsable {
-                        let isMini = appState.selection != .video
+                        let isMini = appState.selection != .video && appState.selection != .liveRoom
                         let normalWidth = localFrame.width
                         let normalHeight = localFrame.height
                         let normalCenterY = localFrame.midY
@@ -84,7 +114,7 @@ struct RootView: View {
                         // whole body - including three `updateNSView` calls -
                         // is rebuilt 60+ times a second while you scroll.
                         // Only `.frame` and `.position` below need to change.
-                        VLCPlayerStage(
+                        MPVPlayerStage(
                             controller: playbackSession,
                             isMini: isMini,
                             montereyTopOcclusion: montereyTopOcclusion
@@ -98,7 +128,7 @@ struct RootView: View {
                             x: !isMini && videoIsFullscreen ? proxy.size.width / 2 : localFrame.midX,
                             y: !isMini && videoIsFullscreen ? proxy.size.height / 2 : normalCenterY
                         )
-                        .ignoresSafeArea(edges: !isMini && videoIsFullscreen ? .all : [])
+                        .ignoresSafeArea(edges: !isMini && videoIsFullscreen ? Edge.Set.all : Edge.Set())
                         .zIndex(100)
                         }
                     }
@@ -182,6 +212,10 @@ struct RootView: View {
     private var destinationContent: some View {
         destinationView
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // 统一给内容区铺底色。首页 / 热门 / 动态自己带了 `AppTheme.background`，
+            // 稍后再看 / 收藏 / 历史 / 关注 / 视频页没带，侧边栏收起时
+            // 就会在内容区左缘露出一条没有背景的窄边。
+            .background(AppTheme.background)
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded {
                 resignTextInputIfClickWasOutside()
@@ -234,21 +268,31 @@ struct RootView: View {
                     // The comments List owns the right column and scrolls
                     // independently, so its row heights never change the video
                     // detail ScrollView's document geometry.
-                    let commentsWidth = min(480, max(360, proxy.size.width * 0.36))
-                    let reservedCommentsWidth = appState.isCommentsCollapsed
-                        ? 0
-                        : commentsWidth + 1
+                    // 右侧栏（评论 / 相关推荐）两个标签共用同一个宽度，
+                    // 切换标签时播放器不会跟着变宽变窄。
+                    let commentsWidth: CGFloat = Metrics.videoSidePaneWidth
+                    // 间距规则（与直播间一致）：播放区左边离侧栏 = 播放区右边离右侧卡片 = `pagePadding`。
+                    // 侧栏展开时：视口右边预留 "间距 + 卡片 + 卡片右边距"，播放区贴左（留一份 pagePadding）
+                    // 一直铺到视口右缘，右缘到卡片正好一份间距。收起后：居中，最宽 1100。
+                    let isPaneOpen = !appState.isCommentsCollapsed
+                    let reservedCommentsWidth: CGFloat = isPaneOpen
+                        ? Metrics.pagePadding + commentsWidth + Metrics.sidePaneTrailingMargin
+                        : 0
                     let detailWidth = max(0, proxy.size.width - reservedCommentsWidth)
-                    let playerWidth = max(
-                        0,
-                        min(1100, detailWidth) - Metrics.pagePadding * 2
-                    )
+                    let playerWidth = isPaneOpen
+                        ? max(0, detailWidth - Metrics.pagePadding)
+                        : max(0, min(1100, detailWidth) - Metrics.pagePadding * 2)
                     VideoDetailView(
                         bvid: bvid,
+                        initialCID: appState.selectedCID,
+                        initialContinuesPlayback: appState.videoContinuesPlayback,
                         playerWidth: playerWidth,
                         commentsWidth: commentsWidth
                     )
-                        .id(appState.videoPresentationID)
+                        // `.id` 必须同时带上分P cid：同一个稿件换分P 时
+                        // `videoPresentationID` 会 +1，但把它单独当身份会让
+                        // "同一视频重复进入" 与 "换分P" 无法区分，模型不会重建。
+                        .id("p\(appState.videoPresentationID)-\(appState.selectedCID.map(String.init) ?? "x")")
                 }
             }
             else { PlaceholderFeatureView(destination: .video) }
@@ -263,6 +307,13 @@ struct RootView: View {
             else { PlaceholderFeatureView(destination: .following) }
         case .settings: SettingsView()
         case .dynamic: DynamicView()
+        case .live: LiveView()
+        case .liveRoom:
+            if let roomID = appState.selectedLiveRoomID {
+                // 直播间是独立于视频页的页面；`.id` 带上进入次数，重复进入同一房间也会重建。
+                LiveRoomView(roomID: roomID)
+                    .id("live-\(appState.liveRoomPresentationID)")
+            } else { PlaceholderFeatureView(destination: .liveRoom) }
         }
     }
 }

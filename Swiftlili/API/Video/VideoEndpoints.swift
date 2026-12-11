@@ -53,7 +53,10 @@ struct CoinVideoEndpoint: BiliEndpoint {
         [
             .init(name: "aid", value: String(aid)),
             .init(name: "multiply", value: String(count)),
-            .init(name: "select_like", value: "0"),
+            // `select_like=1` 表示"投币时若尚未点赞则一并点赞"，与网页端一致。
+            // 旧值恒为 "0"，后果是**投币永远不会连带点赞**（投完币点赞按钮
+            // 仍是未点赞），而这正是投币弹窗里那句"同时点赞"的语义。
+            .init(name: "select_like", value: "1"),
             .init(name: "csrf", value: csrf)
         ]
     }
@@ -173,6 +176,77 @@ struct VideoDetailPayload: Decodable, Sendable {
     let owner: Owner
     let pages: [Page]
     let stat: Stat
+    /// 视频合集（B 站叫 `ugc_season`）。**不在任何合集里的稿件没有这个字段**，
+    /// 所以必须可选；缺失不是错误。
+    ///
+    /// 实测：这个字段一次带回**整个合集**的全部剧集（例：61 集全在里面），
+    /// 所以连续播放不需要再打 `seasons_archives_list` 那个分页接口。
+    let season: VideoSeason?
+
+    enum CodingKeys: String, CodingKey {
+        case bvid, aid, title, desc, pic, owner, pages, stat
+        case season = "ugc_season"
+    }
+}
+
+struct VideoSeason: Decodable, Sendable {
+    struct Section: Decodable, Sendable {
+        let id: Int64?
+        let title: String
+        let episodes: [Episode]
+    }
+
+    struct Episode: Decodable, Sendable {
+        /// 合集内的单集 id（`arc.aid` 之外的另一个编号，界面排序用不上，保留备查）。
+        let id: Int64?
+        let aid: Int64
+        let bvid: String
+        let cid: Int64
+        let title: String
+        /// 剧集时长。**实测单集对象顶层没有 `duration`**，只有 `arc.duration`
+        /// 与 `page.duration`；两个都缺时才退化成 0。
+        let arcDuration: Int?
+        let pageDuration: Int?
+
+        var duration: Int { arcDuration ?? pageDuration ?? 0 }
+
+        private struct Arc: Decodable, Sendable { let duration: Int? }
+        private struct Page: Decodable, Sendable { let duration: Int? }
+        private enum CodingKeys: String, CodingKey {
+            case id, aid, bvid, cid, title, arc, page
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(Int64.self, forKey: .id)
+            aid = try container.decode(Int64.self, forKey: .aid)
+            bvid = try container.decode(String.self, forKey: .bvid)
+            cid = try container.decode(Int64.self, forKey: .cid)
+            title = try container.decode(String.self, forKey: .title)
+            arcDuration = (try? container.decodeIfPresent(Arc.self, forKey: .arc))??.duration
+            pageDuration = (try? container.decodeIfPresent(Page.self, forKey: .page))??.duration
+        }
+    }
+
+    let id: Int64?
+    let title: String
+    let sections: [Section]
+    /// 付费合集。**不因此阻止播放** —— 是否真的有权限由 playurl 说话，
+    /// 预判容易误伤能看的稿件。
+    let isPaySeason: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, sections
+        case isPaySeason = "is_pay_season"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(Int64.self, forKey: .id)
+        title = (try? container.decode(String.self, forKey: .title)) ?? "合集"
+        sections = (try? container.decode([Section].self, forKey: .sections)) ?? []
+        isPaySeason = try? container.decodeIfPresent(Bool.self, forKey: .isPaySeason)
+    }
 }
 
 struct PlayURLPayload: Decodable, Sendable {

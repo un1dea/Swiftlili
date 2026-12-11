@@ -31,6 +31,16 @@ final class DiscoveryViewModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    /// 重新加载第一页并清掉错误状态。
+    ///
+    /// 关键点：`loadMoreIfNeeded` 在 `hasMore == false` 时会直接 return、
+    /// **完全不碰 errorMessage**，所以"点击重试"如果用它，就会变成一个
+    /// 永远按不掉的死横幅。这里强制走 `refresh()`。
+    func retry() async {
+        errorMessage = nil
+        await refresh()
+    }
+
     func loadMoreIfNeeded(current: Video? = nil) async {
         if let current, current.id != videos.last?.id { return }
         guard !isLoading, hasMore else { return }
@@ -41,7 +51,15 @@ final class DiscoveryViewModel: ObservableObject {
             let next = try await fetch(page: page)
             let known = Set(videos.map(\.id)); videos.append(contentsOf: next.filter { !known.contains($0.id) })
             hasMore = hasMore && !next.isEmpty
-        } catch { page = max(0, page - 1); errorMessage = error.localizedDescription }
+        } catch is CancellationError {
+            // 卡片滚出可视区时 SwiftUI 会取消这个 task，这是**预期行为**。
+            // 以前它会掉进下面的 catch，于是正常滚动就能弹出一个红色的
+            // "加载失败"横幅 —— 纯属误报。
+            page = max(0, page - 1)
+            return
+        } catch {
+            page = max(0, page - 1); errorMessage = error.localizedDescription
+        }
     }
 
     private func fetch(page: Int) async throws -> [Video] {

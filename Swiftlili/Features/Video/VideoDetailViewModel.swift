@@ -16,8 +16,14 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var favoriteCount = 0
     @Published private(set) var relatedVideos: [Video] = []
     @Published private(set) var isLoadingRelatedVideos = false
-    let vlcController = VLCPlaybackController.shared
+    /// 相关推荐拉取失败（或返回空）。用来在页面上给出重试入口。
+    @Published private(set) var relatedVideosFailed = false
+    let vlcController = MPVPlaybackController.shared
     @Published private(set) var danmaku: [DanmakuMessage] = []
+    /// 当前视频所属的播放队列（分P 或合集）。单项/无所属时为 nil。
+    @Published private(set) var playlist: PlaybackPlaylist?
+    /// 队列里"下一集"的标题。没有下一集时为 nil —— 界面据此决定是否给入口。
+    @Published private(set) var nextEpisode: PlaylistEntry?
     let bvid: String
     private var qualityRequestGeneration = 0
     private var danmakuCID: Int64?
@@ -26,7 +32,31 @@ final class VideoDetailViewModel: ObservableObject {
     private var loadingDanmakuSegments: Set<Int> = []
     private var danmakuRetryAfter: [Int: Date] = [:]
     private var playbackTimeObservation: AnyCancellable?
+    /// 自动续播的一次性闸门。
+    ///
+    /// VLC 的 `.ended` 有时会连着送两条（先 ended 再 stopped），而且换集过程中
+    /// 旧媒体的 ended 可能迟到。用这个标记保证"一次播放结束只推进一次"，
+    /// 换集成功/失败都会复位，不会把用户卡在死状态里。
+    private var hasAdvancedForCurrentEpisode = false
+    /// `load()` 是否已经跑过。`.task` 被取消后可能重跑，重跑会重新请求详情并
+    /// 重启播放（用户会看到画面跳回开头），所以只允许第一次生效。
+    private var hasLoaded = false
+    /// 当前正在播的分P cid。多分P 的队列定位要靠它，不能用 `pages.first`。
+    private(set) var currentPartCID: Int64?
     private let danmakuPrefetchLeadTime: TimeInterval = 90
+
+    /// 由视频页注入的设置。view model 不自己拿 `SettingsStore` 单例，
+    /// 免得非 UI 层反过来依赖 UI 层；页面消失后为 nil（此时按"连续播放"处理）。
+    weak var settings: SettingsStore?
+    /// 由视频页注入的"播放队列里的某一集"。分P 场景下**必须按 cid 定位**，
+    /// 见 `PlaylistEntry` 的说明。
+    var onRequestPlay: ((PlaylistEntry) -> Void)?
+    /// 这个视频页当前是否真的在屏幕上。
+    ///
+    /// 自动连播**只在用户看着这一页时才允许跳转**：模型比页面活得久（切到收藏、
+    /// 切到设置时页面还在视图树里），不加这道闸门就会出现"用户在别处看网页，
+    /// 视频播完了把 App 强推到下一集"。
+    var isPageVisible = true
 
     init(bvid: String) {
         self.bvid = bvid
@@ -34,7 +64,14 @@ final class VideoDetailViewModel: ObservableObject {
             guard let self else { return }
             Task { await self.changeQuality(quality) }
         }
-        playbackTimeObservation = vlcController.$timeSeconds
+        // 连续播放：一集播完由播放器回调，这里决定"接下一集"还是"停下"。
+        // 单例控制器只保留最后挂上的那个 handler，正好等于"当前视频页"。
+        vlcController.playbackEndedHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handlePlaybackEnded()
+            }
+        }
+        playbackTimeObservation = vlcController.clock.$timeSeconds
             .sink { [weak self] time in
                 Task { @MainActor [weak self] in
                     self?.loadDanmakuIfNeeded(at: time)
@@ -42,11 +79,60 @@ final class VideoDetailViewModel: ObservableObject {
             }
     }
 
-    func load(quality: Int = 80, autoplay: Bool = true, rememberProgress: Bool = false) async {
+    /// 播放自然结束。
+    ///
+    /// 两种走向：
+    /// - 有下一集、且用户没开「播完暂停」→ 换到下一集；
+    /// - 其余情况（没有下一集 / 用户开了暂停 / 队列里找不到自己）→ 原地停在结尾。
+    ///
+    /// 刻意**不在这里改播放器状态**：`MPVPlaybackController` 已经把
+    /// `hasReachedEnd`、`isPlaying` 设好了，这里只负责"要不要换集"。
+    private func handlePlaybackEnded() {
+        guard !hasAdvancedForCurrentEpisode else { return }
+        hasAdvancedForCurrentEpisode = true
+        guard let next = nextEpisode else {
+            PlaybackTrace.log("playbackEnded -> 队列已到最后一集，停下")
+            return
+        }
+        guard !pauseAfterEnd else {
+            PlaybackTrace.log("playbackEnded -> 用户开启「播完暂停」，停在 \(bvid)")
+            return
+        }
+        guard isPageVisible else {
+            PlaybackTrace.log("playbackEnded -> 用户已离开视频页，不自动跳集")
+            return
+        }
+        PlaybackTrace.log("playbackEnded -> 自动连播到 \(next.bvid) cid=\(next.cid) 《\(next.title)》")
+        onRequestPlay?(next)
+    }
+
+    /// 用户主动点队列里的某一集。与自动连播走同一个注入点，但历史行为由
+    /// 视频页决定（手动点击记一笔导航历史，自动连播不记）。
+    func play(_ entry: PlaylistEntry) {
+        PlaybackTrace.log("手动选集 -> \(entry.bvid) cid=\(entry.cid)")
+        onRequestPlay?(entry)
+    }
+
+    private var pauseAfterEnd: Bool { settings?.pauseAfterEnd ?? false }
+
+    /// 正在播放的那一项。
+    ///
+    /// 判据是 **bvid + cid 都吻合**，而不是只看 bvid：分P 队列里所有项 bvid
+    /// 相同，只比 bvid 会让"当前集高亮"永远停在第 1 项。
+    var currentEntry: PlaylistEntry? {
+        guard let currentPartCID else { return nil }
+        return playlist?.entries.first { $0.bvid == bvid && $0.cid == currentPartCID }
+    }
+
+    func load(quality: Int = 80, autoplay: Bool = true, rememberProgress: Bool = false,
+              preferredCID: Int64? = nil) async {
+        // `.task` 在取消后会重跑，重跑时不能把已经接手的播放又停掉重来。
+        guard !hasLoaded else { return }
+        hasLoaded = true
         Task { [weak self] in
             await self?.loadRelatedVideos()
         }
-        let needsPlayerLoadingOverlay = vlcController.bvid != bvid || vlcController.player.media == nil
+        let needsPlayerLoadingOverlay = vlcController.bvid != bvid || !vlcController.hasMedia
         if needsPlayerLoadingOverlay { vlcController.setVideoLoading(true) }
         isLoading = true; errorMessage = nil
         selectedQuality = quality == 0 ? 80 : quality
@@ -59,18 +145,25 @@ final class VideoDetailViewModel: ObservableObject {
             likeCount = detail.stat.like
             coinCount = detail.stat.coin
             favoriteCount = detail.stat.favorite
-            if vlcController.bvid == bvid, vlcController.player.media != nil {
+            // 队列必须在换播放项之前建好：`nextEpisode` 是"这一集播完要不要
+            // 往下走"的唯一依据，晚一拍就等于第一集播完时还不知道有下一集。
+            applyPlaylist(detail)
+            // 多分P：用户点的是"第 3 个分P"就得播第 3 个，不能一律回落到
+            // `pages.first`（那正是"分P 点不动"的成因）。
+            let target = detail.pages.first { $0.cid == preferredCID } ?? page
+            currentPartCID = target.cid
+            if vlcController.bvid == bvid, vlcController.hasMedia {
                 // Returning from the mini player recreates this view model, but
                 // playback belongs to the shared session and must not reload.
                 selectedQuality = vlcController.selectedQuality
                 availableQualities = vlcController.qualityOptions
                 isLoading = false
             } else {
-                try await replacePlayerItem(cid: page.cid, quality: selectedQuality,
+                try await replacePlayerItem(cid: target.cid, quality: selectedQuality,
                                             preservingTime: false, autoplay: autoplay,
                                             resumeTime: rememberProgress ? vlcController.savedProgress(for: bvid) : nil)
             }
-            configureDanmakuLoading(cid: page.cid, duration: page.duration)
+            configureDanmakuLoading(cid: target.cid, duration: target.duration)
         } catch {
             if needsPlayerLoadingOverlay { vlcController.setVideoLoading(false) }
             errorMessage = error.localizedDescription
@@ -78,21 +171,56 @@ final class VideoDetailViewModel: ObservableObject {
         }
     }
 
+    /// 拉取相关推荐。
+    ///
+    /// 失败/返回空时旧实现是"静默什么都不做"，而这个请求每个视频页只跑一次，
+    /// 所以一次瞬时失败 == 这一整页再也看不到相关推荐，而且没有任何提示、不会重试。
+    /// 现在失败会记下 `relatedVideosFailed`，由界面给一个"重试"入口。
     func loadRelatedVideos() async {
         guard !isLoadingRelatedVideos, relatedVideos.isEmpty else { return }
         isLoadingRelatedVideos = true
         defer { isLoadingRelatedVideos = false }
         do {
             let response = try await APIClient.shared.send(RelatedVideosEndpoint(bvid: bvid))
-            guard response.code == 0 else { return }
+            guard response.code == 0 else {
+                relatedVideosFailed = true
+                return
+            }
             relatedVideos = response.data
                 .filter { $0.bvid != bvid }
                 .prefix(12)
                 .map(Video.init)
+            relatedVideosFailed = relatedVideos.isEmpty
         } catch {
             // Recommendations are supplementary. A transient failure must not
-            // replace the detail/player error state or interrupt playback.
+            // replace the detail/player error state or interrupt playback ——
+            // 但要把失败记下来，让界面能提示并重试。
+            relatedVideosFailed = true
         }
+    }
+
+    /// 根据稿件详情建立播放队列，并算出"下一集"。
+    ///
+    /// 再进同一个视频页（比如从 Mini Player 回来）要重算一次：那时 `detail`
+    /// 是刚拿到的，队列仍是同一份，但 `hasAdvancedForCurrentEpisode` 是新的
+    /// view model 的，必须放开闸门，否则这一集播完不会再续。
+    private func applyPlaylist(_ detail: VideoDetailPayload) {
+        let playlist = PlaybackPlaylist.make(from: detail, currentBVID: bvid)
+        self.playlist = playlist
+        // 队列定位优先用"本次实际要播的分P cid"，它比 `vlcController.cid` 更及时
+        // （后者要等播放器换完 media 才更新，界面高亮会慢一拍）。
+        let anchorCID = currentPartCID ?? vlcController.cid ?? detail.pages.first?.cid
+        let next: PlaylistEntry?
+        if let playlist, let anchorCID {
+            next = playlist.next(afterBVID: bvid, cid: anchorCID)
+        } else {
+            next = nil
+        }
+        nextEpisode = next
+        // 播放器只负责把"下一集叫什么"显示出来，所以只把标题给它。
+        vlcController.nextEpisodeTitle = next?.title ?? ""
+        hasAdvancedForCurrentEpisode = false
+        PlaybackTrace.log("playlist bvid=\(bvid) source=\(String(describing: playlist?.source)) count=\(playlist?.count ?? 0) current=\(currentPartCID.map(String.init) ?? "-") next=\(next?.bvid ?? "-")")
     }
 
     private func configureDanmakuLoading(cid: Int64, duration: Int) {
@@ -183,9 +311,11 @@ final class VideoDetailViewModel: ObservableObject {
                                    qualityRequestGeneration: Int? = nil) async throws {
         if showsLoadingIndicator { isLoading = true }
         let requestedQuality = quality == 0 ? 80 : quality
-        let (videoURL, audioURL, payload) = try await PlaybackService.shared.dashStreams(
+        // 取流时保留**全部候选节点**：B 站 CDN 会间歇性拒服务，失败要能换节点。
+        let candidates = try await PlaybackService.shared.streamCandidates(
             bvid: bvid, cid: cid, quality: requestedQuality
         )
+        let payload = candidates.payload
         if let qualityRequestGeneration,
            qualityRequestGeneration != self.qualityRequestGeneration { return }
         // The old stream keeps playing while the replacement URL is fetched.
@@ -214,11 +344,14 @@ final class VideoDetailViewModel: ObservableObject {
         vlcController.qualityOptions = availableQualities
         vlcController.selectedQuality = selectedQuality
         let startTime = preservingTime && oldTime > 0 ? oldTime : resumeTime
-        vlcController.load(videoURL: videoURL, audioURL: audioURL, bvid: bvid,
-                           title: detail?.title ?? "", aid: detail?.aid ?? 0, cid: cid,
-                           duration: detail?.pages.first?.duration ?? 0,
-                           autoplay: wasPlaying || (!preservingTime && autoplay), startTime: startTime)
-        vlcController.setRate(currentRate)
+        // 逐个节点尝试；全部失败时控制器会给出错误提示。
+        let loaded = await vlcController.load(
+            videoURLs: candidates.video, audioURLs: candidates.audio, bvid: bvid,
+            title: detail?.title ?? "", aid: detail?.aid ?? 0, cid: cid,
+            duration: detail?.pages.first?.duration ?? 0,
+            autoplay: wasPlaying || (!preservingTime && autoplay), startTime: startTime
+        )
+        if loaded { vlcController.setRate(currentRate) }
         if showsLoadingIndicator { isLoading = false }
     }
 
@@ -255,6 +388,8 @@ final class VideoDetailViewModel: ObservableObject {
         }
         guard let aid = detail?.aid else { throw APIError.invalidResponse }
         try await AuthService.shared.prepareAuthenticatedRequest()
+        // `select_like` 由端点固定为 "1"：B 站语义是"投币时若未点赞则一并点赞"，
+        // 旧值恒为 "0" 导致投币永远不会连带点赞。
         let response = try await APIClient.shared.send(CoinVideoEndpoint(
             aid: aid,
             count: count,
@@ -263,6 +398,119 @@ final class VideoDetailViewModel: ObservableObject {
         try validate(response)
         userCoinCount += count
         coinCount += count
+        // 服务端可能因为这次投币把点赞状态也改了，重新拉一次关系状态，
+        // 免得界面显示"已投币但未点赞"与服务端不一致。
+        if let relation = try? await fetchRelation(aid: aid) { apply(relation) }
+    }
+
+    // MARK: - 一键三连
+
+    /// 一键三连的结果：记录实际做成了哪些、哪一步失败。
+    struct TripleResult {
+        var liked = false
+        var coined = false
+        var favorited = false
+        var errors: [String] = []
+
+        var summary: String {
+            var parts: [String] = []
+            if liked { parts.append("已点赞") }
+            if coined { parts.append("已投币") }
+            if favorited { parts.append("已收藏") }
+            if parts.isEmpty, errors.isEmpty { return "已经三连过了" }
+            var text = parts.joined(separator: "、")
+            if !errors.isEmpty {
+                text += text.isEmpty ? errors.joined(separator: "；") : "（\(errors.joined(separator: "；"))）"
+            }
+            return text
+        }
+    }
+
+    /// 一键三连：点赞 + 投币 + 收藏。
+    ///
+    /// 几个刻意的设计：
+    /// - **只补齐，不撤销**：已经点过赞的视频不会被"取消点赞"（`toggleLike` 是取反语义，
+    ///   三连不能复用它）。
+    /// - **投币先试 2 枚，硬币不足再退 1 枚**：这也是 B 站自己的行为。
+    /// - **三步互相独立**：某一步失败不影响其余两步，最后把失败项写进结果里。
+    func tripleAction(user: AuthenticatedUser) async throws -> TripleResult {
+        guard let aid = detail?.aid else { throw APIError.invalidResponse }
+        try await AuthService.shared.prepareAuthenticatedRequest()
+
+        var result = TripleResult()
+        let relation = try? await fetchRelation(aid: aid)
+
+        // 1) 点赞
+        if relation?.like == true {
+            result.liked = isLiked
+        } else {
+            do {
+                try await performLike(aid: aid)
+                result.liked = true
+            } catch {
+                result.errors.append("点赞失败：\(error.localizedDescription)")
+            }
+        }
+
+        // 2) 投币
+        if (relation?.coin ?? 0) > 0 {
+            result.coined = userCoinCount > 0
+        } else {
+            let balance = try? await fetchCoinBalance()
+            if let balance, balance <= 0 {
+                result.errors.append("投币失败：硬币不足")
+            } else {
+                // 想给 2 枚；不够就退到 1 枚；都不够才算失败。
+                for attempt in [2, 1] {
+                    if let balance, balance < Double(attempt) { continue }
+                    do {
+                        try await addCoins(attempt)
+                        result.coined = true
+                        break
+                    } catch {
+                        if attempt == 1 {
+                            result.errors.append("投币失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+                if !result.coined, balance == nil {
+                    result.errors.append("投币失败：无法确认硬币余额")
+                }
+            }
+        }
+
+        // 3) 收藏
+        if relation?.favorite == true {
+            result.favorited = isFavorited
+        } else {
+            do {
+                _ = try await toggleFavorite(user: user)
+                result.favorited = true
+            } catch {
+                result.errors.append("收藏失败：\(error.localizedDescription)")
+            }
+        }
+
+        if let relation = try? await fetchRelation(aid: aid) { apply(relation) }
+        return result
+    }
+
+    /// 当前用户的硬币数（`/x/web-interface/nav` 的 `data.money`）。
+    private func fetchCoinBalance() async throws -> Double? {
+        let response = try await APIClient.shared.send(CurrentUserEndpoint())
+        return response.data?.money
+    }
+
+    private func performLike(aid: Int64) async throws {
+        let csrf = try requireCSRFToken()
+        let response = try await APIClient.shared.send(LikeVideoEndpoint(
+            aid: aid,
+            isLike: true,
+            csrf: csrf
+        ))
+        try validate(response)
+        isLiked = true
+        likeCount += 1
     }
 
     func toggleFavorite(user: AuthenticatedUser) async throws -> Bool {

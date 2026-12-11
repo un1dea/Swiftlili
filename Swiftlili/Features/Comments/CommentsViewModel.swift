@@ -11,54 +11,85 @@ enum CommentSort: Int, CaseIterable, Identifiable {
 @MainActor
 final class CommentsViewModel: ObservableObject {
     @Published private(set) var comments: [Comment] = []
+    @Published private(set) var pinnedReply: Comment?
     @Published private(set) var totalCount = 0
     @Published private(set) var sort: CommentSort = .hottest
     @Published private(set) var expandedReplies: [Int64: [Comment]] = [:]
     @Published private(set) var loadingReplyRoots: Set<Int64> = []
     @Published private(set) var currentPage = 1
     @Published private(set) var pageRevision = 0
+    /// 服务端只给了一页、却声称还有很多条 —— 这是未登录会话被降级的特征。
+    @Published private(set) var isPageLimitReached = false
     @Published var isLoading = false
     @Published var errorMessage: String?
 
     private var loadGeneration = 0
-    private var pageCursors: [Int: Int] = [1: 0]
+    /// 每页请求要带的 `pagination_str.offset`（原样回传上一页的 next_offset）。
+    private var pageOffsets: [Int: String] = [1: ""]
     private var pageCache: [Int: [Comment]] = [:]
     private var replyPages: [Int64: Int] = [:]
     private var replyTotals: [Int64: Int] = [:]
 
+    /// 真正要渲染的列表：置顶评论排在前面，并按 rpid 去重
+    /// （置顶那条是单独下发的，可能同时出现在分页流里）。
+    var displayComments: [Comment] {
+        var result: [Comment] = []
+        var seen: Set<Int64> = []
+        if let pinnedReply, seen.insert(pinnedReply.id).inserted {
+            result.append(pinnedReply)
+        }
+        for comment in comments where seen.insert(comment.id).inserted {
+            result.append(comment)
+        }
+        return result
+    }
+
+    /// 未登录时服务端会把评论截断在第一页且不再给游标，
+    /// 这种情况下必须提示用户，而不是当作"就这么多"。
+    var showsSignInHintForMoreComments: Bool {
+        isPageLimitReached && totalCount > comments.count
+    }
+
     var canGoToPreviousPage: Bool { currentPage > 1 }
-    var canGoToNextPage: Bool { pageCursors[currentPage + 1] != nil }
+    var canGoToNextPage: Bool { pageOffsets[currentPage + 1] != nil }
 
     var visiblePageNumbers: [Int] {
-        let maximumPage = max(currentPage, pageCursors.keys.max() ?? 1)
+        let maximumPage = max(currentPage, pageOffsets.keys.max() ?? 1)
         let start = max(1, min(currentPage - 2, maximumPage - 4))
         let end = min(maximumPage, start + 4)
         return end >= start ? Array(start...end) : [currentPage]
     }
 
-    func reload(aid: Int64, sort: CommentSort? = nil) async {
+    func reload(subject: CommentSubject, sort: CommentSort? = nil) async {
         if let sort { self.sort = sort }
         loadGeneration += 1
         comments = []
+        pinnedReply = nil
         expandedReplies = [:]
         loadingReplyRoots = []
         replyPages = [:]
         replyTotals = [:]
         currentPage = 1
-        pageCursors = [1: 0]
+        pageOffsets = [1: ""]
         pageCache = [:]
+        isPageLimitReached = false
         isLoading = false
         errorMessage = nil
-        await goToPage(1, aid: aid)
+        await showPageByLoading(1, subject: subject)
     }
 
-    func goToPage(_ page: Int, aid: Int64) async {
+    func goToPage(_ page: Int, subject: CommentSubject) async {
         guard page > 0, !isLoading else { return }
         if let cached = pageCache[page] {
             showPage(page, comments: cached)
             return
         }
-        guard let cursor = pageCursors[page] else { return }
+        guard pageOffsets[page] != nil else { return }
+        await showPageByLoading(page, subject: subject)
+    }
+
+    private func showPageByLoading(_ page: Int, subject: CommentSubject) async {
+        guard let offset = pageOffsets[page] else { return }
         let generation = loadGeneration
         isLoading = true
         defer {
@@ -66,7 +97,12 @@ final class CommentsViewModel: ObservableObject {
         }
         do {
             let response = try await APIClient.shared.send(
-                CommentsEndpoint(aid: aid, next: cursor, mode: sort.rawValue)
+                CommentsEndpoint(
+                    subject: subject,
+                    offset: offset,
+                    mode: sort.rawValue,
+                    isFirstPage: page == 1
+                )
             )
             guard generation == loadGeneration else { return }
             guard response.code == 0, let data = response.data else {
@@ -76,10 +112,16 @@ final class CommentsViewModel: ObservableObject {
             let pageComments = data.replies.filter { known.insert($0.id).inserted }
             pageCache[page] = pageComments
             totalCount = data.cursor.allCount
-            if data.cursor.isEnd {
-                pageCursors.removeValue(forKey: page + 1)
+            if page == 1 { pinnedReply = data.pinnedReply }
+            // 只有拿到非空 next_offset 才认为还有下一页。
+            // 未登录时服务端给 is_end=true 且 pagination_reply={}，
+            // 这里会走 else 分支并标记"到底了"，由 UI 去提示登录。
+            if let nextOffset = data.cursor.nextOffset {
+                pageOffsets[page + 1] = nextOffset
+                isPageLimitReached = false
             } else {
-                pageCursors[page + 1] = data.cursor.next
+                pageOffsets.removeValue(forKey: page + 1)
+                isPageLimitReached = data.cursor.isEnd
             }
             showPage(page, comments: pageComments)
             errorMessage = nil
@@ -91,14 +133,14 @@ final class CommentsViewModel: ObservableObject {
         }
     }
 
-    func goToPreviousPage(aid: Int64) async {
+    func goToPreviousPage(subject: CommentSubject) async {
         guard canGoToPreviousPage else { return }
-        await goToPage(currentPage - 1, aid: aid)
+        await goToPage(currentPage - 1, subject: subject)
     }
 
-    func goToNextPage(aid: Int64) async {
+    func goToNextPage(subject: CommentSubject) async {
         guard canGoToNextPage else { return }
-        await goToPage(currentPage + 1, aid: aid)
+        await goToPage(currentPage + 1, subject: subject)
     }
 
     private func showPage(_ page: Int, comments: [Comment]) {
@@ -122,14 +164,14 @@ final class CommentsViewModel: ObservableObject {
         return displayedCount < total
     }
 
-    func loadMoreReplies(aid: Int64, root: Comment) async {
+    func loadMoreReplies(subject: CommentSubject, root: Comment) async {
         guard !loadingReplyRoots.contains(root.rpid) else { return }
         loadingReplyRoots.insert(root.rpid)
         defer { loadingReplyRoots.remove(root.rpid) }
         let page = (replyPages[root.rpid] ?? 0) + 1
         do {
             let response = try await APIClient.shared.send(
-                CommentRepliesEndpoint(aid: aid, root: root.rpid, page: page)
+                CommentRepliesEndpoint(subject: subject, root: root.rpid, page: page)
             )
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
@@ -144,14 +186,14 @@ final class CommentsViewModel: ObservableObject {
         }
     }
 
-    func postComment(aid: Int64, message: String, replyingTo target: Comment?) async throws {
+    func postComment(subject: CommentSubject, message: String, replyingTo target: Comment?) async throws {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else {
             throw APIError.server(code: -1, message: "评论内容不能为空")
         }
         let root = target.map { $0.root == 0 ? $0.rpid : $0.root }
         let response = try await APIClient.shared.send(AddCommentEndpoint(
-            aid: aid,
+            subject: subject,
             message: message,
             root: root,
             parent: target?.rpid,
@@ -179,9 +221,9 @@ final class CommentsViewModel: ObservableObject {
         pageCache[currentPage] = comments
     }
 
-    func deleteComment(aid: Int64, comment: Comment) async throws {
+    func deleteComment(subject: CommentSubject, comment: Comment) async throws {
         let response = try await APIClient.shared.send(DeleteCommentEndpoint(
-            aid: aid,
+            subject: subject,
             rpid: comment.rpid,
             csrf: try await AuthService.shared.authenticatedCSRFToken()
         ))
@@ -206,10 +248,10 @@ final class CommentsViewModel: ObservableObject {
         pageCache[currentPage] = comments
     }
 
-    func toggleLike(aid: Int64, comment: Comment) async throws {
+    func toggleLike(subject: CommentSubject, comment: Comment) async throws {
         let newValue = comment.action != 1
         let response = try await APIClient.shared.send(LikeCommentEndpoint(
-            aid: aid,
+            subject: subject,
             rpid: comment.rpid,
             isLike: newValue,
             csrf: try await AuthService.shared.authenticatedCSRFToken()

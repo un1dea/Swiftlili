@@ -9,6 +9,27 @@ final class LibraryViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published private(set) var hasMore = true
+    /// 浏览记录搜索关键词。
+    ///
+    /// 历史是**消费端**记录，没有可靠的"搜索历史"接口（在 API 上找这个参数
+    /// 等于赌一个可能不存在的东西），所以这里做**本地过滤已加载的记录** ——
+    /// 确定能用，而且历史列表本来就是按时间倒序、翻页加载的。
+    /// 收藏夹有服务端的 `keyword` 参数，所以搜索框只在历史模式下出现。
+    @Published var searchText = ""
+
+    /// 过滤后的列表。无关键词时就是原列表。
+    var filteredVideos: [Video] {
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !keyword.isEmpty else { return videos }
+        return videos.filter {
+            $0.title.lowercased().contains(keyword) || $0.creator.lowercased().contains(keyword)
+        }
+    }
+
+    /// 过滤后是否一条都没匹配上（用于"继续加载更多"和空态提示）。
+    var hasNoMatches: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filteredVideos.isEmpty
+    }
     let mode: Mode
     private var historyMax: Int64 = 0
     private var historyViewAt = 0

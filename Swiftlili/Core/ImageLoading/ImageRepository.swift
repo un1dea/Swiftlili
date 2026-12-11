@@ -57,7 +57,10 @@ final class ImageRepository {
         let loader = loader
         let decoder = decoder
         let request = Task<CGImage, Error> {
-            let data = try await loader.data(for: url, limitDiskCache: shouldLimitDiskCache)
+            let data = try await loader.data(
+                for: Self.cdnURL(for: url, maximumPixelSize: maximumPixelSize),
+                limitDiskCache: shouldLimitDiskCache
+            )
             return try await decoder.thumbnail(from: data, maximumPixelSize: maximumPixelSize)
         }
 
@@ -66,6 +69,30 @@ final class ImageRepository {
         let image = makeImage(from: try await request.value)
         store(image, for: key)
         return image
+    }
+
+    /// 给 B 站图床的地址加上**尺寸后缀**，只取真正会用到的像素。
+    ///
+    /// 为什么必须做：这些图床原图动辄几百 KB 到几 MB（实测本机缓存平均 319KB、
+    /// 最大 3.4MB），而界面上一张封面只画几百点宽。加后缀后同一张图的实测对比：
+    ///
+    /// | 写法 | 大小 |
+    /// | --- | --- |
+    /// | 原图 | 474 KB |
+    /// | `@960w.webp` | 78 KB |
+    /// | `@480w.webp` | 27 KB |
+    /// | `@320w.webp` | 15 KB |
+    ///
+    /// 一个改动同时解决三件事：**磁盘缓存小一个数量级、下载更快、解码更省内存**。
+    ///
+    /// 只对 `hdslb.com` 生效，且**跳过已有后缀或带查询串的地址** —— 那两种拼上去
+    /// 会得到一个非法 URL，反而把原本能显示的图弄坏。
+    private static func cdnURL(for url: URL, maximumPixelSize: Int) -> URL {
+        guard let host = url.host?.lowercased(), host.hasSuffix("hdslb.com") else { return url }
+        let text = url.absoluteString
+        guard !text.contains("@"), !text.contains("?") else { return url }
+        guard maximumPixelSize > 0 else { return url }
+        return URL(string: "\(text)@\(maximumPixelSize)w.webp") ?? url
     }
 
     private static func cacheKey(for key: DecodeKey) -> NSString {
@@ -154,9 +181,13 @@ private actor ImageDataLoader {
 
         // A page can add dozens of covers at once. Scanning the complete cache for
         // every downloaded image creates a burst of unnecessary work.
-        if limitDiskCache, Date().timeIntervalSince(lastTrimDate) >= 60 {
+        // **无论开关如何都要有上限。** 早先的写法是"关掉 limitDiskCache 就完全不整理"，
+        // 那是一条无界增长的路径；用户反馈的"缓存增长过快、要频繁清理"里，
+        // 这条比上限本身更危险。开关现在只决定上限**大小**，不再决定"有没有上限"。
+        let diskLimit: Int64 = limitDiskCache ? 128 * 1024 * 1024 : 512 * 1024 * 1024
+        if Date().timeIntervalSince(lastTrimDate) >= 60 {
             lastTrimDate = Date()
-            trimDiskCache(to: 256 * 1024 * 1024)
+            trimDiskCache(to: diskLimit)
         }
         return data
     }

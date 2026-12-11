@@ -14,6 +14,10 @@ struct SwiftliliApp: App {
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .tint(.biliPink)
                 .frame(minWidth: 900, minHeight: 600)
+                // 方向键的播放控制走自建 NSEvent 监听，不用 keyboardShortcut —— 后者
+                // 看不到按键重复，按住 `→` 会被放大成几十次"前进 5 秒"。原因详见
+                // `PlayerKeyMonitor` 的文件说明。
+                .installsPlayerKeyMonitor()
         }
         .windowStyle(.hiddenTitleBar)
         .commands {

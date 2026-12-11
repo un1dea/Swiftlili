@@ -27,12 +27,17 @@ struct HomeView: View {
                             Text(title).font(.system(size: 24, weight: .semibold))
                             LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
                                 ForEach(model.videos) { video in
-                                    VideoCard(video: video).task { await model.loadMoreIfNeeded(current: video) }
+                                    VideoCard(video: video).onAppear {
+                                        // 只有最后一张出现时才翻页；其余卡片不必为此各建一个 Task。
+                                        guard video.id == model.videos.last?.id else { return }
+                                        Task { await model.loadMoreIfNeeded(current: video) }
+                                    }
                                 }
                             }
                             if model.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
                             if let error = model.errorMessage {
-                                Button("加载失败：\(error)；点击重试") { Task { await model.loadMoreIfNeeded() } }.buttonStyle(.plain).foregroundStyle(.red)
+                                Button("加载失败：\(error)；点击重试") { Task { await model.retry() } }.buttonStyle(.plain)
+                .pointerCursor().foregroundStyle(.red)
                             }
                         }
                         // 顶部由全局工具栏预留高度控制，与侧边栏首项对齐；
@@ -56,6 +61,7 @@ struct HomeView: View {
                         .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                 }
                 .buttonStyle(.plain)
+                .pointerCursor()
                 .disabled(model.isLoading)
                 .opacity(model.isLoading ? 0.6 : 1)
                 .help("刷新\(title)")

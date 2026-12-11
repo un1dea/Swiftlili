@@ -10,6 +10,13 @@ protocol BiliEndpoint {
     var queryItems: [URLQueryItem] { get }
     var bodyItems: [URLQueryItem] { get }
     var sendsCookies: Bool { get }
+    /// 需要 WBI 签名的接口实现这个属性。返回值由 `WBISigner` 取下，不能自己拼。
+    /// 带签名的请求会用签名结果里的 `encodedQuery` 作为完整 query，`queryItems` 不再参与。
+    var signedItems: [String: String]? { get }
+    /// 以 `application/json` 提交的正文（与 `bodyItems` 的表单编码二选一）。
+    ///
+    /// 动态点赞这类接口要求 JSON 正文，而原来 `APIClient` 只会发表单编码。
+    var jsonBody: String? { get }
 }
 
 extension BiliEndpoint {
@@ -17,6 +24,8 @@ extension BiliEndpoint {
     var queryItems: [URLQueryItem] { [] }
     var bodyItems: [URLQueryItem] { [] }
     var sendsCookies: Bool { true }
+    var signedItems: [String: String]? { nil }
+    var jsonBody: String? { nil }
 }
 
 enum APIError: LocalizedError {

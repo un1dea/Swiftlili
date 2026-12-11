@@ -6,7 +6,7 @@ struct SidebarView: View {
     var reservesWindowControlsArea = false
 
     private let groups: [[AppDestination]] = [
-        [.home, .popular, .dynamic],
+        [.home, .popular, .dynamic, .live],
         [.search],
         [.watchLater, .favorites, .history],
         [.following]
@@ -15,7 +15,12 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             if reservesWindowControlsArea {
-                Color.clear.frame(height: Metrics.windowControlsInset)
+                Color.clear
+                    // 展开时在红绿灯下面多出一整行放字标，导航列表整体跟着往下推；
+                    // 收起时没有这一行，保持原来的高度。
+                    .frame(height: Metrics.windowControlsInset
+                           + (appState.isSidebarCollapsed ? 0 : Metrics.sidebarLogoRowHeight))
+                    .overlay(alignment: .topLeading) { logo }
             }
             if showsBrand { brand }
             ScrollView {
@@ -33,6 +38,35 @@ struct SidebarView: View {
                 .padding(8)
         }
         .background(SidebarWindowMaterial())
+    }
+
+    /// 侧边栏顶部的 bilibili Logo，画在红绿灯所在的那一条里。
+    ///
+    /// 展开时：字标居中放在红绿灯下面专门多出来的一行里（字标自带品牌粉，原样显示）。
+    /// 收起时：侧边栏只有 72pt 宽，改用小电视图标，放在红绿灯下面，着成品牌粉。
+    /// SVG 源文件在 `Design/Logo/`。
+    @ViewBuilder
+    private var logo: some View {
+        if appState.isSidebarCollapsed {
+            Image("BilibiliLogo-tv")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 22, height: 22)
+                .foregroundStyle(Color.biliPink)
+                .frame(maxWidth: .infinity)
+                // 红绿灯底边约在 20pt，第一个菜单项顶边在 60pt（窗口控件区 52 + 列表内边距 8），
+                // 中间 40pt 放 22pt 的图标，上下各留 9pt，两边间距一致。
+                .padding(.top, 29)
+                .accessibilityLabel("bilibili")
+        } else {
+            Image("BilibiliLogo-wordmark")
+                .resizable()
+                .scaledToFit()
+                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 36)
+                .accessibilityLabel("bilibili")
+        }
     }
 
     private var brand: some View {
@@ -75,6 +109,7 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerCursor()
         .help(item.title)
         .padding(.horizontal, 8)
     }

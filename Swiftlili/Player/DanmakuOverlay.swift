@@ -2,9 +2,48 @@ import SwiftUI
 import AppKit
 import DanmakuKit
 
+/// 过滤结果缓存：签名（条数、首尾 ID、过滤设置）没变就直接返回上次的结果。
+///
+/// 是引用类型、不是 `@Published`：在 body 里读写它不会触发界面刷新。
+final class DanmakuFilterCache {
+    private struct Signature: Equatable {
+        let count: Int
+        let firstID: UInt64?
+        let lastID: UInt64?
+        let filter: DanmakuFilterSettings
+    }
+
+    private var signature: Signature?
+    private var result: [DanmakuMessage] = []
+
+    func messages(from messages: [DanmakuMessage], filter: DanmakuFilterSettings) -> [DanmakuMessage] {
+        let current = Signature(
+            count: messages.count,
+            firstID: messages.first?.id,
+            lastID: messages.last?.id,
+            filter: filter
+        )
+        if current == signature { return result }
+        result = DanmakuFilter.apply(filter, to: messages)
+        signature = current
+        return result
+    }
+}
+
 struct DanmakuOverlay: View {
     let messages: [DanmakuMessage]
-    @ObservedObject var controller: VLCPlaybackController
+    @ObservedObject var controller: MPVPlaybackController
+    @EnvironmentObject private var settings: SettingsStore
+
+    /// 过滤结果的缓存。过滤要逐条判断屏蔽词、类型、权重，还要做密度抽稀，弹幕多的视频有几千到几万条；
+    /// 而结果只在"弹幕数据变了"或"过滤设置变了"时才会变，不该每次 body 重算都做一遍。
+    @State private var filterCache = DanmakuFilterCache()
+
+    /// 过滤后的弹幕。**过滤就放在这里** —— 它是"流动弹幕"和"简洁弹幕"两种模式的
+    /// 共同上游，所以简洁模式同样受过滤设置影响，但它的呈现方式一点没动。
+    private func visibleMessages(filter: DanmakuFilterSettings) -> [DanmakuMessage] {
+        filterCache.messages(from: messages, filter: filter)
+    }
 
     var body: some View {
         Group {
@@ -17,8 +56,9 @@ struct DanmakuOverlay: View {
     private var staticOverlay: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let time = controller.timeSeconds
+            let current = visibleMessages(filter: settings.danmakuFilter)
             VStack(alignment: .trailing, spacing: 8) {
-                ForEach(Array(messages.filter { $0.time <= time && $0.time > time - 4 }.prefix(6).enumerated()), id: \.element.id) { _, message in
+                ForEach(Array(current.filter { $0.time <= time && $0.time > time - 4 }.prefix(6).enumerated()), id: \.element.id) { _, message in
                     Text(message.text)
                         .font(.system(size: controller.isVideoFullscreen ? 20 : 14, weight: .medium))
                         .foregroundStyle(color(message.color))
@@ -34,10 +74,12 @@ struct DanmakuOverlay: View {
     }
 
     private var flowingOverlay: some View {
-        FlowingDanmakuKitOverlay(
-            messages: messages,
+        let filter = settings.danmakuFilter
+        return FlowingDanmakuKitOverlay(
+            messages: visibleMessages(filter: filter),
             controller: controller,
-            isFullscreen: controller.isVideoFullscreen
+            isFullscreen: controller.isVideoFullscreen,
+            filter: filter
         )
             // DanmakuKit calculates its tracks when the backing NSView starts.
             // Recreate that view as the player enters or exits fullscreen so
@@ -51,8 +93,11 @@ struct DanmakuOverlay: View {
 
 private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
     let messages: [DanmakuMessage]
-    let controller: VLCPlaybackController
+    let controller: MPVPlaybackController
     let isFullscreen: Bool
+    /// 参与"是否需要重建"的签名判断：改了过滤条件必须立刻重排画面，
+    /// 否则 count/firstID/lastID 都可能不变，覆层不会刷新。
+    let filter: DanmakuFilterSettings
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -70,7 +115,8 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             view: view,
             messages: messages,
             controller: controller,
-            isFullscreen: isFullscreen
+            isFullscreen: isFullscreen,
+            filter: filter
         )
         return view
     }
@@ -80,7 +126,8 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             view: nsView,
             messages: messages,
             controller: controller,
-            isFullscreen: isFullscreen
+            isFullscreen: isFullscreen,
+            filter: filter
         )
     }
 
@@ -90,16 +137,22 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject {
+        /// 判定"覆层是否需要重建"的签名。
+        ///
+        /// **必须把过滤设置纳入进来**：改了屏蔽词/颜色/类型/档位之后，
+        /// 弹幕条数、首尾 ID 都可能完全不变，光看 count/firstID/lastID
+        /// 是不会重建画面的 —— 用户会以为设置没生效。
         private struct MessageSignature: Equatable {
             let count: Int
             let firstID: UInt64?
             let lastID: UInt64?
+            let filter: DanmakuFilterSettings
         }
 
         private weak var view: DanmakuView?
-        private weak var controller: VLCPlaybackController?
+        private weak var controller: MPVPlaybackController?
         private var messages: [DanmakuMessage] = []
-        private var signature = MessageSignature(count: 0, firstID: nil, lastID: nil)
+        private var signature = MessageSignature(count: 0, firstID: nil, lastID: nil, filter: DanmakuFilterSettings())
         private var timer: Timer?
         private var nextMessageIndex = 0
         private var lastPlaybackTime = 0.0
@@ -114,8 +167,9 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
         func update(
             view: DanmakuView,
             messages: [DanmakuMessage],
-            controller: VLCPlaybackController,
-            isFullscreen: Bool
+            controller: MPVPlaybackController,
+            isFullscreen: Bool,
+            filter: DanmakuFilterSettings
         ) {
             self.view = view
             self.controller = controller
@@ -123,7 +177,8 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             let newSignature = MessageSignature(
                 count: messages.count,
                 firstID: messages.first?.id,
-                lastID: messages.last?.id
+                lastID: messages.last?.id,
+                filter: filter
             )
             if newSignature != signature {
                 signature = newSignature
@@ -190,6 +245,8 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             guard let view, let controller,
                   view.bounds.width > 0, view.bounds.height > 0 else { return }
 
+            let isActive = controller.isPlaying
+
             // SwiftUI can create the representable at zero size. DanmakuKit
             // then has no tracks, but play() still changes its status to
             // `.play`; a later layout recalculates tracks without activating
@@ -201,13 +258,13 @@ private struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 view.play()
                 if !controller.isPlaying { view.pause() }
                 needsReset = true
-            } else if controller.isPlaying, view.status != .play {
+            } else if isActive, view.status != .play {
                 view.play()
-            } else if !controller.isPlaying, view.status == .play {
+            } else if !isActive, view.status == .play {
                 view.pause()
             }
 
-            guard controller.isPlaying else { return }
+            guard isActive else { return }
             performResetIfPossible()
             guard !needsReset else { return }
 

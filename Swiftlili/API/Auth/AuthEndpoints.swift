@@ -56,10 +56,13 @@ struct CurrentUserPayload: Decodable, Sendable {
     let vipStatus: Int?
     let vipType: Int?
     let vipDueDate: Int64?
+    /// 硬币数。`/x/web-interface/nav` 的 `data.money`（是 Double，形如 294.8）。
+    let money: Double?
 
     enum CodingKeys: String, CodingKey {
         case isLogin = "isLogin"
         case mid, uname, face
         case vipStatus, vipType, vipDueDate
+        case money
     }
 }

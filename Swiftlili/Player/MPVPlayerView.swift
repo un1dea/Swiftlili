@@ -1,7 +1,7 @@
+import CoreAudio
 import SwiftUI
-import VLCKit
 
-enum VLCVideoHostRole {
+enum MPVVideoHostRole {
     case detail
     case fullscreen
     case mini
@@ -173,453 +173,7 @@ struct PlayerLoadingOverlay: View {
     }
 }
 
-@MainActor
-final class VLCPlaybackController: NSObject, ObservableObject, VLCMediaPlayerDelegate {
-    static let shared = VLCPlaybackController()
-    let player = VLCMediaPlayer(options: ["--no-video-title-show", "--network-caching=1000"])
-    private let persistentVideoSurface = VLCVideoView(frame: .zero)
-    private weak var activeVideoHost: VLCVideoHostView?
-    private weak var detailVideoHost: VLCVideoHostView?
-    private var videoHostGeneration = 0
-    @Published private(set) var isPlaying = false
-    @Published private(set) var hasStartedPlayback = false
-    @Published private(set) var timeSeconds: Double = 0
-    @Published private(set) var durationSeconds: Double = 0
-    @Published private(set) var errorMessage: String?
-    @Published var title = ""
-    @Published var bvid: String?
-    @Published var selectedQuality = 80
-    @Published var qualityOptions: [(Int, String)] = []
-    @Published var vipRequiredQualities: Set<Int> = []
-    @Published var hasVIPAccess = false
-    @Published var speed: Float = 1
-    @Published var danmakuEnabled = true
-    @Published var flowingDanmaku = true
-    @Published var danmakuMessages: [DanmakuMessage] = []
-    @Published var isVideoFullscreen = false
-    @Published private(set) var volume = 100
-    @Published private(set) var isMuted = false
-    @Published private(set) var playbackSeekGeneration = 0
-    @Published private(set) var isLoadingVideo = false
-    @Published private(set) var videoLoadingMessage = "正在加载视频…"
-    var qualityChangeHandler: ((Int) -> Void)?
-    private var aid: Int64?
-    private var cid: Int64?
-    private var duration = 0
-    private var startTimestamp = 0
-    private var lastHeartbeatSecond = -1
-    private weak var fullscreenWindow: NSWindow?
-    private var videoFullscreenChangedWindowMode = false
-    private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
-    private var pendingSeekTime: Double?
-    private var shouldPlayAfterPendingSeek = true
-    private var isPreparingReplacementMedia = false
-    private var mediaLoadGeneration = 0
-    private var mediaLoadStartedAt = Date.distantPast
-    private var isMediaLoading = false
-    private var pendingLoadingSeekTarget: Double?
-    private var pendingLoadingSeekGeneration = 0
 
-    private override init() {
-        super.init()
-        persistentVideoSurface.backColor = .black
-        persistentVideoSurface.fillScreen = false
-        player.drawable = persistentVideoSurface
-        player.delegate = self
-    }
-
-    @discardableResult
-    func mountVideoSurface(in host: VLCVideoHostView, role: VLCVideoHostRole) -> Int {
-        if role == .detail { detailVideoHost = host }
-        if activeVideoHost === host, persistentVideoSurface.superview === host {
-            return videoHostGeneration
-        }
-        videoHostGeneration += 1
-        let generation = videoHostGeneration
-        activeVideoHost = host
-        persistentVideoSurface.removeFromSuperview()
-        host.install(persistentVideoSurface)
-        return generation
-    }
-
-    func ownsVideoHost(_ host: VLCVideoHostView, generation: Int) -> Bool {
-        videoHostGeneration == generation && activeVideoHost === host && persistentVideoSurface.superview === host
-    }
-
-    func shouldActivateVideoHost(role: VLCVideoHostRole) -> Bool {
-        switch role {
-        case .fullscreen: isVideoFullscreen
-        case .detail, .mini: !isVideoFullscreen
-        }
-    }
-
-    private func makeMedia(videoURL: URL, audioURL: URL, bvid: String,
-                           startTime: Double? = nil) -> VLCMedia {
-        let media = VLCMedia(url: videoURL)
-        media.addOption(":input-slave=\(audioURL.absoluteString)")
-        media.addOption(":http-referrer=https://www.bilibili.com/video/\(bvid)")
-        media.addOption(":http-user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
-        media.addOption(":network-caching=1000")
-        if let startTime, startTime > 1 {
-            // Start the replacement stream near the current playback position
-            // instead of briefly rendering it from zero before the seek lands.
-            media.addOption(":start-time=\(String(format: "%.3f", startTime))")
-        }
-        return media
-    }
-
-    func load(videoURL: URL, audioURL: URL, bvid: String, title: String,
-              aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
-              startTime: Double? = nil) {
-        reportProgress()
-        saveProgress()
-        errorMessage = nil
-        self.bvid = bvid; self.title = title; self.aid = aid; self.cid = cid
-        self.duration = duration; durationSeconds = Double(duration)
-        startTimestamp = Int(Date().timeIntervalSince1970)
-        lastHeartbeatSecond = -1
-        pendingSeekTime = startTime.flatMap { $0 > 1 ? $0 : nil }
-        // Publish the replacement media's starting position immediately.
-        // Otherwise mini-player controls keep showing the previous video's
-        // time until VLC delivers its first time-changed callback.
-        timeSeconds = pendingSeekTime ?? 0
-        if pendingSeekTime != nil { playbackSeekGeneration += 1 }
-        let replacementMedia = makeMedia(
-            videoURL: videoURL,
-            audioURL: audioURL,
-            bvid: bvid,
-            startTime: pendingSeekTime
-        )
-        shouldPlayAfterPendingSeek = autoplay
-        // Mark preparation before assigning media. On a second playback VLC can
-        // synchronously emit state changes from `player.media = ...`; setting
-        // this afterwards misses that callback and leaves the overlay visible.
-        isPreparingReplacementMedia = true
-        mediaLoadGeneration += 1
-        mediaLoadStartedAt = Date()
-        let generation = mediaLoadGeneration
-        hasStartedPlayback = false
-        player.media = replacementMedia
-        // Assigning media can synchronously deliver callbacks belonging to the
-        // previous item. Require a later time callback from the new media before
-        // allowing danmaku onto the screen.
-        hasStartedPlayback = false
-        if !autoplay {
-            // Assigning the media is enough to prepare a manually started
-            // session. Calling play() here and pausing from the readiness
-            // callback lets a few video/audio frames escape, which violates
-            // the user's explicit no-autoplay preference. The :start-time
-            // media option above is applied when the user eventually presses
-            // Play, so a remembered position still works without prerolling.
-            isPreparingReplacementMedia = false
-            pendingSeekTime = nil
-            isPlaying = false
-            setVideoLoading(false)
-            report(playedTime: 0)
-            return
-        }
-        // VLC can only seek reliably after the replacement media becomes
-        // playable. Start it for preparation, then seek/pause in the delegate.
-        player.play()
-        isPlaying = autoplay
-        report(playedTime: 0)
-
-        // Last-resort guard for malformed streams that emit neither a playing
-        // nor a time callback. The generation prevents an older load from
-        // dismissing a newer video's overlay.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.mediaLoadGeneration == generation,
-                  self.isPreparingReplacementMedia else { return }
-            self.isPreparingReplacementMedia = false
-            self.pendingSeekTime = nil
-            self.setVideoLoading(false)
-        }
-    }
-
-    func setVideoLoading(_ loading: Bool, message: String = "正在加载视频…") {
-        isMediaLoading = loading
-        if loading { videoLoadingMessage = message }
-        updateVideoLoadingPresentation()
-    }
-
-    func togglePlayback() {
-        if player.isPlaying || isPlaying { player.pause(); isPlaying = false }
-        else { player.play(); isPlaying = true }
-    }
-    func stop() {
-        saveProgress(); reportProgress()
-        player.stop(); player.media = nil; isPlaying = false; hasStartedPlayback = false
-        isMediaLoading = false
-        pendingLoadingSeekTarget = nil
-        updateVideoLoadingPresentation()
-        bvid = nil; title = ""; aid = nil; cid = nil
-    }
-    func setRate(_ rate: Float) { speed = rate; player.rate = rate }
-    func seek(by seconds: Double) {
-        let target = max(0, min(Double(duration), timeSeconds + seconds))
-        performSeek(to: target)
-    }
-    func seek(to seconds: Double) {
-        let target = max(0, min(Double(duration), seconds))
-        performSeek(to: target)
-    }
-
-    private func performSeek(to target: Double) {
-        playbackSeekGeneration += 1
-        pendingLoadingSeekGeneration += 1
-        let generation = pendingLoadingSeekGeneration
-        pendingLoadingSeekTarget = target
-        videoLoadingMessage = "正在加载跳转位置…"
-        updateVideoLoadingPresentation()
-        timeSeconds = target
-        player.time = VLCTime(int: Int32(target * 1000))
-
-        // Some streams do not emit another time callback after a failed seek.
-        // Avoid leaving the loading overlay permanently visible in that case.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self, self.pendingLoadingSeekGeneration == generation else { return }
-            self.pendingLoadingSeekTarget = nil
-            self.updateVideoLoadingPresentation()
-        }
-    }
-    func changeVolume(by delta: Int) {
-        setVolume(volume + delta)
-    }
-    func setVolume(_ value: Int) {
-        volume = min(100, max(0, value))
-        player.audio?.volume = Int32(volume)
-        if volume > 0, isMuted {
-            isMuted = false
-            player.audio?.isMuted = false
-        }
-    }
-    func toggleMute() {
-        isMuted.toggle()
-        player.audio?.isMuted = isMuted
-    }
-    func requestQuality(_ quality: Int) {
-        guard quality != selectedQuality else { return }
-        guard hasVIPAccess || !vipRequiredQualities.contains(quality) else { return }
-        qualityChangeHandler?(quality)
-    }
-
-    var canSendDanmaku: Bool { bvid != nil && cid != nil }
-
-    func sendDanmaku(_ rawMessage: String) async throws {
-        let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else {
-            throw APIError.server(code: -1, message: "弹幕内容不能为空")
-        }
-        guard message.count <= 100 else {
-            throw APIError.server(code: -1, message: "弹幕不能超过 100 个字符")
-        }
-        guard let bvid, let cid else { throw APIError.invalidResponse }
-        let cookies = HTTPCookieStorage.shared.cookies ?? []
-        guard cookies.contains(where: { $0.name == "SESSDATA" && $0.domain.hasSuffix("bilibili.com") }),
-              let csrf = cookies.first(where: {
-                  $0.name == "bili_jct" && $0.domain.hasSuffix("bilibili.com")
-              })?.value else {
-            throw APIError.server(code: -1, message: "请先登录后再发送弹幕")
-        }
-
-        let playbackTime = max(0, min(durationSeconds, timeSeconds))
-        let response = try await APIClient.shared.send(SendDanmakuEndpoint(
-            bvid: bvid,
-            cid: cid,
-            message: message,
-            progressMilliseconds: Int(playbackTime * 1_000),
-            csrf: csrf
-        ))
-        guard response.code == 0 else {
-            throw APIError.server(code: response.code, message: response.message)
-        }
-
-        let localMessage = DanmakuMessage(
-            id: UInt64(Date().timeIntervalSince1970 * 1_000_000),
-            time: playbackTime + 0.12,
-            text: message,
-            color: 0xFFFFFF
-        )
-        danmakuMessages.append(localMessage)
-        danmakuMessages.sort { $0.time < $1.time }
-        danmakuEnabled = true
-        await DanmakuService.shared.invalidate(cid: cid, at: playbackTime)
-    }
-
-    func toggleFullScreen() {
-        // The key window can briefly be a menu/popover when this button is
-        // clicked. The VLC surface always identifies the actual player window.
-        guard let window = fullscreenWindow ?? persistentVideoSurface.window ?? NSApp.mainWindow else { return }
-        if isVideoFullscreen {
-            if videoFullscreenChangedWindowMode {
-                // This video action originally moved a normal window into its
-                // fullscreen Space, so leaving video fullscreen must undo it.
-                window.toggleFullScreen(nil)
-            } else {
-                // The app window was already fullscreen. Only remove the
-                // immersive video layer and keep the window in that Space.
-                finishVideoFullscreen(in: window)
-            }
-        } else {
-            fullscreenWindow = window
-            toolbarWasVisibleBeforeVideoFullscreen = window.toolbar?.isVisible
-            let windowWasAlreadyFullscreen = window.styleMask.contains(.fullScreen)
-            videoFullscreenChangedWindowMode = !windowWasAlreadyFullscreen
-            window.collectionBehavior.insert(.fullScreenPrimary)
-            window.toolbar?.isVisible = false
-            isVideoFullscreen = true
-            guard !windowWasAlreadyFullscreen else { return }
-            // Give SwiftUI one layout pass to resize the existing host. It is
-            // intentionally not dismantled or reparented for fullscreen.
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.isVideoFullscreen,
-                      self.fullscreenWindow === window else { return }
-                window.toggleFullScreen(nil)
-            }
-        }
-    }
-
-    func nativeFullscreenDidExit(_ window: NSWindow?) {
-        // Fullscreen notifications are application-wide. Ignore unrelated
-        // windows so they cannot tear down and remount the VLC surface.
-        guard let window, let fullscreenWindow,
-              window === fullscreenWindow, isVideoFullscreen else { return }
-        // Notification arrives after the system transition, so moving the
-        // persistent VLC surface back now preserves time and playback state.
-        finishVideoFullscreen(in: window)
-    }
-
-    private func finishVideoFullscreen(in window: NSWindow) {
-        isVideoFullscreen = false
-        fullscreenWindow = nil
-        videoFullscreenChangedWindowMode = false
-        if let toolbarWasVisibleBeforeVideoFullscreen {
-            window.toolbar?.isVisible = toolbarWasVisibleBeforeVideoFullscreen
-        }
-        self.toolbarWasVisibleBeforeVideoFullscreen = nil
-    }
-    func savedProgress(for bvid: String) -> Double { UserDefaults.standard.double(forKey: "playbackProgress.\(bvid)") }
-
-    nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
-        Task { @MainActor in
-            if player.state == .playing {
-                player.audio?.volume = Int32(volume)
-                player.audio?.isMuted = isMuted
-            }
-            let wasPreparing = player.state == .playing && isPreparingReplacementMedia
-            if wasPreparing {
-                finishReplacementMediaPreparation()
-            }
-            isPlaying = wasPreparing && !shouldPlayAfterPendingSeek ? false : player.isPlaying
-            if player.state == .error {
-                errorMessage = "VLC 无法播放此媒体流"
-                setVideoLoading(false)
-            }
-        }
-    }
-
-    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        Task { @MainActor in
-            timeSeconds = Double(player.time.intValue) / 1000
-            if !hasStartedPlayback { hasStartedPlayback = true }
-            // Replacing an already-playing VLC media does not always produce a
-            // second `.playing` state notification. A time callback from the new
-            // media is an equally valid readiness signal.
-            if isPreparingReplacementMedia,
-               Date().timeIntervalSince(mediaLoadStartedAt) >= 0.15 {
-                finishReplacementMediaPreparation()
-            }
-            completeSeekLoadingIfReady()
-            let second = Int(timeSeconds)
-            if second > 0, second % 15 == 0, second != lastHeartbeatSecond {
-                lastHeartbeatSecond = second; saveProgress(); reportProgress()
-            }
-        }
-    }
-
-    private func finishReplacementMediaPreparation() {
-        guard isPreparingReplacementMedia else { return }
-        isPreparingReplacementMedia = false
-        let target = pendingSeekTime
-        let shouldResume = shouldPlayAfterPendingSeek
-        let generation = mediaLoadGeneration
-        pendingSeekTime = nil
-
-        // libVLC can report readiness slightly before a replacement DASH stream
-        // is reliably seekable. Apply the saved position after a short window.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.mediaLoadGeneration == generation else { return }
-            if let target {
-                self.player.time = VLCTime(int: Int32(target * 1000))
-                self.timeSeconds = target
-            }
-            if !shouldResume { self.player.pause() }
-            self.isPlaying = shouldResume
-            self.setVideoLoading(false)
-        }
-        if let target {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-                guard let self, self.mediaLoadGeneration == generation else { return }
-                let actualTime = Double(self.player.time.intValue) / 1000
-                guard abs(actualTime - target) > 2 else { return }
-                self.player.time = VLCTime(int: Int32(target * 1000))
-                self.timeSeconds = target
-                if !shouldResume { self.player.pause() }
-            }
-        }
-    }
-
-    private func completeSeekLoadingIfReady() {
-        guard let target = pendingLoadingSeekTarget,
-              abs(timeSeconds - target) <= 1.5 else { return }
-        let generation = pendingLoadingSeekGeneration
-        // Keep the feedback visible long enough to be perceptible, while the
-        // generation check prevents an older seek from clearing a newer one.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self,
-                  self.pendingLoadingSeekGeneration == generation,
-                  self.pendingLoadingSeekTarget != nil else { return }
-            self.pendingLoadingSeekTarget = nil
-            self.updateVideoLoadingPresentation()
-        }
-    }
-
-    private func updateVideoLoadingPresentation() {
-        if isMediaLoading {
-            isLoadingVideo = true
-        } else if pendingLoadingSeekTarget != nil {
-            videoLoadingMessage = "正在加载跳转位置…"
-            isLoadingVideo = true
-        } else {
-            isLoadingVideo = false
-        }
-    }
-
-    private func saveProgress() {
-        guard let bvid, timeSeconds > 0 else { return }
-        UserDefaults.standard.set(timeSeconds, forKey: "playbackProgress.\(bvid)")
-    }
-    private func reportProgress() { if bvid != nil { report(playedTime: Int(timeSeconds)) } }
-    private func report(playedTime: Int) {
-        guard let aid, let bvid, let cid,
-              let csrf = HTTPCookieStorage.shared.cookies?.first(where: { $0.name == "bili_jct" })?.value else { return }
-        let endpoint = HistoryHeartbeatEndpoint(
-            aid: aid, bvid: bvid, cid: cid, playedTime: min(playedTime, duration),
-            realTime: max(0, Int(Date().timeIntervalSince1970) - startTimestamp),
-            startTimestamp: startTimestamp, csrf: csrf
-        )
-        Task { _ = try? await APIClient.shared.send(endpoint) }
-    }
-}
-
-/// Finds the page's scroll view under a window point, and remembers it.
-///
-/// The lookup itself walks the window's whole view tree. That is fine once, but
-/// it runs per wheel event, and a loaded video-detail page has thousands of
-/// AppKit views in it - which is exactly why scrolling got heavy as soon as the
-/// related videos and comments were on screen. The found scroll view almost
-/// never changes, so verify the cheap case first and only walk again when the
-/// cached one no longer covers the pointer.
 @MainActor
 private final class PageScrollViewFinder {
     private weak var cached: NSScrollView?
@@ -657,20 +211,28 @@ private final class PageScrollViewFinder {
     }
 }
 
-final class VLCVideoHostView: NSView {
-    private weak var videoSurface: VLCVideoView?
+
+/// 承载画面画布的 AppKit 宿主视图。
+///
+/// 与 VLC 时代的区别只有一个：VLC 是内部持有一块**持久**的 GL 画布、反复挪窝；
+/// mpv 这边画布由控制器持有（`MPVPlaybackController.videoSurface`），
+/// 宿主只负责把它贴到页面预留的矩形上，并转发滚轮事件。
+///
+/// 之所以保留"宿主 + 挂载"这套结构而不是直接放视图：页面滚动时画布要一直贴在
+/// 预留矩形上，而 SwiftUI 的 `NSViewRepresentable` 在滚动中会被重建 —
+/// 由控制器统一持有画布、按 generation 判归属，才不会出现"滚动时画面漂移"。
+final class MPVVideoHostView: NSView {
+    private weak var videoSurface: MPVVideoSurface?
     private let pageScrollViewFinder = PageScrollViewFinder()
     private var mouseTrackingArea: NSTrackingArea?
     private var topOcclusion: CGFloat = 0
     var mouseMovedHandler: (() -> Void)?
     var forwardsScrollEvents = false
 
-    func install(_ surface: VLCVideoView) {
+    func install(_ surface: MPVVideoSurface) {
         videoSurface = surface
         wantsLayer = true
-        // VLC's macOS drawable is allowed to resize/re-layout its backing
-        // layer after the first frame. The AppKit host is the authoritative
-        // 16:9 viewport, so never allow that backing layer to draw beyond it.
+        // 画布绝不能画出预留矩形之外（Monterey 上曾出现过溢出一条黑边）。
         layer?.masksToBounds = true
         addSubview(surface)
         surface.frame = bounds
@@ -681,13 +243,7 @@ final class VLCVideoHostView: NSView {
         super.layout()
         guard let videoSurface else { return }
         videoSurface.frame = bounds
-        // VLCKit sizes the vout layer from its own CALayoutManager on the
-        // VLCVideoView's layer. That manager only runs when the layer is marked
-        // dirty, and an AppKit frame change does not always mark it on macOS 12,
-        // which can leave the rendered picture at a previous size.
-        videoSurface.layer?.setNeedsLayout()
         updateOcclusionMask()
-        PlayerGeometryDebug.logSurface(host: self, surface: videoSurface)
     }
 
     func setTopOcclusion(_ value: CGFloat) {
@@ -697,13 +253,13 @@ final class VLCVideoHostView: NSView {
         updateOcclusionMask()
     }
 
-    func setTopCornerRadius(_ radius: CGFloat) {
+    /// 圆角。`allCorners == false`（Mini Player）只圆上面两角；直播间的播放区四角都圆。
+    func setCornerRadius(_ radius: CGFloat, allCorners: Bool = false) {
         wantsLayer = true
         layer?.cornerRadius = radius
-        layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        // This is not only a corner-radius clip. In the detail player the
-        // radius is zero, but Monterey can still let VLCVideoView's opaque
-        // background extend below the host after vout initialization.
+        layer?.maskedCorners = allCorners
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer?.masksToBounds = true
     }
 
@@ -741,10 +297,9 @@ final class VLCVideoHostView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // A forwarded event can be routed back through the floating VLC view
-        // on SwiftUI 3. Consume that nested delivery instead of forwarding it
-        // again; this is the recursion that previously crashed Monterey.
+        // 转发出去的滚轮可能又被浮动视图收到，形成递归（Monterey 上崩过一次）。
         guard !PlayerScrollForwardingGuard.isForwarding else { return }
+        ScrollActivity.shared.noteScrollEvent()
         guard forwardsScrollEvents,
               let contentView = window?.contentView,
               let pageScrollView = pageScrollViewFinder.scrollView(
@@ -763,6 +318,10 @@ final class VLCVideoHostView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        // 卡片盖在画面上的那块，事件让给卡片（见 `PlayerOverlayExclusion`）。
+        if PlayerOverlayExclusion.contains(windowPoint: superview?.convert(point, to: nil) ?? point, in: window) {
+            return nil
+        }
         if topOcclusion > 0 {
             let isInOccludedArea = isFlipped
                 ? point.y < topOcclusion
@@ -771,7 +330,6 @@ final class VLCVideoHostView: NSView {
         }
         return super.hitTest(point)
     }
-
 }
 
 @MainActor
@@ -807,12 +365,15 @@ private final class PlayerScrollForwardingView: NSView {
                   let window = self.window,
                   event.window === window,
                   self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
+                  !PlayerOverlayExclusion.contains(windowPoint: event.locationInWindow, in: window),
                   let contentView = window.contentView,
                   let pageScrollView = self.pageScrollViewFinder.scrollView(
                     beneath: event.locationInWindow,
                     in: contentView
                   ) else { return event }
 
+            // 这个监听会把滚轮截下来转给页面，后面的监听（包括记录"正在捲动"的那个）就收不到了，所以这里补记一次。
+            ScrollActivity.shared.noteScrollEvent()
             PlayerScrollForwardingGuard.forward(event, to: pageScrollView)
             return nil
         }
@@ -847,9 +408,9 @@ private struct PlayerScrollEventForwarder: NSViewRepresentable {
     }
 }
 
-struct VLCPlayerView: NSViewRepresentable {
-    let controller: VLCPlaybackController
-    let role: VLCVideoHostRole
+struct MPVPlayerView: NSViewRepresentable {
+    let controller: MPVPlaybackController
+    let role: MPVVideoHostRole
     var onMouseMoved: () -> Void = {}
     var topOcclusion: CGFloat = 0
 
@@ -861,21 +422,32 @@ struct VLCPlayerView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// Mini Player 上两角圆；视频页 / 直播间的播放区（非全屏）四角圆；全屏是直角。
+    private func applyCorners(to host: MPVVideoHostView) {
+        if role == .mini {
+            host.setCornerRadius(8)
+        } else if role == .detail {
+            host.setCornerRadius(MPVPlaybackController.playerCornerRadius, allCorners: true)
+        } else {
+            host.setCornerRadius(0)
+        }
+    }
+
     func makeNSView(context: Context) -> NSView {
-        let host = VLCVideoHostView(frame: .zero)
+        let host = MPVVideoHostView(frame: .zero)
         host.mouseMovedHandler = onMouseMoved
         host.forwardsScrollEvents = role == .detail
-        host.setTopCornerRadius(role == .mini ? 8 : 0)
+        applyCorners(to: host)
         host.setTopOcclusion(topOcclusion)
         context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
         return host
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if let host = nsView as? VLCVideoHostView {
+        if let host = nsView as? MPVVideoHostView {
             host.mouseMovedHandler = onMouseMoved
             host.forwardsScrollEvents = role == .detail
-            host.setTopCornerRadius(role == .mini ? 8 : 0)
+            applyCorners(to: host)
             host.setTopOcclusion(topOcclusion)
             if context.coordinator.generation == 0 {
                 context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
@@ -900,42 +472,35 @@ struct VLCPlayerView: NSViewRepresentable {
     }
 }
 
-struct VLCPlayerControls: View {
-    @ObservedObject var controller: VLCPlaybackController
+struct MPVPlayerControls: View {
+    /// 控件栏从画面底部往上占用的高度（点）。
+    ///
+    /// 只有 `PlayerHoldGestureOverlay` 用得到：手势层盖住整块画面，必须把
+    /// 这一条让出去，否则进度条、清晰度、弹幕、倍速、全屏这些控件全部点不到。
+    /// 它是**故意写死**的一个上界：控件栏内容基本固定（一行进度 + 一行按钮），
+    /// 用一个偏大的常量比在每次布局里量一次再回传稳定得多 —— 手势层拿不到
+    /// SwiftUI 的实测尺寸，而算错的代价是"控件偶尔点不到"这种极难复现的毛病。
+    static let reservedHeight: CGFloat = 96
+
+    @ObservedObject var controller: MPVPlaybackController
     var onInteractionChanged: (Bool) -> Void = { _ in }
-    @State private var scrubTime: Double = 0
-    @State private var isScrubbing = false
     @State private var isShowingDanmakuComposer = false
 
     var body: some View {
         VStack(spacing: 7) {
-            HStack(spacing: 9) {
-                Text(time(isScrubbing ? scrubTime : controller.timeSeconds))
-                Slider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubTime : controller.timeSeconds },
-                        set: { scrubTime = $0 }
-                    ),
-                    in: 0...max(1, controller.durationSeconds),
-                    onEditingChanged: { editing in
-                        if editing {
-                            isScrubbing = true
-                            onInteractionChanged(true)
-                        } else {
-                            // Publish the selected playback time before switching
-                            // the slider back to VLC's live value. This prevents
-                            // the thumb from briefly rendering at the old position.
-                            controller.seek(to: scrubTime)
-                            isScrubbing = false
-                            onInteractionChanged(false)
-                        }
-                    }
-                )
-                .modifier(AdaptivePlayerSliderTint())
-                Text(time(controller.durationSeconds))
+            if controller.isLive {
+                // 直播没有进度条：只放一个"直播中"标记。
+                HStack(spacing: 7) {
+                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                    Text("直播中")
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.primary)
+            } else {
+                // 进度条单独成一个小视图：只有它观察进度，控件栏其它部分不会每 0.1 秒跟着重算。
+                PlayerProgressRow(controller: controller, onInteractionChanged: onInteractionChanged)
             }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(.primary)
 
             HStack(spacing: 14) {
                 controlButton(
@@ -943,7 +508,7 @@ struct VLCPlayerControls: View {
                     help: controller.isPlaying ? "暂停" : "播放"
                 ) { controller.togglePlayback() }
 
-                VLCVolumeControl(
+                MPVVolumeControl(
                     controller: controller,
                     onPresentationChanged: onInteractionChanged
                 )
@@ -970,59 +535,63 @@ struct VLCPlayerControls: View {
                 }
                 .modifier(MontereyCompactPlayerMenu())
 
-                controlButton(
-                    controller.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
-                    help: controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕"
-                ) { controller.danmakuEnabled.toggle() }
+                if !controller.isLive {
+                    controlButton(
+                        controller.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
+                        help: controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕"
+                    ) { controller.danmakuEnabled.toggle() }
 
-                Menu {
-                    Button {
-                        controller.flowingDanmaku = false
-                    } label: {
-                        HStack {
-                            Text("简洁弹幕")
-                            if !controller.flowingDanmaku { Image(systemName: "checkmark") }
+                    Menu {
+                        Button {
+                            controller.flowingDanmaku = false
+                        } label: {
+                            HStack {
+                                Text("简洁弹幕")
+                                if !controller.flowingDanmaku { Image(systemName: "checkmark") }
+                            }
                         }
-                    }
-                    Button {
-                        controller.flowingDanmaku = true
-                    } label: {
-                        HStack {
-                            Text("正常弹幕")
-                            if controller.flowingDanmaku { Image(systemName: "checkmark") }
+                        Button {
+                            controller.flowingDanmaku = true
+                        } label: {
+                            HStack {
+                                Text("正常弹幕")
+                                if controller.flowingDanmaku { Image(systemName: "checkmark") }
+                            }
                         }
+                    } label: {
+                        Text(controller.flowingDanmaku ? "正常弹幕" : "简洁弹幕")
                     }
-                } label: {
-                    Text(controller.flowingDanmaku ? "正常弹幕" : "简洁弹幕")
-                }
-                .modifier(MontereyCompactPlayerMenu())
-                .disabled(!controller.danmakuEnabled)
-                .help("选择弹幕形式")
+                    .modifier(MontereyCompactPlayerMenu())
+                    .disabled(!controller.danmakuEnabled)
+                    .help("选择弹幕形式")
 
-                controlButton("paperplane.fill", help: "发送弹幕") {
-                    isShowingDanmakuComposer.toggle()
-                }
-                .disabled(!controller.canSendDanmaku)
-                .popover(isPresented: $isShowingDanmakuComposer, arrowEdge: .bottom) {
-                    DanmakuComposerView(controller: controller) {
-                        isShowingDanmakuComposer = false
+                    controlButton("paperplane.fill", help: "发送弹幕") {
+                        isShowingDanmakuComposer.toggle()
+                    }
+                    .disabled(!controller.canSendDanmaku)
+                    .popover(isPresented: $isShowingDanmakuComposer, arrowEdge: .bottom) {
+                        DanmakuComposerView(controller: controller) {
+                            isShowingDanmakuComposer = false
+                        }
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                Menu {
-                    ForEach([Float(0.5), 1, 1.25, 1.5, 2], id: \.self) { rate in
-                        Button { controller.setRate(rate) } label: {
-                            if rate == controller.speed {
-                                Label(rateText(rate), systemImage: "checkmark")
-                            } else { Text(rateText(rate)) }
+                if !controller.isLive {
+                    Menu {
+                        ForEach(MPVPlaybackController.speedChoices, id: \.self) { rate in
+                            Button { controller.setRate(rate) } label: {
+                                if rate == controller.speed {
+                                    Label(MPVPlaybackController.rateLabel(rate), systemImage: "checkmark")
+                                } else { Text(MPVPlaybackController.rateLabel(rate)) }
+                            }
                         }
+                    } label: {
+                        Label(MPVPlaybackController.rateLabel(controller.speed), systemImage: "speedometer")
                     }
-                } label: {
-                    Label(rateText(controller.speed), systemImage: "speedometer")
+                    .modifier(MontereyCompactPlayerMenu())
                 }
-                .modifier(MontereyCompactPlayerMenu())
 
                 controlButton(
                     controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -1038,35 +607,16 @@ struct VLCPlayerControls: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(maxWidth: 680)
         .modifier(PlayerControlSurface())
-        .onAppear { scrubTime = controller.timeSeconds }
-        .onChange(of: controller.timeSeconds) { newTime in
-            // Keep the next drag's temporary value initialized to the current
-            // position. Previously it remained zero until the first drag update.
-            if !isScrubbing { scrubTime = newTime }
-        }
         .onChange(of: isShowingDanmakuComposer) { isShowing in
             onInteractionChanged(isShowing)
         }
         .onDisappear {
-            if isScrubbing { onInteractionChanged(false) }
             if isShowingDanmakuComposer { onInteractionChanged(false) }
         }
     }
 
     private var selectedQualityName: String {
         controller.qualityOptions.first(where: { $0.0 == controller.selectedQuality })?.1 ?? "清晰度"
-    }
-
-    private func rateText(_ rate: Float) -> String {
-        rate == floor(rate) ? String(format: "%.0fx", rate) : String(format: "%gx", rate)
-    }
-
-    private func time(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-        let value = Int(seconds)
-        return value >= 3600
-            ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
-            : String(format: "%d:%02d", value / 60, value % 60)
     }
 
     private func controlButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
@@ -1078,9 +628,160 @@ struct VLCPlayerControls: View {
     }
 }
 
+/// 控件栏里的进度行：已播时间 + 进度条 + 总时长。
+///
+/// **只有它观察播放进度（`clock`）**，进度每 0.1 秒变一次，重算的就是这一小行，
+/// 而不是整条控件栏（音量、清晰度、弹幕、倍速、全屏……）。
+struct PlayerProgressRow: View {
+    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject private var clock: PlaybackClock
+    var onInteractionChanged: (Bool) -> Void
+    @State private var scrubTime: Double = 0
+    @State private var isScrubbing = false
+
+    init(controller: MPVPlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
+        self.controller = controller
+        self.clock = controller.clock
+        self.onInteractionChanged = onInteractionChanged
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(time(isScrubbing ? scrubTime : clock.timeSeconds))
+            Slider(
+                value: Binding(
+                    get: { isScrubbing ? scrubTime : clock.timeSeconds },
+                    set: { scrubTime = $0 }
+                ),
+                in: 0...max(1, controller.durationSeconds),
+                onEditingChanged: { editing in
+                    if editing {
+                        isScrubbing = true
+                        onInteractionChanged(true)
+                    } else {
+                        // Publish the selected playback time before switching
+                        // the slider back to the live value. This prevents
+                        // the thumb from briefly rendering at the old position.
+                        controller.seek(to: scrubTime)
+                        isScrubbing = false
+                        onInteractionChanged(false)
+                    }
+                }
+            )
+            .modifier(AdaptivePlayerSliderTint())
+            Text(time(controller.durationSeconds))
+        }
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
+        .foregroundStyle(.primary)
+        .onAppear { scrubTime = clock.timeSeconds }
+        .onChange(of: clock.timeSeconds) { newTime in
+            // Keep the next drag's temporary value initialized to the current
+            // position. Previously it remained zero until the first drag update.
+            if !isScrubbing { scrubTime = newTime }
+        }
+        .onDisappear {
+            if isScrubbing { onInteractionChanged(false) }
+        }
+    }
+
+    private func time(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let value = Int(seconds)
+        return value >= 3600
+            ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
+            : String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+/// "快进中"徽标。
+///
+/// 单独做成一个视图是为了**观察** `PlayerKeyMonitor`：视频页只读它的静态常量
+/// 不会触发重建，徽标就会一直停在初始状态。
+struct PlayerSpeedBoostBadge: View {
+    @ObservedObject var keyMonitor: PlayerKeyMonitor
+
+    var body: some View {
+        if keyMonitor.isArrowBoosting {
+            HStack(spacing: 6) {
+                Image(systemName: "forward.fill")
+                Text("\(MPVPlaybackController.rateLabel(PlayerKeyMonitor.boostRate)) 快进中")
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.black.opacity(0.62), in: Capsule())
+            .padding(.top, 18)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 一集播完后的画面提示。
+///
+/// 存在理由有两个，缺一不可：
+/// 1. **用户开了「播完暂停」时**，必须有东西说明"是播完了"而不是"卡住了" ——
+///    旧实现播完什么都不发生，画面上只剩黑屏和停在末尾的进度条。
+/// 2. **有下一集时**给一个明确入口。自动连播没开的用户不必回上面翻列表。
+struct PlaybackEndedOverlay: View {
+    @ObservedObject var controller: MPVPlaybackController
+
+    var body: some View {
+        if controller.hasReachedEnd, !controller.isLoadingVideo {
+            VStack(spacing: 12) {
+                Text("已播放完")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                if !controller.nextEpisodeTitle.isEmpty {
+                    Text("下一集：\(controller.nextEpisodeTitle)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
+
+                HStack(spacing: 10) {
+                    Button("重新播放") {
+                        controller.seek(to: 0)
+                        controller.togglePlayback()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.white.opacity(0.14), in: Capsule())
+
+                    if !controller.nextEpisodeTitle.isEmpty {
+                        Button("播放下一集") { controller.requestNextEpisode() }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+            }
+            .padding(24)
+            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(.white.opacity(0.14))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black.opacity(0.28))
+            // 这一层只在播完时出现，但一旦出现就要能点 —— 上面的 VLC AppKit
+            // 视图会吃掉鼠标事件，所以必须显式打开命中测试并挡住下面。
+            .contentShape(Rectangle())
+        }
+    }
+}
+
 private struct DanmakuComposerView: View {
     @EnvironmentObject private var settings: SettingsStore
-    @ObservedObject var controller: VLCPlaybackController
+    @ObservedObject var controller: MPVPlaybackController
     let dismiss: () -> Void
     @State private var message = ""
     @State private var isSending = false
@@ -1182,8 +883,8 @@ private struct DanmakuComposerView: View {
     }
 }
 
-private struct VLCVolumeControl: View {
-    @ObservedObject var controller: VLCPlaybackController
+private struct MPVVolumeControl: View {
+    @ObservedObject var controller: MPVPlaybackController
     var onPresentationChanged: (Bool) -> Void = { _ in }
     @State private var isShowingVolume = false
 
@@ -1221,6 +922,10 @@ private struct VLCVolumeControl: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            // 播放控制区固定是深色；弹层自己是一个独立窗口，继承不到上面的
+            // `colorScheme` 覆盖，会随系统外观变成浅色。这里把弹层窗口本身钉成深色外观。
+            .environment(\.colorScheme, .dark)
+            .background(ForcedDarkPopoverAppearance())
         }
         .onChange(of: isShowingVolume) { showing in
             onPresentationChanged(showing)
@@ -1305,20 +1010,20 @@ private struct AdaptivePlayerSliderTint: ViewModifier {
     }
 }
 
-struct VLCFullscreenPlayer: View {
-    @ObservedObject var controller: VLCPlaybackController
+struct MPVFullscreenPlayer: View {
+    @ObservedObject var controller: MPVPlaybackController
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
-            VLCPlayerView(controller: controller, role: .fullscreen)
+            MPVPlayerView(controller: controller, role: .fullscreen)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .ignoresSafeArea()
             if controller.hasStartedPlayback && !controller.isLoadingVideo {
                 DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
             }
-            VLCPlayerControls(controller: controller).padding(.horizontal, 28).padding(.bottom, 24)
+            MPVPlayerControls(controller: controller).padding(.horizontal, 28).padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
@@ -1340,41 +1045,110 @@ struct VLCFullscreenPlayer: View {
 /// It used to carry an `onMiniTap` closure, which made equality impossible -
 /// a closure never compares equal. The Mini Player now opens the video through
 /// the environment instead, so the stored properties are all comparable.
-struct VLCPlayerStage: View, Equatable {
-    @ObservedObject var controller: VLCPlaybackController
+
+struct MPVPlayerStage: View, Equatable {
+    @ObservedObject var controller: MPVPlaybackController
     let isMini: Bool
     let montereyTopOcclusion: CGFloat
     @EnvironmentObject private var appState: AppState
     @State private var controlsVisible = true
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var controlsInteractionActive = false
+    /// 当前是否处于"长按加速"状态。
+    ///
+    /// 这是给**兜底复位**用的：按住期间倍速已经被改掉了，万一某个场景
+    /// （播完、换集、页面消失）把鼠标事件链打断，得有人把倍速还回去。
+    @State private var speedBoostArmed = false
+    /// 进入加速档之前的倍速，松手要还回去。
+    @State private var speedBoostRestoreRate: Float = 1
 
     /// `nonisolated` because `View` is main-actor isolated in Swift 6 while
     /// `Equatable.==` is not, so an isolated witness would cross actors. That
     /// also fixes what may be compared: only `let` properties of `Sendable`
     /// type. `controller` is deliberately left out - there is a single shared
-    /// `VLCPlaybackController`, and observing it is `@ObservedObject`'s job, not
+    /// `MPVPlaybackController`, and observing it is `@ObservedObject`'s job, not
     /// this comparison's.
-    nonisolated static func == (lhs: VLCPlayerStage, rhs: VLCPlayerStage) -> Bool {
+    nonisolated static func == (lhs: MPVPlayerStage, rhs: MPVPlayerStage) -> Bool {
         lhs.isMini == rhs.isMini
             && lhs.montereyTopOcclusion == rhs.montereyTopOcclusion
+    }
+
+    private var stageClipShape: PlayerStageShape {
+        if isMini { return PlayerStageShape(topRadius: 8, bottomRadius: 0) }
+        if !controller.isVideoFullscreen {
+            let r = MPVPlaybackController.playerCornerRadius
+            return PlayerStageShape(topRadius: r, bottomRadius: r)
+        }
+        return PlayerStageShape(topRadius: 0, bottomRadius: 0)
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
-            VLCPlayerView(
+            MPVPlayerView(
                 controller: controller,
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
                 onMouseMoved: revealControls,
                 topOcclusion: montereyTopOcclusion
             )
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    guard !isMini else { return }
-                    controller.toggleFullScreen()
+            // 手势层放在**最上层**：它自己按 `isPointInteractive` 把控件栏那块
+            // 让出去，所以控件依旧可点，而画面上的单击/双击/按住都由它统一判定。
+            //
+            // 为什么不用 SwiftUI 手势见 `PlayerHoldGesture.swift`：那两种手势在真机上
+            // 都出现过"松开回调丢失"，后果是倍速卡在加速档下不来
+            // （用户实测："一直快进、跳跃"）。
+            if !isMini {
+                GeometryReader { proxy in
+                    PlayerHoldGestureOverlay(
+                        isEnabled: true,
+                        onTap: {
+                            controller.togglePlayback()
+                            revealControls()
+                        },
+                        onDoubleTap: { controller.toggleFullScreen() },
+                        onHoldBegan: revealControls,
+                        onHoldRecognized: {
+                            guard !controller.isLive, !speedBoostArmed else { return }
+                            speedBoostArmed = true
+                            speedBoostRestoreRate = controller.speed
+                            controller.setRate(MPVPlaybackController.boostRate)
+                        },
+                        onHoldEnded: {
+                            guard speedBoostArmed else { return }
+                            speedBoostArmed = false
+                            controller.setRate(speedBoostRestoreRate)
+                        },
+                        isPointInteractive: { point in
+                            // 控件栏那一整条（含进度条、清晰度、弹幕、倍速、全屏）
+                            // 必须让出去，否则那些控件会全部点不到。
+                            let controlsHeight = MPVPlayerControls.reservedHeight
+                            return point.y < proxy.size.height - controlsHeight
+                        }
+                    )
                 }
-                .onTapGesture(count: 1) { hideControlsImmediately() }
+                // 徽标只在**自己触发**的加速期间显示：用户本来就把倍速设在
+                // 2x/3x 时，不该一直挂着"快进中"。
+                .overlay(alignment: .top) {
+                    if speedBoostArmed {
+                        HStack(spacing: 6) {
+                            Image(systemName: "forward.fill")
+                            Text("\(MPVPlaybackController.rateLabel(controller.speed)) 快进中")
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .padding(.top, 18)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .onReceive(controller.$hasReachedEnd) { reachedEnd in
+                    // 兜底：这一集播完时绝不允许加速档残留。
+                    if reachedEnd { releaseSpeedBoost() }
+                }
+                .onDisappear { releaseSpeedBoost() }
+            }
             if isMini {
                 Color.clear
                     .contentShape(Rectangle())
@@ -1399,13 +1173,21 @@ struct VLCPlayerStage: View, Equatable {
                         .opacity(controller.isLoadingVideo ? 0 : 1)
                 }
                 if controlsVisible {
-                    VLCPlayerControls(
+                    MPVPlayerControls(
                         controller: controller,
                         onInteractionChanged: setControlsInteractionActive
                     )
                         .padding(14)
-                        .opacity(controller.isLoadingVideo ? 0 : 1)
-                        .allowsHitTesting(!controller.isLoadingVideo)
+                        // 只在"从未起播"时才把控件压掉。
+                        //
+                        // 旧实现是 `isLoadingVideo ? 0 : 1` + 禁止命中，而
+                        // isLoadingVideo 在拖进度条期间也为真，于是**整条控件栏
+                        // （进度条本身、清晰度、弹幕、倍速）会消失且点不到**，
+                        // 暂停状态下还要等满 5 秒兜底超时才恢复。
+                        // 视频已经在跑时，加载只是"本次 seek 还没落地"，
+                        // 不该把控件藏起来。
+                        .opacity(controller.showsBlockingLoadingOverlay ? 0 : 1)
+                        .allowsHitTesting(!controller.showsBlockingLoadingOverlay)
                 }
                 if controller.isLoadingVideo {
                     // Keep VLC, danmaku and controls in a stable ZStack. On
@@ -1413,10 +1195,30 @@ struct VLCPlayerStage: View, Equatable {
                     // can briefly place the black AppKit surface at (0, 0).
                     PlayerLoadingOverlay(message: controller.videoLoadingMessage)
                         .transition(.opacity)
+                        // 初始加载时遮罩吃掉点击没问题；seek 期间必须放行，
+                        // 否则下层控件照样点不到。
+                        .allowsHitTesting(controller.showsBlockingLoadingOverlay)
                 }
+                if controller.isLive {
+                    LiveEndedOverlay(controller: controller)
+                } else {
+                    PlaybackEndedOverlay(controller: controller)
+                }
+                // 音量提示：位置、底色、字重都跟上面的"快进中"徽标一致，
+                // 同样不拦截点击。
+                VStack {
+                    if controller.showsVolumeHUD {
+                        PlayerVolumeHUD(volume: controller.volume, isMuted: controller.isMuted)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 18)
+                .animation(.easeOut(duration: 0.18), value: controller.showsVolumeHUD)
+                .allowsHitTesting(false)
             }
         }
-        .clipShape(MiniPlayerTopRoundedShape(radius: isMini ? 8 : 0))
+        .clipShape(stageClipShape)
         .background {
             PlayerScrollEventForwarder(
                 // Both the detail player and Mini Player float above the page's
@@ -1438,6 +1240,17 @@ struct VLCPlayerStage: View, Equatable {
         .onExitCommand {
             if controller.isVideoFullscreen { controller.toggleFullScreen() }
         }
+    }
+
+    /// 无条件把倍速还回去，并清掉加速状态。
+    ///
+    /// 兜底路径专用：它不依赖任何"松手"回调，所以即使手势层那次事件丢了，
+    /// 倍速也不会卡在加速档。
+    private func releaseSpeedBoost() {
+        guard speedBoostArmed else { return }
+        speedBoostArmed = false
+        PlaybackTrace.log("hold -> 兜底复位倍速到 \(speedBoostRestoreRate)")
+        controller.setRate(speedBoostRestoreRate)
     }
 
     private func openPlayingVideo() {
@@ -1477,6 +1290,35 @@ struct VLCPlayerStage: View, Equatable {
         guard !isMini else { return }
         hideControlsTask?.cancel()
         withAnimation(.easeOut(duration: 0.15)) { controlsVisible = false }
+    }
+}
+
+/// 播放器舞台的裁切形状：Mini Player 上圆下直；视频页 / 直播间（非全屏）四角圆；全屏直角。
+private struct PlayerStageShape: Shape {
+    let topRadius: CGFloat
+    let bottomRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let top = min(topRadius, rect.width / 2, rect.height / 2)
+        let bottom = min(bottomRadius, rect.width / 2, rect.height / 2)
+        // 用"切线圆弧"（addArc(tangent1End:tangent2End:radius:)）画圆角：
+        // 它只看三个点，不受 SwiftUI 坐标系 y 轴朝下导致的 clockwise 方向反转的影响。
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + top, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - top, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+                    tangent2End: CGPoint(x: rect.maxX, y: rect.minY + top), radius: top)
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bottom))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                    tangent2End: CGPoint(x: rect.maxX - bottom, y: rect.maxY), radius: bottom)
+        path.addLine(to: CGPoint(x: rect.minX + bottom, y: rect.maxY))
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                    tangent2End: CGPoint(x: rect.minX, y: rect.maxY - bottom), radius: bottom)
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + top))
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+                    tangent2End: CGPoint(x: rect.minX + top, y: rect.minY), radius: top)
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -1525,5 +1367,96 @@ private struct MontereyPlayerVisibleShape: Shape {
     func path(in rect: CGRect) -> Path {
         let inset = min(max(0, topOcclusion), rect.height)
         return Path(CGRect(x: 0, y: inset, width: rect.width, height: rect.height - inset))
+    }
+}
+
+/// 把承载它的窗口（NSPopover 的窗口）固定成深色外观。
+///
+/// SwiftUI 的 `.environment(\.colorScheme, .dark)` 只改 SwiftUI 的取色，
+/// 弹层背后那层系统材质仍按窗口外观渲染，所以浅色系统下会是一块白玻璃。
+private struct ForcedDarkPopoverAppearance: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { AppearanceView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class AppearanceView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+
+/// 键盘调音量时浮在画面顶部的小提示：喇叭图标 + 细进度条 + 百分比。
+private struct PlayerVolumeHUD: View {
+    let volume: Int
+    let isMuted: Bool
+
+    private var effectiveVolume: Int { isMuted ? 0 : volume }
+
+    private var symbol: String {
+        if effectiveVolume == 0 { return "speaker.slash.fill" }
+        if effectiveVolume < 34 { return "speaker.wave.1.fill" }
+        if effectiveVolume < 67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 16)
+            Capsule()
+                .fill(.white.opacity(0.22))
+                .frame(width: 84, height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: 84 * CGFloat(effectiveVolume) / 100, height: 4)
+                }
+            Text("\(effectiveVolume)%")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .frame(minWidth: 34, alignment: .trailing)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.black.opacity(0.62), in: Capsule())
+        .animation(.easeOut(duration: 0.12), value: effectiveVolume)
+    }
+}
+
+
+/// 直播断流 / 主播下播后的画面提示。点播的"播完"提示（下一集、重播）在直播里没有意义。
+struct LiveEndedOverlay: View {
+    @ObservedObject var controller: MPVPlaybackController
+
+    var body: some View {
+        if controller.hasReachedEnd {
+            ZStack {
+                Color.black.opacity(0.62)
+                VStack(spacing: 14) {
+                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text("直播已结束或连接中断")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Button {
+                        controller.liveReconnectHandler?()
+                    } label: {
+                        Label("重新连接", systemImage: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .frame(height: 34)
+                            .background(Color.biliPink, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .pointerCursor()
+                }
+            }
+            .transition(.opacity)
+        }
     }
 }

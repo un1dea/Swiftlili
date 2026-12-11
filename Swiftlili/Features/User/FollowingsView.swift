@@ -34,7 +34,10 @@ struct FollowingsView: View {
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.separator))
                         }
                         .buttonStyle(.plain)
-                        .task { await model.loadMoreIfNeeded(current: user) }
+                        .onAppear {
+                            guard user.id == model.users.last?.id else { return }
+                            Task { await model.loadMoreIfNeeded(current: user) }
+                        }
                     }
                 }
                 if model.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
