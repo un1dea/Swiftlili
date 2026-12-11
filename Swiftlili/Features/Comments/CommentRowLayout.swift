@@ -57,7 +57,37 @@ enum CommentColor {
 
 /// 排好版的一行：所有要画的东西和可点击区域都是坐标，画的时候不再做任何测量。
 final class CommentRowLayout {
-    struct TextItem { let string: NSAttributedString; let rect: CGRect }
+    /// 一段文字。普通文字直接画；正文（可能带行内大小表情）用 TextKit 排版，量和画用同一个 `NSLayoutManager`。
+    struct TextItem {
+        let string: NSAttributedString
+        let rect: CGRect
+        var box: TextBox? = nil
+        init(string: NSAttributedString, rect: CGRect, box: TextBox? = nil) { self.string = string; self.rect = rect; self.box = box }
+    }
+
+    /// TextKit 排版结果。高度取 `usedRect`（包含行内图片撑高的行），绘制时同一个排版再画一次，保证不被裁。
+    final class TextBox {
+        let storage: NSTextStorage
+        let manager = NSLayoutManager()
+        let container: NSTextContainer
+        let height: CGFloat
+
+        init(_ string: NSAttributedString, width: CGFloat) {
+            storage = NSTextStorage(attributedString: string)
+            container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            storage.addLayoutManager(manager)
+            manager.ensureLayout(for: container)
+            height = ceil(manager.usedRect(for: container).height)
+        }
+
+        func draw(at origin: CGPoint) {
+            let range = manager.glyphRange(for: container)
+            manager.drawBackground(forGlyphRange: range, at: origin)
+            manager.drawGlyphs(forGlyphRange: range, at: origin)
+        }
+    }
     struct ImageItem { let url: URL; let rect: CGRect; let radius: CGFloat; let pixelSize: Int }
     struct FillItem { let rect: CGRect; let radius: CGFloat; let color: CommentColor }
     struct SymbolItem { let name: String; let rect: CGRect; let color: CommentColor }
@@ -173,9 +203,11 @@ final class CommentRowLayout {
         if !c.content.message.isEmpty {
             let font = NSFont.systemFont(ofSize: isReply ? 12.5 : 13)
             let attr = Self.messageString(c, font: font, isReply: isReply, into: &attachments)
-            let h = Self.measure(attr, width: w)
+            // 正文用 TextKit 排版：带大表情的行比普通行高得多，`boundingRect` 估不准，画的时候就会被裁。
+            let box = TextBox(attr, width: w)
+            let h = box.height
             let rect = CGRect(x: x, y: y, width: w, height: h)
-            texts.append(TextItem(string: attr, rect: rect))
+            texts.append(TextItem(string: attr, rect: rect, box: box))
             messages.append((rect, c.content.message))
             y += h + 6
         }
@@ -231,16 +263,20 @@ final class CommentRowLayout {
         let countAttr = NSAttributedString(string: count, attributes: [.font: metaFont, .foregroundColor: likeColor.nsColor])
         let cw = ceil(countAttr.size().width)
         let likeRect = CGRect(x: cx, y: y, width: 16 + 4 + cw, height: 22)
+        // 操作行的垂直中心线：图标和文字都以它居中（文字用字体自己的行高，不用固定 16pt 的框）。
+        let centerY = y + 11
+        let lineH = ceil(metaFont.ascender - metaFont.descender + metaFont.leading)
         symbols.append(SymbolItem(name: liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                                  rect: CGRect(x: cx, y: y + 4, width: 14, height: 14), color: likeColor))
-        texts.append(TextItem(string: countAttr, rect: CGRect(x: cx + 19, y: y + 3, width: cw + 2, height: 16)))
+                                  rect: CGRect(x: cx, y: centerY - 7.5, width: 14, height: 14), color: likeColor))
+        texts.append(TextItem(string: countAttr, rect: CGRect(x: cx + 19, y: centerY - lineH / 2, width: cw + 2, height: lineH)))
         if !busy { hits.append((likeRect.insetBy(dx: -6, dy: -2), .like(c))) }
         cx += likeRect.width + 18
 
         func put(_ text: String, hit: CommentHit?) {
             let s = NSAttributedString(string: text, attributes: [.font: metaFont, .foregroundColor: CommentColor.secondary.nsColor])
             let tw = ceil(s.size().width)
-            let rect = CGRect(x: cx, y: y + 3, width: tw, height: 16)
+            let lineH = ceil(metaFont.ascender - metaFont.descender + metaFont.leading)
+            let rect = CGRect(x: cx, y: y + 11 - lineH / 2, width: tw, height: lineH)
             texts.append(TextItem(string: s, rect: rect))
             if let hit { hits.append((CGRect(x: cx, y: y, width: tw, height: 22).insetBy(dx: -6, dy: -2), hit)) }
             cx += tw + 18

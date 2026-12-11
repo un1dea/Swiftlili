@@ -147,7 +147,8 @@ final class CommentRowView: NSView {
         for item in l.images { drawImage(item, circle: false, ctx: ctx, l) }
 
         for t in l.texts {
-            t.string.draw(with: t.rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            if let box = t.box { box.draw(at: t.rect.origin) }
+            else { t.string.draw(with: t.rect, options: [.usesLineFragmentOrigin, .usesFontLeading]) }
         }
         for s in l.symbols {
             guard let base = NSImage(systemSymbolName: s.name, accessibilityDescription: nil) else { continue }

@@ -57,6 +57,38 @@ enum DebugCommands {
                     }
                 }
             }
+        case "iwheel":      // arg: "每次像素,次数"。滚动**右侧栏**里的列表（最靠右的滚动视图）
+            let p = arg.split(separator: ",").compactMap { Int32($0) }
+            if p.count == 2, let scroll = rightmostScrollView(in: window.contentView) {
+                for _ in 0..<Int(p[1]) {
+                    if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: p[0], wheel2: 0, wheel3: 0),
+                       let event = NSEvent(cgEvent: cg) { scroll.scrollWheel(with: event) }
+                }
+            }
+        case "renderrow":   // 用合成评论渲染一行评论到 /tmp/swiftlili-row.png（验证文字 + 表情的排版）
+            let json = """
+            {"rpid":1,"ctime":0,"like":1,"action":0,"root":0,"parent":0,"rcount":0,"replies":[],
+             "member":{"mid":"1","uname":"硬核视距","avatar":""},
+             "content":{"message":"厉害，楼上楼下[doge]，再来一句比较长的文字看看换行之后表情在行尾会不会被裁[doge][doge]",
+               "emote":{"[doge]":{"url":"https://i0.hdslb.com/bfs/emote/3087d273a78ccee32a5f6b4b8fb3c2ea6fdd0ff0.png","meta":{"size":1}}}}}
+            """
+            if let comment = try? JSONDecoder().decode(Comment.self, from: Data(json.utf8)) {
+                let input = CommentRowInput(root: comment, replies: [], moreTitle: nil, isLoadingMore: false,
+                                            working: [], composerFor: nil, userMID: nil, isLoadingNote: false)
+                let layout = CommentRowLayout.make(input, width: 380)
+                let row = CommentRowView(frame: NSRect(x: 0, y: 0, width: 380, height: layout.height))
+                let host = NSWindow(contentRect: row.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                host.contentView = row
+                row.configure(layout, composer: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    row.needsDisplay = true
+                    row.displayIfNeeded()
+                    let rep = row.bitmapImageRepForCachingDisplay(in: row.bounds)!
+                    row.cacheDisplay(in: row.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/swiftlili-row.png"))
+                    _ = host
+                }
+            }
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()
@@ -90,6 +122,19 @@ enum DebugCommands {
             state.requestRefresh()
         default: break
         }
+    }
+
+    private static func rightmostScrollView(in view: NSView?) -> NSScrollView? {
+        var best: NSScrollView?
+        func walk(_ v: NSView) {
+            if let s = v as? NSScrollView, s.documentView != nil, s.bounds.width > 100 {
+                let x = s.convert(s.bounds, to: nil).midX
+                if best == nil || x > best!.convert(best!.bounds, to: nil).midX { best = s }
+            }
+            v.subviews.forEach(walk)
+        }
+        if let view { walk(view) }
+        return best
     }
 
     /// 窗口里面积最大的 NSScrollView（内容区的主滚动视图）。
