@@ -128,13 +128,8 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var pendingLoadGeneration = 0
     private var lastFullscreenToggle = Date.distantPast
     private var frameBeforeWindowedFullscreen: NSRect?
-    /// 是否用 macOS 原生全屏（独立 Space）。**默认关闭。**
-    ///
-    /// 实测（系统日志）：原生全屏里拖进度条，**整台电脑**在同一毫秒停止写日志（内核、WindowServer 全停），只能长按电源键。
-    /// mpv+OpenGL 和 AVFoundation 两套引擎都会这样，只发生在"视频铺满整块显示器"的时候，窗口内播放从未出事。
-    /// 所以"全屏"默认改成：窗口铺满屏幕的可用区域（菜单栏和 Dock 仍在），界面上与全屏一致（两侧栏收起、工具栏隐藏）。
-    /// 想试原生全屏：`defaults write life.vae.Swiftlili NativeFullscreen -bool YES`。
-    static let usesNativeFullscreen = UserDefaults.standard.bool(forKey: "NativeFullscreen")
+    /// 是否用 macOS 原生全屏（独立 Space）。默认开启；`defaults write life.vae.Swiftlili NativeFullscreen -bool NO` 可改回窗口内铺满。
+    static let usesNativeFullscreen = UserDefaults.standard.object(forKey: "NativeFullscreen") as? Bool ?? true
 
     /// 承载画面的 AppKit 视图。与 VLC 时代同构：页面预留一块矩形，
     /// 播放器的画布贴在同一个人尺寸上。

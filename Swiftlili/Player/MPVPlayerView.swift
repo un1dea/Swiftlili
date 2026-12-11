@@ -569,7 +569,8 @@ struct MPVPlayerStage: View, Equatable {
                     Spacer()
                 }
             } else {
-                if controller.hasStartedPlayback {
+                // 诊断：全屏时不放弹幕图层（怀疑它与全屏死机有关）。
+                if controller.hasStartedPlayback, !controller.isVideoFullscreen {
                     DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
                         .opacity(controller.isLoadingVideo ? 0 : 1)
                 }
