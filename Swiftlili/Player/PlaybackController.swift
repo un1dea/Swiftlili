@@ -219,7 +219,7 @@ final class PlaybackController: NSObject, ObservableObject {
         timeSeconds = pendingSeekTime ?? 0
         if pendingSeekTime != nil { playbackSeekGeneration += 1 }
 
-        hasStartedPlayback = false
+        hasStartedPlayback = false; seekSettle = nil
         isLoadingVideo = true
         videoLoadingMessage = "正在加载视频…"
         loadGeneration += 1
@@ -259,7 +259,7 @@ final class PlaybackController: NSObject, ObservableObject {
         duration = 0; durationSeconds = 0; timeSeconds = 0
         nextEpisodeTitle = ""
         playbackEndedHandler = nil   // 点播页留下的"连播到下一集"回调，直播断流时不该被触发
-        hasStartedPlayback = false
+        hasStartedPlayback = false; seekSettle = nil
         isLoadingVideo = true
         videoLoadingMessage = "正在连接直播间…"
         loadGeneration += 1
@@ -342,6 +342,9 @@ final class PlaybackController: NSObject, ObservableObject {
         if hasReachedEnd { hasReachedEnd = false }
         playbackSeekGeneration += 1
         timeSeconds = target
+        // 播放中跳转：播放器在落地前还会上报旧位置，直接发布会让进度条/手柄先闪回旧位置再跳回来。
+        // 在"位置追上目标"或超时之前，忽略这些旧位置。
+        seekSettle = (target, Date().addingTimeInterval(2.5))
         videoLoadingMessage = "正在加载跳转位置…"
         isLoadingVideo = true
         Self.core.seek(to: target)
@@ -606,7 +609,7 @@ final class PlaybackController: NSObject, ObservableObject {
             isPlaying = false
         case .loading:
             isLoadingVideo = true
-            hasStartedPlayback = false
+            hasStartedPlayback = false; seekSettle = nil
         case .playing:
             isLoadingVideo = false
             isPlaying = true
@@ -642,7 +645,16 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 只是把"对外发布"降到 10Hz —— 进度条的视觉平滑度完全够。
     private static let progressPublishInterval: Double = 0.1
 
+    private var seekSettle: (target: Double, deadline: Date)?
+
     private func applyProgress(time: Double, duration total: Double) {
+        if let settle = seekSettle {
+            if abs(time - settle.target) < 2 || Date() > settle.deadline { seekSettle = nil }
+            else {
+                if total > 0, abs(total - durationSeconds) > 0.5 { durationSeconds = total }
+                return
+            }
+        }
         // 回退（seek 到更早的位置）要立刻发布；否则按最小间隔节流。
         if time < timeSeconds || abs(time - timeSeconds) >= Self.progressPublishInterval {
             timeSeconds = time

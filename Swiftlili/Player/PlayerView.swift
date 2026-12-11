@@ -16,70 +16,51 @@ private struct MiniPlayerCloseSurface: ViewModifier {
     }
 }
 
+/// 加载提示。两种形态：
+/// - **首次加载**（还没起播）：画面轻微压暗，中间一枚深色胶囊：系统转圈 + 一行文字；
+/// - **跳转**（已经在播放）：不压暗、没有文字，只在中间出现一个小圆形转圈，而且**拖慢了才出现**（0.3 秒后淡入）——
+///   大多数跳转瞬间就落地，不该为它闪一块提示。
 struct PlayerLoadingOverlay: View {
     let message: String
-    @State private var ringRotation: Double = 0
+    /// 已经起播过：这是一次跳转，而不是首次加载。
+    var isSeek = false
+    @State private var visible = false
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [.black.opacity(0.28), .black.opacity(0.52)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            HStack(spacing: 13) {
-                ZStack {
-                    Circle()
-                        .fill(.black.opacity(0.22))
-                    Circle()
-                        .stroke(.white.opacity(0.13), lineWidth: 2.5)
-                    Circle()
-                        .trim(from: 0.08, to: 0.76)
-                        .stroke(
-                            AngularGradient(
-                                colors: [.white.opacity(0.25), Color.accentColor, .white],
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(ringRotation))
-                        .shadow(color: Color.accentColor.opacity(0.55), radius: 4)
-                }
-                .frame(width: 30, height: 30)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text("请稍候")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.58))
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.black.opacity(0.3))
-                    .environment(\.colorScheme, .dark)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(.black.opacity(0.38))
+            if !isSeek { Color.black.opacity(0.22) }
+            Group {
+                if isSeek {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color(white: 0.16, opacity: 0.92)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(message)
+                            .font(.system(size: 13, weight: .medium))
                     }
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(Capsule().fill(Color(white: 0.16, opacity: 0.92)))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                }
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(.white.opacity(0.15), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
+            .environment(\.colorScheme, .dark)
+            .foregroundStyle(.white)
+            .opacity(visible ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: visible)
         }
         .contentShape(Rectangle())
-        .onAppear { ringRotation = 360 }
-        .animation(
-            .linear(duration: 0.9).repeatForever(autoreverses: false),
-            value: ringRotation
-        )
+        .onAppear {
+            // 首次加载立刻出现；跳转要等 0.3 秒还没落地才出现。
+            if isSeek {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { visible = true }
+            } else {
+                visible = true
+            }
+        }
     }
 }
 
@@ -580,7 +561,7 @@ struct PlayerStage: View, Equatable {
                     // Keep VLC, danmaku and controls in a stable ZStack. On
                     // SwiftUI 3 replacing this subtree with a scaled transition
                     // can briefly place the black AppKit surface at (0, 0).
-                    PlayerLoadingOverlay(message: controller.videoLoadingMessage)
+                    PlayerLoadingOverlay(message: controller.videoLoadingMessage, isSeek: controller.hasStartedPlayback)
                         .transition(.opacity)
                         // 初始加载时遮罩吃掉点击没问题；seek 期间必须放行，
                         // 否则下层控件照样点不到。
