@@ -17,9 +17,19 @@ struct DetailRoot: View {
             if showsMiniPlayer {
                 MiniPlayerView().padding(16)
             }
+            if controller.isVideoFullscreen {
+                // 全屏：播放器铺满整个内容区（侧栏、右侧栏、工具栏由 `MainWindowController` 收起）。
+                MPVPlayerStage(controller: controller, isMini: false)
+                    .background(Color.black)
+                    .ignoresSafeArea()
+                    .zIndex(10)
+            }
         }
         .background(AppTheme.background)
         .installsPlayerKeyMonitor()
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { notification in
+            controller.nativeFullscreenDidExit(notification.object as? NSWindow)
+        }
     }
 
     private var destinationContent: some View {

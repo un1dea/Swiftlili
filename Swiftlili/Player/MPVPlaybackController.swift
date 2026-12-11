@@ -135,6 +135,9 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     let videoSurface: MPVVideoSurface
     private weak var activeVideoHost: MPVVideoHostView?
     private var videoHostGeneration = 0
+    private weak var fullscreenWindow: NSWindow?
+    private var videoFullscreenChangedWindowMode = false
+    private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
 
     private override init() {
         videoSurface = MPVOpenGLVideoView(player: MPVPlaybackController.core)
@@ -153,6 +156,12 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         videoSurface.onFrameRendered = { [weak self] in
             self?.renderTickScheduled = true
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(observedWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
     }
 
     private func configureCore() {
@@ -513,14 +522,62 @@ final class MPVPlaybackController: NSObject, ObservableObject {
 
     // MARK: - 视频全屏
 
-    /// 进入 / 退出视频全屏。全屏是一个专用窗口（见 `VideoFullscreenWindow`），主窗口不受影响。
     func toggleFullScreen() {
+        guard let window = fullscreenWindow ?? videoSurface.window ?? NSApp.mainWindow else { return }
         if isVideoFullscreen {
-            VideoFullscreenWindow.shared.exit()
+            if videoFullscreenChangedWindowMode {
+                window.toggleFullScreen(nil)
+            } else {
+                finishVideoFullscreen(in: window)
+            }
         } else {
-            isVideoFullscreen = true          // 视频页先让出画面（黑底占位），全屏窗口随即认领
-            VideoFullscreenWindow.shared.enter()
+            fullscreenWindow = window
+            toolbarWasVisibleBeforeVideoFullscreen = window.toolbar?.isVisible
+            let windowWasAlreadyFullscreen = window.styleMask.contains(.fullScreen)
+            videoFullscreenChangedWindowMode = !windowWasAlreadyFullscreen
+            window.collectionBehavior.insert(.fullScreenPrimary)
+            window.toolbar?.isVisible = false
+            isVideoFullscreen = true
+            guard !windowWasAlreadyFullscreen else { return }
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, self.isVideoFullscreen,
+                      self.fullscreenWindow === window else { return }
+                guard !window.styleMask.contains(.fullScreen) else { return }
+                window.toggleFullScreen(nil)
+            }
         }
+    }
+
+    func nativeFullscreenDidExit(_ window: NSWindow?) {
+        guard let window, let fullscreenWindow,
+              window === fullscreenWindow, isVideoFullscreen else { return }
+        finishVideoFullscreen(in: window)
+    }
+
+    private func finishVideoFullscreen(in window: NSWindow?) {
+        isVideoFullscreen = false
+        fullscreenWindow = nil
+        videoFullscreenChangedWindowMode = false
+        if let toolbarWasVisibleBeforeVideoFullscreen {
+            window?.toolbar?.isVisible = toolbarWasVisibleBeforeVideoFullscreen
+        }
+        self.toolbarWasVisibleBeforeVideoFullscreen = nil
+    }
+
+    @objc nonisolated func observedWindowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.resetFullscreenIfNeeded(for: window)
+        }
+    }
+
+    @MainActor
+    private func resetFullscreenIfNeeded(for window: NSWindow) {
+        guard isVideoFullscreen else { return }
+        if let tracked = fullscreenWindow, tracked !== window { return }
+        if let surfaceWindow = videoSurface.window, surfaceWindow !== window { return }
+        finishVideoFullscreen(in: window)
     }
 
     // MARK: - 画布挂载（页面预留矩形 → 贴画布）
