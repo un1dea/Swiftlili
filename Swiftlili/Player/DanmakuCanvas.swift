@@ -46,6 +46,8 @@ final class DanmakuCanvasView: NSView {
     /// 一条正在显示的弹幕。
     private struct Live { let layer: CALayer; let endTime: Double }
     private var live: [Live] = []
+    /// 简洁模式：从新到旧排列（下标 0 在最上面）。和 `live` 分开管理，淡出中的不会被重复处理。
+    private var simpleItems: [Live] = []
 
     /// 所有弹幕共用一张轨道占用表：每条轨道"什么视频时间之后空闲"。
     /// 滚动弹幕 = 尾巴完全进入屏幕之后；顶部固定 = 从第 0 条往下找；底部固定 = 从最后一条往上找。
@@ -73,7 +75,7 @@ final class DanmakuCanvasView: NSView {
         layer?.masksToBounds = true
         layer?.opacity = Float(opacity)
         root.frame = bounds
-        root.isGeometryFlipped = true      // y 向下（和排版一致）
+        // 不要再翻转：本视图 `isFlipped == true`，它的图层坐标已经是 y 向下，轨道 0 就在画面顶部。
         layer?.addSublayer(root)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -158,6 +160,7 @@ final class DanmakuCanvasView: NSView {
         needsReset = false
         for l in live { l.layer.removeFromSuperlayer() }
         live.removeAll()
+        simpleItems.removeAll()
         root.sublayers?.forEach { $0.removeFromSuperlayer() }
         // 本地时间冻结在 0：之后加入的弹幕动画都以它为基准，随后 `applyTiming` 按播放状态让它走起来。
         root.speed = 0; root.timeOffset = 0; root.beginTime = 0
@@ -254,26 +257,24 @@ final class DanmakuCanvasView: NSView {
         let maxW = bounds.width * 0.3
         let w = min(size.width, maxW)
         layer.bounds = CGRect(x: 0, y: 0, width: w, height: size.height)
-        layer.contentsGravity = .left
-        layer.masksToBounds = true
+        layer.contentsRect = CGRect(x: 0, y: 0, width: w / size.width, height: 1)     // 太长的文字只显示前面一段
         layer.anchorPoint = CGPoint(x: 1, y: 0)
-        // 最多 5 行：先把已有的整体上推，挤掉最老的。
-        let maxLines = 5
-        let step = size.height + 6
-        let existing = live.filter { $0.layer.superlayer != nil }
-        for (i, item) in existing.reversed().enumerated() {
-            let slot = i + 1
-            if slot >= maxLines { fade(item.layer, remove: true); continue }
-            move(item.layer, toY: 12 + CGFloat(slot) * step)
-        }
+        // 新的在最上面一行，旧的依次往下推；超过 5 行的最老一条淡出。
         layer.position = CGPoint(x: bounds.width - 12, y: 12)
         layer.opacity = 0
         root.addSublayer(layer)
+        simpleItems.insert(Live(layer: layer, endTime: now + 5), at: 0)
+        while simpleItems.count > 5 { fade(simpleItems.removeLast().layer, remove: true) }
+        layoutSimple(step: size.height + 6)
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.25)
         layer.opacity = 1
         CATransaction.commit()
-        live.append(Live(layer: layer, endTime: now + 5))
+    }
+
+    /// 按顺序摆放简洁弹幕的各行（带位移动画）。
+    private func layoutSimple(step: CGFloat) {
+        for (i, item) in simpleItems.enumerated() { move(item.layer, toY: 12 + CGFloat(i) * step) }
     }
 
     private func move(_ layer: CALayer, toY y: CGFloat) {
@@ -297,6 +298,12 @@ final class DanmakuCanvasView: NSView {
     }
 
     private func removeExpired(at now: Double) {
+        if style == .simple, !simpleItems.isEmpty {
+            let before = simpleItems.count
+            for item in simpleItems where now >= item.endTime { fade(item.layer, remove: true) }
+            simpleItems.removeAll { now >= $0.endTime }
+            if simpleItems.count != before, let h = simpleItems.first?.layer.bounds.height { layoutSimple(step: h + 6) }
+        }
         guard !live.isEmpty else { return }
         var keep: [Live] = []
         for item in live {
