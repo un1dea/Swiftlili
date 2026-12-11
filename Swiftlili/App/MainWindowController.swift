@@ -401,6 +401,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         back.label = "后退"; back.paletteLabel = "后退"; back.toolTip = "后退 (⌘[)"
         back.target = self; back.action = #selector(goBack)
         back.isBordered = true; back.autovalidates = false
+        if #available(macOS 13.0, *) { back.isNavigational = true }   // 导航按钮放在标题的左边
         items[.back] = back
 
         let close = NSToolbarItem(itemIdentifier: .close)
@@ -408,6 +409,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         close.label = "关闭"; close.paletteLabel = "关闭"
         close.target = self; close.action = #selector(closeContent)
         close.isBordered = true; close.autovalidates = false
+        if #available(macOS 13.0, *) { close.isNavigational = true }
         items[.close] = close
 
         let refresh = NSToolbarItem(itemIdentifier: .refresh)
