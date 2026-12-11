@@ -42,49 +42,47 @@ struct DynamicView: View {
     // MARK: 时间线
 
     private var timeline: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                    DynamicCard(
+        ZStack {
+            TimelineList(
+                items: model.items,
+                columnWidth: columnWidth,
+                signature: { [model] item in
+                    var h = Hasher()
+                    h.combine(model.isLiked(item)); h.combine(model.likeCount(item))
+                    h.combine(model.workingIDs.contains(item.id))
+                    return h.finalize()
+                },
+                content: { [model] item in
+                    AnyView(DynamicCard(
                         item: item,
                         isLiked: model.isLiked(item),
                         likeCount: model.likeCount(item),
                         isWorking: model.workingIDs.contains(item.id),
                         onLike: { Task { await model.toggleLike(item) } },
                         onComment: { commentTarget = item }
-                    )
-                    .padding(.vertical, 18)
-                    .onAppear {
-                        guard item.id == model.items.last?.id else { return }
-                        Task { await model.loadMoreIfNeeded(current: item) }
-                    }
-                    if index < model.items.count - 1 { Divider() }
-                }
-                footer
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 24)
-            .frame(maxWidth: columnWidth)
-            .frame(maxWidth: .infinity)
+                    ))
+                },
+                onNearEnd: { Task { await model.loadMore() } }
+            )
+            .ignoresSafeArea(.container, edges: .top)
+            emptyOrLoading
+            VStack { Spacer(); footer }.allowsHitTesting(model.errorMessage != nil && !model.items.isEmpty)
         }
-        .overlay { emptyOrLoading }
     }
 
     @ViewBuilder private var footer: some View {
         if model.isLoading && !model.items.isEmpty {
-            ProgressView().controlSize(.small)
-                .frame(maxWidth: .infinity).padding(.vertical, 20)
+            ProgressView().controlSize(.small).padding(10)
         }
         if let error = model.errorMessage, !model.items.isEmpty {
-            Button {
-                Task { await model.loadMore() }
-            } label: {
+            Button { Task { await model.loadMore() } } label: {
                 Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
             }
             .buttonStyle(.plain)
+            .background(.regularMaterial, in: Capsule())
+            .padding(12)
         }
     }
 

@@ -118,56 +118,42 @@ struct UserView: View {
     // MARK: - 动态
 
     private var dynamicsPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                profileBlock
-                HStack { tabPicker; Spacer() }
-                dynamicsList
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
-            .frame(maxWidth: columnWidth)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    @ViewBuilder private var dynamicsList: some View {
-        if model.isLoadingDynamics, model.dynamics.isEmpty {
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
-        } else if model.dynamics.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "bolt.horizontal").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
-                Text(model.dynamicsError == nil ? "TA 还没有发过动态" : "加载失败").font(.headline)
-                if let error = model.dynamicsError {
-                    Text(error).font(.callout).foregroundStyle(.secondary)
-                    Button("重试") { Task { await model.loadDynamics(reset: true) } }.buttonStyle(.borderedProminent)
-                }
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 50)
-        } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Divider()
-                ForEach(Array(model.dynamics.enumerated()), id: \.element.id) { index, item in
-                    DynamicCard(
+        ZStack {
+            TimelineList(
+                items: model.dynamics,
+                columnWidth: columnWidth,
+                header: AnyView(VStack(alignment: .leading, spacing: 14) {
+                    profileBlock
+                    HStack { tabPicker; Spacer() }
+                }.padding(.top, 8).padding(.bottom, 6)),
+                signature: { [model] item in
+                    var h = Hasher()
+                    h.combine(model.isLiked(item)); h.combine(model.likeCount(item))
+                    h.combine(model.workingDynamicIDs.contains(item.id))
+                    return h.finalize()
+                },
+                content: { [model] item in
+                    AnyView(DynamicCard(
                         item: item,
                         isLiked: model.isLiked(item),
                         likeCount: model.likeCount(item),
                         isWorking: model.workingDynamicIDs.contains(item.id),
                         onLike: { Task { await model.toggleDynamicLike(item) } },
                         onComment: { commentTarget = item }
-                    )
-                    .padding(.vertical, 18)
-                    .onAppear {
-                        guard item.id == model.dynamics.last?.id else { return }
-                        Task { await model.loadMoreDynamicsIfNeeded(current: item) }
-                    }
-                    if index < model.dynamics.count - 1 { Divider() }
-                }
-                if model.isLoadingDynamics {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 20)
-                }
-            }
+                    ))
+                },
+                onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } }
+            )
+            .ignoresSafeArea(.container, edges: .top)
+            GridStatus(
+                isEmpty: model.dynamics.isEmpty,
+                isLoading: model.isLoadingDynamics,
+                errorMessage: model.dynamicsError,
+                emptySymbol: "bolt.horizontal",
+                emptyText: "TA 还没有发过动态",
+                retry: { Task { await model.loadDynamics(reset: true) } }
+            )
+            .padding(.top, 190)
         }
     }
 
