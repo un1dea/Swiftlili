@@ -1,11 +1,15 @@
 import SwiftUI
 import AppKit
 
-/// 一条动态的卡片。抽出来给两处共用：
-/// - 「动态」页（我关注的 UP 主）
-/// - UP 主主页的「动态」标签页（TA 自己的动态）
+/// 一条动态。「动态」页（我关注的 UP 主）和 UP 主主页的「动态」标签页共用。
 ///
-/// 点赞态与点赞数由调用方传入：两个页面模型不同，本地乐观更新各自记账。
+/// 设计要点：
+/// - 头像在左，内容在右，一条动态就是一段连续的阅读内容；条与条之间只用一条分隔线，不再套卡片。
+/// - 排版用 macOS 的字号体系：正文 14、署名 13 半粗、时间与统计 12。
+/// - 互动只放**能用**的两项（点赞、评论），每项的点击区域不小于 28pt 高。
+///   转发接口还没核实到，不放一个点了没反应的按钮。
+/// - 图片按数量选版式（1 张大图、2/4 张两列、其余三列），不会出现落单的一行。
+/// - 视频附件是一张 16:9 封面 + 标题，整块可点。
 struct DynamicCard: View {
     let item: DynamicItem
     let isLiked: Bool
@@ -13,232 +17,210 @@ struct DynamicCard: View {
     let isWorking: Bool
     let onLike: () -> Void
     let onComment: () -> Void
-    let onRepost: () -> Void
 
     @EnvironmentObject private var appState: AppState
 
-    private var systemSelectionTint: Color { Color(nsColor: .controlAccentColor) }
+    private var author: DynamicItem.Modules.Author { item.modules.moduleAuthor }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Button { appState.openUser(item.modules.moduleAuthor.mid) } label: {
-                CachedAsyncImage(url: secureURL(item.modules.moduleAuthor.face), placeholderSymbol: "person.fill")
-                    .frame(width: 46, height: 46)
+        HStack(alignment: .top, spacing: 12) {
+            Button { appState.openUser(author.mid) } label: {
+                CachedAsyncImage.avatar(url: secureURL(author.face), pointSize: 40)
+                    .frame(width: 40, height: 40)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-                .pointerCursor()
+            .accessibilityLabel("\(author.name) 的主页")
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Button { appState.openUser(item.modules.moduleAuthor.mid) } label: {
-                        Text(item.modules.moduleAuthor.name)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(AppTheme.primaryText)
-                    }
-                    .buttonStyle(.plain)
-                .pointerCursor()
-                    Text(item.modules.moduleAuthor.pubTime)
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.secondaryText)
-                }
-
+            VStack(alignment: .leading, spacing: 8) {
+                header
                 if let text = item.modules.moduleDynamic.desc?.text, !text.isEmpty {
                     Text(text)
-                        .font(.system(size: 15))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineSpacing(5)
+                        .font(.system(size: 14))
+                        .lineSpacing(3)
                         .textSelection(.enabled)
-                        .tint(systemSelectionTint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                majorContent(item.modules.moduleDynamic.major)
-
-                if let original = item.orig {
-                    forwardedContent(original)
-                }
-
-                interactionBar
+                DynamicAttachments(major: item.modules.moduleDynamic.major)
+                if let original = item.orig { forwarded(original) }
+                actions
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .contain)
     }
 
-    private var interactionBar: some View {
-        HStack(spacing: 26) {
-            Button(action: onLike) {
-                Label(Formatters.count(likeCount),
-                      systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(isLiked ? Color.accentColor : AppTheme.secondaryText)
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Button { appState.openUser(author.mid) } label: {
+                Text(author.name).font(.system(size: 13, weight: .semibold))
             }
             .buttonStyle(.plain)
-                .pointerCursor()
-            .disabled(isWorking)
-            .help(isLiked ? "取消点赞" : "点赞")
-
-            Button(action: onRepost) {
-                Label(Formatters.count(item.forwardCount), systemImage: "arrowshape.turn.up.right")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(AppTheme.secondaryText)
-            }
-            .buttonStyle(.plain)
-                .pointerCursor()
-            .disabled(isWorking)
-            .help("转发")
-
-            Button(action: onComment) {
-                Label(Formatters.count(item.commentCount), systemImage: "text.bubble")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(AppTheme.secondaryText)
-            }
-            .buttonStyle(.plain)
-                .pointerCursor()
-            .help("评论")
+            Text(author.pubTime).font(.system(size: 12)).foregroundStyle(.secondary)
         }
+    }
+
+    // MARK: 互动
+
+    private var actions: some View {
+        HStack(spacing: 4) {
+            actionButton(
+                title: Formatters.count(likeCount),
+                symbol: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                tint: isLiked ? .accentColor : .secondary,
+                help: isLiked ? "取消点赞" : "点赞",
+                action: onLike
+            )
+            .disabled(isWorking)
+            actionButton(
+                title: Formatters.count(item.commentCount),
+                symbol: "text.bubble",
+                tint: .secondary,
+                help: "查看评论",
+                action: onComment
+            )
+        }
+        // 抵消按钮的内边距，让图标与正文左缘对齐。
+        .padding(.leading, -8)
         .padding(.top, 2)
     }
 
-    @ViewBuilder
-    private func majorContent(_ major: DynamicItem.Modules.Body.Major?) -> some View {
+    private func actionButton(title: String, symbol: String, tint: Color, help: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel("\(help)，\(title)")
+    }
+
+    // MARK: 转发
+
+    private func forwarded(_ original: DynamicItem.Original) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { appState.openUser(original.modules.moduleAuthor.mid) } label: {
+                Text("@\(original.modules.moduleAuthor.name)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            if let text = original.modules.moduleDynamic.desc?.text, !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 13))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            DynamicAttachments(major: original.modules.moduleDynamic.major)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func secureURL(_ value: String) -> URL? {
+        let normalized = value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://")
+        return URL(string: normalized)
+    }
+}
+
+// MARK: - 附件（视频 / 图片 / 图文摘要）
+
+private struct DynamicAttachments: View {
+    let major: DynamicItem.Modules.Body.Major?
+    @EnvironmentObject private var appState: AppState
+
+    var body: some View {
         if let archive = major?.archive {
             archiveView(archive)
         } else {
-            let pictures = pictureURLs(major)
-            if !pictures.isEmpty {
-                pictureGrid(pictures)
+            VStack(alignment: .leading, spacing: 8) {
+                if let title = major?.opus?.title, !title.isEmpty {
+                    Text(title).font(.system(size: 14, weight: .semibold))
+                }
+                if let summary = major?.opus?.summary?.text, !summary.isEmpty {
+                    Text(summary)
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .lineSpacing(3).lineLimit(5)
+                }
+                let pictures = pictureURLs
+                if !pictures.isEmpty { PictureGrid(urls: pictures) }
             }
-            if let title = major?.opus?.title, !title.isEmpty {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-            }
-            if let summary = major?.opus?.summary?.text, !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 14))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineSpacing(4)
-                    .lineLimit(5)
-            }
+        }
+    }
+
+    private var pictureURLs: [URL] {
+        let values = (major?.draw?.items.map(\.src) ?? []) + (major?.opus?.pics?.map(\.url) ?? [])
+        return values.compactMap { value in
+            let normalized = value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://")
+            return URL(string: normalized)
         }
     }
 
     private func archiveView(_ archive: DynamicItem.Modules.Body.Major.Archive) -> some View {
         Button { appState.openVideo(archive.bvid) } label: {
-            HStack(spacing: 14) {
-                ZStack(alignment: .bottomTrailing) {
-                    VideoThumbnail(url: secureURL(archive.cover), cornerRadius: 9)
-                        .frame(width: 240)
-                    Text(archive.durationText)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(7)
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(archive.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineLimit(2)
-                        .lineSpacing(2)
-                    if !archive.desc.isEmpty {
-                        Text(archive.desc)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(AppTheme.secondaryText)
-                            .lineLimit(2)
-                            .lineSpacing(2)
+            VStack(alignment: .leading, spacing: 8) {
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay {
+                        CachedAsyncImage(url: coverURL(archive.cover), maximumPixelSize: 720)
                     }
-                    Spacer(minLength: 0)
-                    HStack(spacing: 7) {
-                        Label(archive.stat.play, systemImage: "play.fill")
-                        metadataDot
-                        Label(archive.stat.danmaku, systemImage: "text.bubble.fill")
+                    .overlay(alignment: .bottomTrailing) {
+                        Text(archive.durationText)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
+                            .padding(8)
                     }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(AppTheme.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(archive.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                HStack(spacing: 10) {
+                    Label(archive.stat.play, systemImage: "play.fill")
+                    Label(archive.stat.danmaku, systemImage: "text.bubble")
                 }
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
             }
-            .padding(10)
-            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(AppTheme.separator.opacity(0.7), lineWidth: 1)
-            }
+            .frame(maxWidth: 440, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-                .pointerCursor()
+        .accessibilityLabel("视频：\(archive.title)")
     }
 
-    private func pictureGrid(_ pictures: [URL]) -> some View {
-        let visiblePictures = Array(pictures.prefix(9))
-        let columnCount = min(3, visiblePictures.count)
-        return LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount),
-            spacing: 8
-        ) {
-            ForEach(Array(visiblePictures.enumerated()), id: \.offset) { _, url in
+    private func coverURL(_ value: String) -> URL? {
+        URL(string: value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://"))
+    }
+}
+
+/// 图片宫格。1 张：一张较大的图；2 或 4 张：两列；其余：三列。最多显示 9 张。
+private struct PictureGrid: View {
+    let urls: [URL]
+
+    var body: some View {
+        let shown = Array(urls.prefix(9))
+        let columns = shown.count == 1 ? 1 : (shown.count == 2 || shown.count == 4 ? 2 : 3)
+        let maxWidth: CGFloat = columns == 1 ? 360 : (columns == 2 ? 320 : 440)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, url in
                 Color.clear
-                    .aspectRatio(1, contentMode: .fit)
+                    .aspectRatio(columns == 1 ? 4.0 / 3.0 : 1, contentMode: .fit)
                     .overlay {
-                        CachedAsyncImage(url: url)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .frame(maxWidth: columnCount == 1 ? 260 : 680, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func forwardedContent(_ original: DynamicItem.Original) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(AppTheme.separator)
-                .frame(width: 3)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Button { appState.openUser(original.modules.moduleAuthor.mid) } label: {
-                    Text("@\(original.modules.moduleAuthor.name)")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-
-                if let text = original.modules.moduleDynamic.desc?.text, !text.isEmpty {
-                    Text(text)
-                        .font(.system(size: 14))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineSpacing(4)
-                }
-                majorContent(original.modules.moduleDynamic.major)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var metadataDot: some View {
-        Circle()
-            .fill(AppTheme.secondaryText.opacity(0.5))
-            .frame(width: 3, height: 3)
-    }
-
-    private func pictureURLs(_ major: DynamicItem.Modules.Body.Major?) -> [URL] {
-        let values = (major?.draw?.items.map(\.src) ?? []) + (major?.opus?.pics?.map(\.url) ?? [])
-        return values.compactMap(secureURL)
-    }
-
-    private func secureURL(_ value: String) -> URL? {
-        let normalized = value.hasPrefix("//")
-            ? "https:\(value)"
-            : value.replacingOccurrences(of: "http://", with: "https://")
-        return URL(string: normalized)
+        .frame(maxWidth: maxWidth, alignment: .leading)
     }
 }

@@ -324,8 +324,7 @@ struct UserView: View {
                         likeCount: model.likeCount(item),
                         isWorking: model.workingDynamicIDs.contains(item.id),
                         onLike: { Task { await model.toggleDynamicLike(item) } },
-                        onComment: { commentTarget = item },
-                        onRepost: { model.dynamicActionMessage = "转发功能仍在核实接口，暂未接入" }
+                        onComment: { commentTarget = item }
                     )
                     .padding(.vertical, 22)
                     .frame(maxWidth: .infinity, alignment: .leading)
