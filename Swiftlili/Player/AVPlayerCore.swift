@@ -130,7 +130,7 @@ final class AVPlayerCore {
     private func attach(asset: AVAsset, generation gen: Int) {
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain         // 倍速 0.5–3x 保持音调
-        item.preferredForwardBufferDuration = 0            // 系统自动决定
+        item.preferredForwardBufferDuration = 30           // 倍速时需要更深的缓冲
         itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in self?.itemStatusChanged(item, generation: gen) }
         }

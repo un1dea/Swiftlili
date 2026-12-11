@@ -20,6 +20,7 @@ final class LocalHLSBridge: @unchecked Sendable {
         var audio: URL
         var headers: [String: String]
         var files: [String: String]   // 路径 → 播放列表文本
+        var segments: [String: [(offset: Int, size: Int)]] = [:]   // 媒体文件 → 分片表（用于预取）
     }
 
     private let queue = DispatchQueue(label: "life.vae.Swiftlili.hls")
@@ -54,11 +55,13 @@ final class LocalHLSBridge: @unchecked Sendable {
         if let vCodec, let aCodec { info += ",CODECS=\"\(vCodec),\(aCodec)\"" }
         if let resolution { info += ",RESOLUTION=\(resolution.0)x\(resolution.1)" }
         master += info + "\nv.m3u8\n"
-        let session = Session(video: video, audio: audio, headers: headers, files: [
+        var session = Session(video: video, audio: audio, headers: headers, files: [
             "master.m3u8": master,
             "v.m3u8": Self.playlist(for: vi, file: "v.m4s"),
             "a.m3u8": Self.playlist(for: ai, file: "a.m4s"),
         ])
+        session.segments["v.m4s"] = vi.segments.map { ($0.offset, $0.size) }
+        session.segments["a.m4s"] = ai.segments.map { ($0.offset, $0.size) }
         queue.sync {
             sessions[String(id)] = session
             order.append(String(id))
@@ -242,17 +245,72 @@ final class LocalHLSBridge: @unchecked Sendable {
         for line in lines.dropFirst() where line.lowercased().hasPrefix("range:") {
             range = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
         }
+        let key = "\(comps[0])/\(name)/\(range ?? "")"
+        // 倍速（3x）时消耗速度是 3 倍，AVPlayer 一次只取一个分片，延迟会拖垮缓冲 → 服务端向后预取几个分片放进内存。
+        prefetch(after: range, session: session, id: comps[0], name: name)
+        fetchCached(key: key, session: session, name: name, range: range) { [weak self] status, data, contentRange in
+            guard let self else { return }
+            guard let data else { return self.respond(connection, 502, Data()) }
+            self.respond(connection, status, data, type: "video/mp4",
+                         extra: contentRange.map { ["Content-Range: \($0)"] } ?? [])
+        }
+    }
+
+    private struct CacheEntry {
+        var result: (Int, Data, String?)?
+        var waiters: [(Int, Data?, String?) -> Void] = []
+        var touched = Date()
+    }
+    private var cache: [String: CacheEntry] = [:]
+
+    /// 在 `queue` 上调用。命中缓存直接回；正在取就排队；否则发请求。
+    private func fetchCached(key: String, session: Session, name: String, range: String?,
+                             completion: @escaping (Int, Data?, String?) -> Void) {
+        if var entry = cache[key] {
+            entry.touched = Date()
+            if let r = entry.result { cache[key] = entry; return completion(r.0, r.1, r.2) }
+            entry.waiters.append(completion)
+            cache[key] = entry
+            return
+        }
+        cache[key] = CacheEntry(result: nil, waiters: [completion])
         var request = URLRequest(url: name == "v.m4s" ? session.video : session.audio)
         for (k, v) in session.headers { request.setValue(v, forHTTPHeaderField: k) }
         if let range { request.setValue(range, forHTTPHeaderField: "Range") }
         urlSession.dataTask(with: request) { [weak self] data, response, _ in
-            guard let self, let http = response as? HTTPURLResponse, let data else {
-                return self?.respond(connection, 502, Data()) ?? ()
+            guard let self else { return }
+            self.queue.async {
+                let http = response as? HTTPURLResponse
+                let waiters = self.cache[key]?.waiters ?? []
+                if let http, let data {
+                    let cr = http.value(forHTTPHeaderField: "Content-Range")
+                    self.cache[key] = CacheEntry(result: (http.statusCode, data, cr), waiters: [])
+                    waiters.forEach { $0(http.statusCode, data, cr) }
+                } else {
+                    self.cache[key] = nil
+                    waiters.forEach { $0(502, nil, nil) }
+                }
+                self.trimCache()
             }
-            var extra: [String] = []
-            if let cr = http.value(forHTTPHeaderField: "Content-Range") { extra.append("Content-Range: \(cr)") }
-            self.respond(connection, http.statusCode, data, type: "video/mp4", extra: extra)
         }.resume()
+    }
+
+    private func trimCache() {
+        guard cache.count > 24 else { return }
+        let stale = cache.filter { $0.value.result != nil }.sorted { $0.value.touched < $1.value.touched }
+        for (k, _) in stale.prefix(cache.count - 16) { cache[k] = nil }
+    }
+
+    private func prefetch(after range: String?, session: Session, id: String, name: String) {
+        guard let range, let table = session.segments[name],
+              let eq = range.firstIndex(of: "="),
+              let start = Int(range[range.index(after: eq)...].split(separator: "-").first ?? "") else { return }
+        guard let i = table.firstIndex(where: { $0.offset == start }) else { return }
+        for j in (i + 1)..<min(i + 4, table.count) where j > i {
+            let seg = table[j]
+            let r = "bytes=\(seg.offset)-\(seg.offset + seg.size - 1)"
+            fetchCached(key: "\(id)/\(name)/\(r)", session: session, name: name, range: r) { _, _, _ in }
+        }
     }
 
     private func respond(_ connection: NWConnection, _ status: Int, _ body: Data,

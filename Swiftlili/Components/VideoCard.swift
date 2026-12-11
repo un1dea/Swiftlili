@@ -50,3 +50,4 @@ final class ScrollActivity: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: work)
     }
 }
+        	

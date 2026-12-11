@@ -98,13 +98,15 @@ enum DebugCommands {
             MPVPlaybackController.shared.flowingDanmaku = (arg != "simple")
         case "seekto":      // arg: 秒
             if let t = Double(arg) { MPVPlaybackController.shared.seek(to: t) }
+        case "rate":        // arg: 倍速
+            if let r = Float(arg) { MPVPlaybackController.shared.setRate(r) }
         case "fullscreen":  // 进入 / 退出视频全屏
             MPVPlaybackController.shared.toggleFullScreen()
         case "toggleplay":
             MPVPlaybackController.shared.togglePlayback()
         case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
             let c = MPVPlaybackController.shared
-            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd)".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
+            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) \(MPVPlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()
