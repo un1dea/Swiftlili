@@ -65,7 +65,9 @@ struct VideoGrid: NSViewRepresentable {
             scrollView.drawsBackground = false
             scrollView.hasVerticalScroller = true
             scrollView.autohidesScrollers = true
-            scrollView.automaticallyAdjustsContentInsets = false
+            // macOS 26+：交给系统管内边距，系统才会把它当作工具栏下面的主滚动视图，启用滚动边缘效果。
+            // 更早的系统由 `VideoGridScrollView` 手动避开工具栏。
+            if #unavailable(macOS 26.0) { scrollView.automaticallyAdjustsContentInsets = false }
             scrollView.contentView.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(boundsChanged),
@@ -199,6 +201,7 @@ final class VideoGridScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
+        if #available(macOS 26.0, *) { return }
         let top = safeAreaInsets.top
         guard top != appliedTop else { return }
         let first = appliedTop < 0

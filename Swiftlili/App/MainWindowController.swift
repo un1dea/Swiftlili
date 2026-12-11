@@ -73,6 +73,9 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.toolbarStyle = .unified
+        // 内容滚到工具栏下面时靠材质 / 边缘效果自然过渡，不再画一条硬分隔线。
+        window.titlebarSeparatorStyle = .none
+        window.titlebarAppearsTransparent = true
         window.setFrameAutosaveName("Swiftlili.MainWindow")
         if !window.setFrameUsingName("Swiftlili.MainWindow") { window.center() }
 

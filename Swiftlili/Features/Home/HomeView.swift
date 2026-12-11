@@ -15,6 +15,8 @@ struct HomeView: View {
     var body: some View {
         ZStack {
             VideoGrid(videos: model.videos, onNearEnd: { Task { await model.loadMoreIfNeeded() } })
+                // 滚动内容要延伸到工具栏下面，工具栏的材质 / 边缘效果才有东西可模糊、淡出。
+                .ignoresSafeArea(.container, edges: .top)
             status
         }
         .background(AppTheme.background)
