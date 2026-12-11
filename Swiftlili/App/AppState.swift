@@ -9,7 +9,7 @@ enum SearchKind: String, CaseIterable, Identifiable {
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, live, liveRoom, watchLater, favorites, history, following, settings
+    case home, popular, search, video, user, dynamic, live, liveRoom, watchLater, favorites, history, following
 
     var id: String { rawValue }
 
@@ -27,7 +27,6 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .favorites: "收藏"
         case .history: "历史"
         case .following: "我的关注"
-        case .settings: "设置"
         }
     }
 
@@ -45,15 +44,14 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
         case .following: "person.2"
-        case .settings: "gearshape"
         }
     }
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .dynamic, .live, .search, .watchLater, .favorites, .history, .following, .settings:
+        case .home, .popular, .dynamic, .live, .watchLater, .favorites, .history, .following:
             true
-        case .video, .user, .liveRoom:
+        case .search, .video, .user, .liveRoom:
             false
         }
     }
@@ -61,8 +59,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppState: ObservableObject {
+    static let shared = AppState()
     @Published var selection: AppDestination = .home
-    @Published var isSidebarCollapsed = false
     /// 视频播放页右侧卡片是否收起（躲到窗口边缘）。记在本机，重启 App 依然生效。
     /// 与直播间的卡片（`LiveChatCenter.isPinned`）分开记，两个页面各自一份。
     @Published var isCommentsCollapsed = UserDefaults.standard.bool(forKey: "videoSidePaneCollapsed") {
@@ -148,12 +146,6 @@ final class AppState: ObservableObject {
     }
 
     func focusSearch() { searchFocusRequest += 1 }
-
-    func toggleSidebar() {
-        withAnimation(.easeInOut(duration: 0.22)) {
-            isSidebarCollapsed.toggle()
-        }
-    }
 
     func submitSearch() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)

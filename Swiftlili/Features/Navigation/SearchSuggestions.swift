@@ -1,0 +1,158 @@
+import AppKit
+import SwiftUI
+
+/// 工具栏里的搜索框。比 `NSSearchField` 多两件事：
+/// 1. 取得焦点时通知外部（弹出历史 / 联想）；已有焦点时再点一下也通知，因为弹层可能已被系统收起。
+/// 2. 暴露“正在编辑”状态，避免刷新时覆盖用户正在输入的文字。
+final class SuggestingSearchField: NSSearchField {
+    var onFocus: (() -> Void)?
+
+    var isEditing: Bool { currentEditor() != nil }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { DispatchQueue.main.async { [weak self] in self?.onFocus?() } }
+        return ok
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onFocus?()
+    }
+}
+
+@MainActor
+final class SearchSuggestionModel: ObservableObject {
+    @Published private(set) var suggestions: [String] = []
+    private var task: Task<Void, Never>?
+
+    func update(keyword: String) {
+        task?.cancel()
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { suggestions = []; return }
+        task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)   // 防抖
+            guard !Task.isCancelled else { return }
+            await self?.load(trimmed)
+        }
+    }
+
+    private func load(_ keyword: String) async {
+        do {
+            let response = try await APIClient.shared.send(SearchSuggestionEndpoint(keyword: keyword))
+            guard !Task.isCancelled, response.code == 0 else { return }
+            var seen = Set<String>()
+            suggestions = (response.result?.tag ?? [])
+                .map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+                .prefix(8).map { $0 }
+        } catch {
+            guard !Task.isCancelled else { return }
+            suggestions = []
+        }
+    }
+
+    func clear() { task?.cancel(); suggestions = [] }
+}
+
+/// 管理搜索下拉。`.semitransient`：不抢走搜索框的键盘焦点，点到外面才会收起。
+@MainActor
+final class SearchSuggestionsPresenter {
+    private let appState: AppState
+    private weak var field: NSSearchField?
+    private let model = SearchSuggestionModel()
+    private let popover = NSPopover()
+    private let choose: () -> Void
+
+    init(appState: AppState, field: NSSearchField, choose: @escaping () -> Void) {
+        self.appState = appState
+        self.field = field
+        self.choose = choose
+        popover.behavior = .semitransient
+        popover.animates = false
+        let view = SearchSuggestionsView(model: model) { [weak self] query in
+            self?.appState.searchText = query
+            self?.field?.stringValue = query
+            self?.choose()
+        }.environmentObject(appState)
+        popover.contentViewController = NSHostingController(rootView: view)
+    }
+
+    func present() {
+        guard let field, field.window != nil, !popover.isShown else { return }
+        popover.show(relativeTo: field.bounds, of: field, preferredEdge: .minY)
+    }
+
+    func textChanged() {
+        model.update(keyword: appState.searchText)
+        present()
+    }
+
+    func dismiss() {
+        if popover.isShown { popover.performClose(nil) }
+        model.clear()
+    }
+}
+
+private struct SearchSuggestionsView: View {
+    @ObservedObject var model: SearchSuggestionModel
+    @EnvironmentObject private var appState: AppState
+    let choose: (String) -> Void
+
+    private var keyword: String { appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if keyword.isEmpty {
+                header("搜索历史")
+                if appState.searchHistory.isEmpty {
+                    empty("暂无搜索历史")
+                } else {
+                    ForEach(appState.searchHistory, id: \.self) { query in
+                        row(query, symbol: "clock.arrow.circlepath", trailing: {
+                            Button { appState.removeSearchHistory(query) } label: {
+                                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.tertiary)
+                            .help("删除这条历史")
+                        })
+                    }
+                }
+            } else {
+                header("搜索建议")
+                if model.suggestions.isEmpty {
+                    empty("没有建议")
+                } else {
+                    ForEach(model.suggestions, id: \.self) { s in
+                        row(s, symbol: "magnifyingglass", trailing: { EmptyView() })
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+    }
+
+    private func empty(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity).padding(.vertical, 14)
+    }
+
+    private func row<T: View>(_ title: String, symbol: String, @ViewBuilder trailing: () -> T) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
+            Text(title).lineLimit(1)
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, 12).frame(height: 28)
+        .contentShape(Rectangle())
+        .onTapGesture { choose(title) }
+    }
+}

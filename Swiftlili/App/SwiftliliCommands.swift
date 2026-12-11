@@ -5,20 +5,30 @@ struct SwiftliliCommands: Commands {
     @ObservedObject private var playbackSession = MPVPlaybackController.shared
 
     var body: some Commands {
+        // 侧栏开关放进系统的“显示”菜单，位置与快捷键同照片 / 备忘录一致。
+        CommandGroup(replacing: .sidebar) {
+            Button("切换侧栏") { MainWindowController.shared?.toggleSidebar() }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") { MainWindowController.shared?.showSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+        }
         CommandMenu("导航") {
-            Button("首页") { appState.selection = .home }
-                .keyboardShortcut("1", modifiers: .command)
-            Button("热门") { appState.selection = .popular }
-                .keyboardShortcut("2", modifiers: .command)
-            Button("直播") { appState.selection = .live }
-                .keyboardShortcut("3", modifiers: .command)
+            Button("首页") { go(.home) }.keyboardShortcut("1", modifiers: .command)
+            Button("热门") { go(.popular) }.keyboardShortcut("2", modifiers: .command)
+            Button("直播") { go(.live) }.keyboardShortcut("3", modifiers: .command)
+            Button("动态") { go(.dynamic) }.keyboardShortcut("4", modifiers: .command)
             Divider()
-            Button("聚焦搜索") { appState.focusSearch() }
-                .keyboardShortcut("k", modifiers: .command)
-            Button(appState.isSidebarCollapsed ? "展开侧栏" : "折叠侧栏") {
-                appState.toggleSidebar()
-            }
-                .keyboardShortcut("s", modifiers: [.command, .option])
+            Button("稍后再看") { go(.watchLater) }.keyboardShortcut("5", modifiers: .command)
+            Button("收藏") { go(.favorites) }.keyboardShortcut("6", modifiers: .command)
+            Button("历史记录") { go(.history) }.keyboardShortcut("7", modifiers: .command)
+            Button("我的关注") { go(.following) }.keyboardShortcut("8", modifiers: .command)
+            Divider()
+            Button("后退") { appState.goBack() }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(appState.navigationHistory.isEmpty)
+            Button("搜索") { appState.focusSearch() }.keyboardShortcut("k", modifiers: .command)
         }
         CommandMenu("播放") {
             Button("播放 / 暂停") { playbackSession.togglePlayback() }
@@ -54,5 +64,11 @@ struct SwiftliliCommands: Commands {
                 .keyboardShortcut("f", modifiers: [])
                 .disabled(playbackSession.bvid == nil || appState.isTextInputFocused)
         }
+    }
+
+    private func go(_ destination: AppDestination) {
+        if destination == .following { appState.selectedUserMID = nil }
+        appState.selection = destination
+        MainWindowController.shared?.show()
     }
 }

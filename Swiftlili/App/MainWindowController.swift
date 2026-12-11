@@ -1,0 +1,352 @@
+import AppKit
+import Combine
+import SwiftUI
+
+extension NSToolbarItem.Identifier {
+    static let back = NSToolbarItem.Identifier("swiftlili.back")
+    static let close = NSToolbarItem.Identifier("swiftlili.close")
+    static let search = NSToolbarItem.Identifier("swiftlili.search")
+    static let account = NSToolbarItem.Identifier("swiftlili.account")
+}
+
+/// 主窗口：`NSSplitViewController`（侧栏 + 内容）+ `NSToolbar`，两列内容是 SwiftUI。
+///
+/// 标题、副标题、工具栏按钮全部由这里设置，页面视图里不再出现 `.toolbar` / `.searchable`。
+/// 状态来自 `AppState`（`ObservableObject`），用 Combine 驱动刷新 —— 这样 macOS 12 也能跑，
+/// 不依赖 macOS 14 才有的 `@Observable`。
+@MainActor
+final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate, NSWindowDelegate {
+    static var shared: MainWindowController!
+
+    let appState: AppState
+    let settings: SettingsStore
+    let window: NSWindow
+    let splitViewController = NSSplitViewController()
+
+    private let toolbar = NSToolbar(identifier: "Main.Toolbar")
+    private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+    private var cancellables = Set<AnyCancellable>()
+    private var settingsWindow: NSWindow?
+    private var loginSheet: NSWindow?
+    private var avatarTask: Task<Void, Never>?
+    private var avatarURL: URL?
+    private let searchItem = NSSearchToolbarItem(itemIdentifier: .search)
+    private let searchField = SuggestingSearchField()
+    private lazy var suggestions = SearchSuggestionsPresenter(appState: appState, field: searchField) { [weak self] in
+        self?.submitSearch()
+    }
+
+    init(appState: AppState, settings: SettingsStore) {
+        self.appState = appState
+        self.settings = settings
+
+        let sidebar = NSHostingController(rootView: SidebarView().environmentObject(appState))
+        let detail = NSHostingController(rootView:
+            DetailRoot().environmentObject(appState).environmentObject(settings))
+        if #available(macOS 13.0, *) {
+            sidebar.sizingOptions = []
+            detail.sizingOptions = []
+        }
+        if #available(macOS 14.0, *) {
+            sidebar.sceneBridgingOptions = []
+            detail.sceneBridgingOptions = []
+        }
+
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = 190
+        sidebarItem.maximumThickness = 260
+        sidebarItem.canCollapse = true
+        let detailItem = NSSplitViewItem(viewController: detail)
+        detailItem.minimumThickness = 640
+        splitViewController.addSplitViewItem(sidebarItem)
+        splitViewController.addSplitViewItem(detailItem)
+        splitViewController.splitView.autosaveName = "Swiftlili.MainSplit"
+
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.contentViewController = splitViewController
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.contentMinSize = NSSize(width: 900, height: 600)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.toolbarStyle = .unified
+        window.setFrameAutosaveName("Swiftlili.MainWindow")
+        if !window.setFrameUsingName("Swiftlili.MainWindow") { window.center() }
+
+        super.init()
+        window.delegate = self
+        buildItems()
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        window.toolbar = toolbar
+
+        // 任何状态变化都在下一个主线程轮次刷新一次；refresh 是幂等的，只写变化了的属性。
+        appState.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }
+            .store(in: &cancellables)
+        settings.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshAppearance() }
+            .store(in: &cancellables)
+        refresh()
+        refreshAppearance()
+    }
+
+    // MARK: Actions
+
+    func show() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func toggleSidebar() { splitViewController.toggleSidebar(nil) }
+
+    func showSettings() {
+        if settingsWindow == nil {
+            let host = NSHostingController(rootView:
+                SettingsView().environmentObject(appState).environmentObject(settings))
+            let w = NSWindow(contentViewController: host)
+            w.styleMask = [.titled, .closable]
+            w.title = "设置"
+            w.isReleasedWhenClosed = false
+            w.setContentSize(NSSize(width: 520, height: 560))
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func goBack() { appState.goBack() }
+
+    @objc private func closeContent() {
+        MPVPlaybackController.shared.stop()
+        if appState.selection == .video { appState.closeVideoToOrigin() } else { appState.goBack() }
+    }
+
+    @objc private func logIn() { appState.isShowingLogin = true }
+
+    @objc private func logOut() { Task { await appState.logout() } }
+
+    private func submitSearch() {
+        appState.submitSearch()
+        suggestions.dismiss()
+        window.makeFirstResponder(nil)
+    }
+
+    func focusSearch() {
+        window.makeFirstResponder(searchField)
+    }
+
+    // MARK: Toolbar
+
+    /// 侧栏列之外的、始终存在的部分。`.sidebarTrackingSeparator` 之前的内容属于侧栏那一段工具栏，
+    /// 开头的弹性空白把开关推到侧栏右缘、分割线旁，与「照片」一致。
+    private let fixedHead: [NSToolbarItem.Identifier] = [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator]
+
+    private func desiredIdentifiers() -> [NSToolbarItem.Identifier] {
+        var ids = fixedHead
+        ids.append(.back)
+        if appState.selection == .video || appState.selection == .liveRoom { ids.append(.close) }
+        ids.append(.flexibleSpace)
+        ids.append(.search)
+        ids.append(.account)
+        return ids
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        fixedHead + [.back, .close, .flexibleSpace, .search, .account]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == .sidebarTrackingSeparator {
+            return NSTrackingSeparatorToolbarItem(
+                identifier: id, splitView: splitViewController.splitView, dividerIndex: 0)
+        }
+        return items[id]
+    }
+
+    private func buildItems() {
+        let back = NSToolbarItem(itemIdentifier: .back)
+        back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "后退")
+        back.label = "后退"; back.paletteLabel = "后退"; back.toolTip = "后退 (⌘[)"
+        back.target = self; back.action = #selector(goBack)
+        back.isBordered = true; back.autovalidates = false
+        items[.back] = back
+
+        let close = NSToolbarItem(itemIdentifier: .close)
+        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭")
+        close.label = "关闭"; close.paletteLabel = "关闭"
+        close.target = self; close.action = #selector(closeContent)
+        close.isBordered = true; close.autovalidates = false
+        items[.close] = close
+
+        searchField.placeholderString = "搜索视频 / UP 主"
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchFieldAction)
+        searchField.sendsSearchStringImmediately = false
+        searchField.onFocus = { [weak self] in self?.suggestions.present() }
+        searchItem.searchField = searchField
+        searchItem.label = "搜索"; searchItem.paletteLabel = "搜索"
+        if #available(macOS 13.0, *) { searchItem.preferredWidthForSearchField = 300 }
+        items[.search] = searchItem
+
+        let account = NSMenuToolbarItem(itemIdentifier: .account)
+        account.label = "账号"; account.paletteLabel = "账号"
+        account.showsIndicator = false
+        account.isBordered = false
+        account.menu = NSMenu()
+        items[.account] = account
+    }
+
+    @objc private func searchFieldAction() { submitSearch() }
+
+    // 搜索框文字 → 模型 → 联想
+    func controlTextDidChange(_ obj: Notification) {
+        appState.searchText = searchField.stringValue
+        suggestions.textChanged()
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        suggestions.dismiss()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            suggestions.dismiss(); window.makeFirstResponder(nil); return true
+        }
+        return false
+    }
+
+    /// 与菜单栏、页面共用同一份 `appState`；这里只把状态写到 AppKit 控件上。
+    private func refresh() {
+        let page = appState.selection
+        if window.title != page.title { window.title = page.title }
+
+        // 增减页面专属的工具栏项（NSToolbarItem.isHidden 需要 macOS 15，所以用 insert/remove）。
+        syncToolbarItems()
+
+        items[.back]?.isEnabled = !appState.navigationHistory.isEmpty
+        items[.close]?.label = page == .liveRoom ? "关闭直播间" : "关闭视频"
+        items[.close]?.toolTip = page == .liveRoom ? "关闭直播间" : "关闭视频"
+
+        if !searchField.isEditing, searchField.stringValue != appState.searchText {
+            searchField.stringValue = appState.searchText
+        }
+        if appState.searchFocusRequest != lastSearchFocusRequest {
+            lastSearchFocusRequest = appState.searchFocusRequest
+            focusSearch()
+        }
+
+        refreshAccount()
+        refreshLoginSheet()
+    }
+    private var lastSearchFocusRequest = 0
+
+    private func syncToolbarItems() {
+        let desired = desiredIdentifiers()
+        let current = toolbar.items.map(\.itemIdentifier)
+        guard current != desired else { return }
+        for index in stride(from: current.count - 1, through: 0, by: -1) where !desired.contains(current[index]) {
+            toolbar.removeItem(at: index)
+        }
+        for (index, id) in desired.enumerated() {
+            let now = toolbar.items.map(\.itemIdentifier)
+            if index < now.count, now[index] == id { continue }
+            toolbar.insertItem(withItemIdentifier: id, at: index)
+        }
+    }
+
+    private func refreshAccount() {
+        guard let account = items[.account] as? NSMenuToolbarItem else { return }
+        let menu = NSMenu()
+        if let user = appState.user {
+            account.toolTip = user.name
+            let head = NSMenuItem(title: user.name, action: nil, keyEquivalent: "")
+            head.isEnabled = false
+            menu.addItem(head)
+            let sub = NSMenuItem(title: "UID \(user.id) · \(user.vipTitle)", action: nil, keyEquivalent: "")
+            sub.isEnabled = false
+            menu.addItem(sub)
+            menu.addItem(.separator())
+            let out = NSMenuItem(title: "退出登录", action: #selector(logOut), keyEquivalent: "")
+            out.target = self
+            menu.addItem(out)
+            if avatarURL != user.avatarURL {
+                avatarURL = user.avatarURL
+                loadAvatar(user.avatarURL, into: account)
+            }
+        } else {
+            account.toolTip = "扫码登录"
+            let login = NSMenuItem(title: "扫码登录…", action: #selector(logIn), keyEquivalent: "")
+            login.target = self
+            menu.addItem(login)
+            avatarURL = nil
+            avatarTask?.cancel()
+            account.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: "账号")
+        }
+        account.menu = menu
+    }
+
+    private func loadAvatar(_ url: URL?, into item: NSToolbarItem) {
+        avatarTask?.cancel()
+        item.image = NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: "账号")
+        guard let url else { return }
+        avatarTask = Task { [weak item] in
+            guard let image = try? await ImageRepository.shared.image(for: url), !Task.isCancelled else { return }
+            item?.image = Self.circular(image, side: 24)
+        }
+    }
+
+    private static func circular(_ image: NSImage, side: CGFloat) -> NSImage {
+        let size = NSSize(width: side, height: side)
+        return NSImage(size: size, flipped: false) { rect in
+            NSBezierPath(ovalIn: rect).addClip()
+            image.draw(in: rect)
+            return true
+        }
+    }
+
+    // MARK: Login sheet
+
+    private func refreshLoginSheet() {
+        if appState.isShowingLogin, loginSheet == nil {
+            let host = NSHostingController(rootView: LoginView { [weak self] user in
+                self?.appState.user = user
+                self?.appState.isShowingLogin = false
+            })
+            let sheet = NSWindow(contentViewController: host)
+            sheet.styleMask = [.titled]
+            loginSheet = sheet
+            window.beginSheet(sheet) { [weak self] _ in
+                self?.loginSheet = nil
+                self?.appState.isShowingLogin = false
+            }
+        } else if !appState.isShowingLogin, let sheet = loginSheet {
+            window.endSheet(sheet)
+        }
+    }
+
+    // MARK: Appearance
+
+    private func refreshAppearance() {
+        let target: NSAppearance? = switch settings.appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+        if NSApp.appearance?.name != target?.name { NSApp.appearance = target }
+    }
+
+    func windowWillClose(_ notification: Notification) {}
+}

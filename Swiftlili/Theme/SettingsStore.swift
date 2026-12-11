@@ -13,6 +13,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 
 @MainActor
 final class SettingsStore: ObservableObject {
+    static let shared = SettingsStore()
     private let defaults = UserDefaults.standard
 
     @Published var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }

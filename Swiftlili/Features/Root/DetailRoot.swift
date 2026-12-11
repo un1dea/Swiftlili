@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct RootView: View {
+struct DetailRoot: View {
     @EnvironmentObject private var appState: AppState
     private let playbackSession = MPVPlaybackController.shared
     @ObservedObject private var sidePaneCenter = VideoSidePaneCenter.shared
@@ -15,7 +15,6 @@ struct RootView: View {
             }
         }
         .background(AppTheme.background)
-        .ignoresSafeArea(.container, edges: .top)
         .overlayPreferenceValue(PlayerBoundsPreferenceKey.self) { playerGeometry in
             GeometryReader { proxy in
                 let rootGlobalFrame = proxy.frame(in: .global)
@@ -135,34 +134,6 @@ struct RootView: View {
                 }
             }
         }
-        .overlay {
-            if !videoIsFullscreen {
-                GeometryReader { proxy in
-                    HStack(alignment: .top, spacing: 0) {
-                        Color.clear
-                            .frame(width: appState.isSidebarCollapsed ? Metrics.sidebarCollapsed + 1 : Metrics.sidebarExpanded + 1)
-                        ZStack(alignment: .top) {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: AppTheme.background.opacity(0.82), location: 0),
-                                    .init(color: AppTheme.background.opacity(0.48), location: 0.58),
-                                    .init(color: AppTheme.background.opacity(0), location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: Metrics.toolbarHeight + 30)
-                            .allowsHitTesting(false)
-
-                            TopToolbarView()
-                        }
-                    }
-                    .frame(width: proxy.size.width, height: Metrics.toolbarHeight + 30, alignment: .top)
-                    .position(x: proxy.size.width / 2, y: (Metrics.toolbarHeight + 30) / 2)
-                }
-                .ignoresSafeArea(.container, edges: .top)
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { notification in
             playbackSession.nativeFullscreenDidExit(notification.object as? NSWindow)
         }
@@ -170,40 +141,22 @@ struct RootView: View {
         .onReceive(playbackSession.$isVideoFullscreen) { isFullscreen in
             videoIsFullscreen = isFullscreen
         }
-        .task { await appState.restoreSession() }
-        .sheet(isPresented: $appState.isShowingLogin) {
-            LoginView { user in
-                appState.user = user
-                appState.isShowingLogin = false
-            }
-        }
+        .installsPlayerKeyMonitor()
+        .tint(.biliPink)
     }
 
     private var applicationShell: some View {
-        HStack(spacing: 0) {
-            SidebarView(showsBrand: false, reservesWindowControlsArea: true)
-                .frame(width: appState.isSidebarCollapsed ? Metrics.sidebarCollapsed : Metrics.sidebarExpanded)
-            Divider()
-            destinationContent
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    Color.clear.frame(height: Metrics.toolbarHeight + 1)
-                }
-                .ignoresSafeArea(.container, edges: .top)
-        }
+        destinationContent
     }
 
     private func isUsablePlayerFrame(_ frame: CGRect, in rootSize: CGSize) -> Bool {
-        let sidebarWidth = appState.isSidebarCollapsed
-            ? Metrics.sidebarCollapsed
-            : Metrics.sidebarExpanded
-
         // On Monterey, changing the player subtree for a loading overlay can
         // emit one transient preference in the overlay's local coordinates.
         // Never let the floating AppKit/VLC surface follow that frame to the
         // window origin; wait for the next valid layout preference instead.
         return frame.width >= 160
             && frame.height >= 90
-            && frame.minX >= sidebarWidth - 1
+            && frame.minX >= -1
             && frame.maxX <= rootSize.width + 1
             && frame.minY.isFinite
             && frame.maxY.isFinite
@@ -305,7 +258,6 @@ struct RootView: View {
         case .following:
             if let mid = appState.user?.id { FollowingsView(mid: mid) }
             else { PlaceholderFeatureView(destination: .following) }
-        case .settings: SettingsView()
         case .dynamic: DynamicView()
         case .live: LiveView()
         case .liveRoom:
