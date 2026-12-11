@@ -130,7 +130,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var frameBeforeWindowedFullscreen: NSRect?
     /// 是否用 macOS 原生全屏（独立 Space）。默认开启；`defaults write life.vae.Swiftlili NativeFullscreen -bool NO` 可改回窗口内铺满。
     /// 全屏时是否显示弹幕。默认关（见 project 记录：全屏 + 弹幕 + 拖进度条会让整机死机）。验证用：`defaults write life.vae.Swiftlili FullscreenDanmaku -bool YES`。
-    static let showsDanmakuInFullscreen = UserDefaults.standard.bool(forKey: "FullscreenDanmaku")
+    static let showsDanmakuInFullscreen = UserDefaults.standard.object(forKey: "FullscreenDanmaku") as? Bool ?? true
     static let usesNativeFullscreen = UserDefaults.standard.object(forKey: "NativeFullscreen") as? Bool ?? true
 
     /// 承载画面的 AppKit 视图。与 VLC 时代同构：页面预留一块矩形，
