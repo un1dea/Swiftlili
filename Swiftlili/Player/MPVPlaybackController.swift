@@ -139,9 +139,9 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var videoFullscreenChangedWindowMode = false
     private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
 
-    /// 默认用**软件渲染**（见 `MPVSoftwareVideoView`）：OpenGL 路径在本机会把显示系统拖死。
-    /// 想试 OpenGL（实验）：`defaults write life.vae.Swiftlili GLRenderer -bool YES`，重启生效。
-    static let usesOpenGL = UserDefaults.standard.bool(forKey: "GLRenderer")
+    /// 默认 GPU 渲染（`MPVOpenGLVideoView`）。想改用软件渲染（调试用）：
+    /// `defaults write life.vae.Swiftlili SoftwareRenderer -bool YES`，重启生效。
+    static let usesOpenGL = !UserDefaults.standard.bool(forKey: "SoftwareRenderer")
 
     private override init() {
         videoSurface = Self.usesOpenGL
@@ -170,8 +170,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private func configureCore() {
         Self.core.configure(options: [
             "vo": "libmpv",                    // 由 App 提供渲染（本构建不能自己开窗）
-            // 解码用 VideoToolbox 硬件解码；软件渲染时必须用 `-copy`（解码后拷回内存），不依赖 GL 互操作。
-            "hwdec": Self.usesOpenGL ? "videotoolbox" : "videotoolbox-copy",
+            // 解码用 VideoToolbox 硬件解码，但用 `-copy`：解码结果拷回内存、再作为普通纹理交给 GPU。
+            // **不要改回零拷贝的 `videotoolbox`**：它把 IOSurface 直接当 OpenGL 纹理用，实测（系统 WindowServer 看门狗报告：
+            // IOGPU Completion 24 秒没有完成任何任务）会让 GPU 挂死、整台电脑无响应，只能强制重启。
+            "hwdec": "videotoolbox-copy",
             "ao": "coreaudio",                 // macOS 原生音频输出
             "keep-open": "yes",                // 播完停在结尾，不退出
             "terminal": "no",

@@ -135,8 +135,12 @@ final class MPVGLLayer: CAOpenGLLayer, @unchecked Sendable {
                        forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
         var fbo: GLint = 0
         glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &fbo)
-        let width = Int((bounds.width * contentsScale).rounded())
-        let height = Int((bounds.height * contentsScale).rounded())
+        // 用 Core Animation 实际给的缓冲（视口）尺寸，不要自己用 bounds * scale 算 —— 两者差一点（比如高度是 563.5 点）
+        // 就会往错误尺寸的缓冲里画，出现撕裂 / 错位条带，严重时 GPU 写越界。
+        var viewport: [GLint] = [0, 0, 0, 0]
+        glGetIntegerv(GLenum(GL_VIEWPORT), &viewport)
+        let width = Int(viewport[2])
+        let height = Int(viewport[3])
         let t0 = CFAbsoluteTimeGetCurrent()
         let ok = bridge.render(fbo: fbo, width: width, height: height)
         let t1 = CFAbsoluteTimeGetCurrent()
