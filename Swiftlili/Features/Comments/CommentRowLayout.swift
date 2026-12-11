@@ -353,7 +353,8 @@ final class CommentRowLayout {
             }
             let points = font.pointSize * (emote.size >= 2 ? 2.4 : 1.45)
             let attachment = EmoteAttachment(url: url)
-            attachment.bounds = CGRect(x: 0, y: -font.pointSize * 0.28, width: points, height: points)
+            // 垂直居中于文字的视觉中心（上升线与下降线的中点），而不是贴着基线。
+            attachment.bounds = CGRect(x: 0, y: (font.ascender + font.descender) / 2 - points / 2 + font.pointSize * 0.21, width: points, height: points)
             // 先放一张同样大小的透明占位图：没有 image 的附件在新系统的 TextKit 1 里只占 1pt 宽，
             // 图片取回前后排版不一致，表情位置会被挤没。
             let placeholder = NSImage(size: NSSize(width: points, height: points))
