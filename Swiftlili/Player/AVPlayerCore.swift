@@ -113,30 +113,13 @@ final class AVPlayerCore {
 
     /// 点播：视频 + 音频两条 fMP4 → 合成；直播：单条 HLS。
     private static func makeAsset(video: URL, audio: URL?, headers: [String: String]) async throws -> AVAsset {
-        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         guard let audio else {
             return AVURLAsset(url: video, options: options)       // 直播 HLS：不覆盖 MIME
         }
-        options["AVURLAssetOutOfBandMIMETypeKey"] = "video/mp4"      // 裸 .m4s 必须告诉 AVFoundation 这是 mp4
-        let videoAsset = AVURLAsset(url: video, options: options)
-        let audioAsset = AVURLAsset(url: audio, options: options)
-        async let videoTracks = videoAsset.loadTracks(withMediaType: .video)
-        async let audioTracks = audioAsset.loadTracks(withMediaType: .audio)
-        async let videoDuration = videoAsset.load(.duration)
-        async let audioDuration = audioAsset.load(.duration)
-        guard let vt = try await videoTracks.first else { throw PlayerError.noTrack("视频") }
-        let at = try await audioTracks.first
-        let vd = try await videoDuration
-        let ad = try? await audioDuration
-        let composition = AVMutableComposition()
-        let duration = (ad != nil && ad!.isNumeric && ad! < vd) ? ad! : vd
-        let range = CMTimeRange(start: .zero, duration: duration)
-        let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-        try cv?.insertTimeRange(range, of: vt, at: .zero)
-        if let at, let ca = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try ca.insertTimeRange(range, of: at, at: .zero)
-        }
-        return composition
+        // 点播：本机 HLS 桥（见 LocalHLSBridge）。分片请求由桥带着 Referer/Cookie 转发，所以资源本身不需要请求头。
+        let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: headers)
+        return AVURLAsset(url: master)
     }
 
     private enum PlayerError: LocalizedError {
