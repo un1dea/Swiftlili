@@ -222,55 +222,76 @@ struct PlayerSpeedBoostBadge: View {
 struct PlaybackEndedOverlay: View {
     @ObservedObject var controller: PlaybackController
 
+    private var hasNext: Bool { !controller.nextEpisodeTitle.isEmpty }
+
     var body: some View {
         if controller.hasReachedEnd, !controller.isLoadingVideo {
-            VStack(spacing: 12) {
-                Text("已播放完")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+            ZStack {
+                // 压暗画面，但不拦截点击：底部的控制栏照常可用。
+                LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
 
-                if !controller.nextEpisodeTitle.isEmpty {
-                    Text("下一集：\(controller.nextEpisodeTitle)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                }
-
-                HStack(spacing: 10) {
-                    Button("重新播放") {
-                        controller.seek(to: 0)
-                        controller.togglePlayback()
+                VStack(spacing: 22) {
+                    if hasNext {
+                        VStack(spacing: 5) {
+                            Text("接下来播放")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                            Text(controller.nextEpisodeTitle)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 460)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.white.opacity(0.14), in: Capsule())
 
-                    if !controller.nextEpisodeTitle.isEmpty {
-                        Button("播放下一集") { controller.requestNextEpisode() }
+                    HStack(spacing: 16) {
+                        VStack(spacing: 8) {
+                            Button {
+                                controller.seek(to: 0)
+                                controller.togglePlayback()
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 22, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 56, height: 56)
+                                    .background(Circle().fill(Color.white.opacity(0.16)))
+                                    .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                                    .contentShape(Circle())
+                            }
                             .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 8)
-                            .background(Color.accentColor, in: Capsule())
+                            .pointerCursor()
+                            .help("重新播放")
+                            Text("重新播放")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(hasNext ? 0.7 : 0.9))
+                        }
+
+                        if hasNext {
+                            VStack(spacing: 8) {
+                                Button { controller.requestNextEpisode() } label: {
+                                    Image(systemName: "forward.end.fill")
+                                        .font(.system(size: 22, weight: .medium))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 56, height: 56)
+                                        .background(Circle().fill(Color.biliPink))
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .pointerCursor()
+                                .help("播放下一集")
+                                Text("下一集")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
                     }
                 }
-                .font(.system(size: 13, weight: .semibold))
+                .environment(\.colorScheme, .dark)
+                .padding(.bottom, 56)          // 视觉中心稍微上移，给底部控制栏让位
             }
-            .padding(24)
-            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(.white.opacity(0.14))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black.opacity(0.28))
-            // 这一层只在播完时出现，但一旦出现就要能点 —— 上面的 VLC AppKit
-            // 视图会吃掉鼠标事件，所以必须显式打开命中测试并挡住下面。
-            .contentShape(Rectangle())
+            .transition(.opacity)
         }
     }
 }
