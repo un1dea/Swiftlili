@@ -46,19 +46,10 @@ final class CommentsViewModel: ObservableObject {
 
     /// 未登录时服务端会把评论截断在第一页且不再给游标，
     /// 这种情况下必须提示用户，而不是当作"就这么多"。
-    var showsSignInHintForMoreComments: Bool {
-        isPageLimitReached && totalCount > comments.count
-    }
 
     var canGoToPreviousPage: Bool { currentPage > 1 }
     var canGoToNextPage: Bool { pageOffsets[currentPage + 1] != nil }
 
-    var visiblePageNumbers: [Int] {
-        let maximumPage = max(currentPage, pageOffsets.keys.max() ?? 1)
-        let start = max(1, min(currentPage - 2, maximumPage - 4))
-        let end = min(maximumPage, start + 4)
-        return end >= start ? Array(start...end) : [currentPage]
-    }
 
     func reload(subject: CommentSubject, sort: CommentSort? = nil) async {
         if let sort { self.sort = sort }

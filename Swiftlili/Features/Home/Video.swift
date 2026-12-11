@@ -11,10 +11,6 @@ struct Video: Identifiable, Hashable {
     let ownerID: Int64?
     var bvid: String { id }
 
-    static let samples: [Video] = [
-        .init(id: "mock-1", title: "在 macOS 上打造高效而安静的工作环境", creator: "极客湾边", views: "32.6万播放", published: "3小时前", duration: "12:32", thumbnailURL: nil, ownerID: nil)
-    ]
-
     init(_ api: APIVideo) {
         id = api.bvid; title = api.title; creator = api.owner.name
         views = "\(Formatters.count(api.stat.view ?? 0))播放"

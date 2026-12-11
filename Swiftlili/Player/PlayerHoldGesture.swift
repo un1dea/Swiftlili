@@ -105,10 +105,6 @@ final class PlayerHoldGestureView: NSView {
     /// 落在"不属于本层"的点（控件栏等）返回 nil，让事件继续往下走。
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isEnabled, bounds.contains(point), isPointInteractive(point) else { return nil }
-        // 卡片盖在画面上的那块，事件让给卡片（见 `PlayerOverlayExclusion`）。
-        if PlayerOverlayExclusion.contains(windowPoint: superview?.convert(point, to: nil) ?? point, in: window) {
-            return nil
-        }
         return super.hitTest(point)
     }
 

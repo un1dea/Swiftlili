@@ -21,7 +21,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainWindowController.shared = MainWindowController(appState: .shared, settings: .shared)
             MainWindowController.shared.show()
             Task { await AppState.shared.restoreSession() }
-            DebugSnapshot.installIfRequested()   // TEMP-DEBUG
             #if DEBUG
             DebugCommands.install()
             #endif
@@ -34,22 +33,3 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// TEMP-DEBUG: 验证完删除
-@MainActor
-enum DebugSnapshot {
-    static func installIfRequested() {
-        guard let path = ProcessInfo.processInfo.environment["SWIFTLILI_SNAPSHOT"] else { return }
-        let dark = ProcessInfo.processInfo.environment["SWIFTLILI_DARK"] != nil
-        if dark { NSApp.appearance = NSAppearance(named: .darkAqua) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            guard let w = MainWindowController.shared?.window, let v = w.contentView?.superview else { return }
-            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
-            v.cacheDisplay(in: v.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            let sv = MainWindowController.shared.splitViewController
-            print("toolbar:", w.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [])
-            print("sidebar collapsed:", sv.splitViewItems[0].isCollapsed)
-            exit(0)
-        }
-    }
-}

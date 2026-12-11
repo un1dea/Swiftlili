@@ -47,12 +47,14 @@
 
 - 首页推荐与热门视频
 - 动态、关注、收藏、历史记录与稍后再看
+- 直播：分区列表、直播间播放、实时弹幕 / 礼物 / SC 消息
+- 右侧栏：评论、相关推荐、选集（分 P / 合集），可调整宽度、可折叠
 - 视频与 UP 主搜索
 - 搜索联想与本地搜索历史
 
 ### 视频播放
 
-- 基于 VLCKit 的视频播放
+- 基于 libmpv 的视频播放（OpenGL 硬件渲染，VideoToolbox 解码）
 - 清晰度切换
 - 倍速播放
 - 音量控制
@@ -129,7 +131,7 @@ sudo xattr -rd com.apple.quarantine /Applications/Swiftlili.app
 4. 选择 **Swiftlili** Scheme。
 5. 选择 **My Mac** 并运行。
 
-项目已内置 macOS Universal 版本的 **VLCKit XCFramework**，无需额外安装 VLC。
+项目已内置 macOS Universal 版本的 **libmpv**（`Vendor/libmpv`），无需额外安装 mpv。
 
 ### 命令行构建 Universal Release
 
@@ -155,7 +157,7 @@ xcodebuild \
 | UI | SwiftUI / AppKit |
 | 语言 | Swift |
 | 并发 | Swift Concurrency |
-| 视频播放 | VLCKit |
+| 视频播放 | libmpv |
 | 弹幕 | DanmakuKit |
 | 数据来源 | 哔哩哔哩 Web API |
 

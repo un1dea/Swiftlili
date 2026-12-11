@@ -190,13 +190,11 @@ private struct EpisodesList: View {
     }
 }
 
-// MARK: - 直播间（阶段 E 会按同一套规则重做）
+// MARK: - 直播间
 
 private struct LiveInspector: View {
     @ObservedObject private var center = LiveChatCenter.shared
-    @EnvironmentObject private var appState: AppState
-
     var body: some View {
-        LiveChatCard(chat: center.chat, isPinned: true, onTogglePin: { appState.isInspectorOpen = false }, showsChrome: false)
+        LiveChatCard(chat: center.chat)
     }
 }

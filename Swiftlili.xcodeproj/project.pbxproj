@@ -25,7 +25,6 @@
 
 /* Begin PBXFileReference section */
 		A10000000000000000000004 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A10000000000000000000042 /* Vendor/VLCKit/VLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Vendor/VLCKit/VLCKit.xcframework; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -52,7 +51,6 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000001 /* Swiftlili */,
-				A10000000000000000000042 /* Vendor/VLCKit/VLCKit.xcframework */,
 				A10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";

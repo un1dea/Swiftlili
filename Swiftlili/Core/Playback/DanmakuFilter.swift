@@ -68,7 +68,6 @@ struct DanmakuFilterSettings: Equatable, Sendable {
     /// 实测数据里 weight 集中在 8~11，所以有效档位基本只有 9 和 10。
     var smartLevel = 0
 
-    static let smartLevelTitles = ["关闭", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
     static let densityChoices = [100, 75, 50, 25]
 
     /// 过滤一条弹幕。顺序对齐 B 站播放器的管线：

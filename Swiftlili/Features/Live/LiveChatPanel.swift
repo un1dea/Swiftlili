@@ -1,102 +1,26 @@
 import SwiftUI
 
-/// 直播消息面板的状态（消息数据 + 是否固定展开）。
-///
-/// 为什么是单例：面板要**盖在浮动播放器上面**，而播放器是 `RootView` 顶层的一块浮层，
-/// 页面里的任何视图都在它下面。所以面板由 `RootView` 在更高一层画出来，
-/// 而直播间页面要读它的"是否固定"来给播放器让位 —— 两边共用这一份状态。
+/// 直播消息的数据（单例：直播间页面和右侧栏共用同一份）。
 @MainActor
 final class LiveChatCenter: ObservableObject {
     static let shared = LiveChatCenter()
-
     let chat = LiveChatModel()
-    /// 固定展开：播放器让出右侧位置。关闭后面板躲到窗口右边缘，鼠标移上去才滑出来。
-    /// 默认固定展开；用户收起后记在本机，重启 App 依然生效。
-    /// 与视频播放页的卡片（`AppState.isCommentsCollapsed`）分开记，两个页面各自一份。
-    @Published var isPinned = UserDefaults.standard.object(forKey: "liveChatPinned") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(isPinned, forKey: "liveChatPinned") }
-    }
-
     private init() {}
-}
-
-// MARK: - 滑出 / 躲藏的容器
-
-/// 直播间右侧的消息卡片。滑出 / 躲藏的行为在 `SlidingSideDock` 里，与视频页的右侧卡片共用。
-struct LiveChatDock: View {
-    @ObservedObject var center: LiveChatCenter
-    @ObservedObject private var chat: LiveChatModel
-
-    static let width: CGFloat = 300
-    static let trailingMargin: CGFloat = 12
-
-    init(center: LiveChatCenter) {
-        self.center = center
-        self.chat = center.chat
-    }
-
-    var body: some View {
-        SlidingSideDock(isPinned: center.isPinned, width: Self.width, trailingMargin: Self.trailingMargin) {
-            LiveChatCard(
-                chat: chat,
-                isPinned: center.isPinned,
-                onTogglePin: { center.isPinned.toggle() }
-            )
-        }
-    }
 }
 
 // MARK: - 卡片
 
 struct LiveChatCard: View {
     @ObservedObject var chat: LiveChatModel
-    let isPinned: Bool
-    let onTogglePin: () -> Void
-    /// 放进窗口右侧栏时为 false：不要自己的标题栏 / 圆角（右侧栏本身就是容器，标签在窗口工具栏里）。
-    var showsChrome = true
     /// 鼠标停在消息列表上时不自动滚到底，免得正在看的内容被顶走。
     @State private var isReading = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if showsChrome { header } else { statusLine }
+            statusLine
             messageList
         }
-        .clipShape(RoundedRectangle(cornerRadius: showsChrome ? 24 : 0, style: .continuous))
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle().fill(Color.biliPink).frame(width: 6, height: 6)
-                    Text("直播消息")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                }
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Button(action: onTogglePin) {
-                Image(systemName: isPinned ? "arrow.right.to.line" : "pin")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .frame(width: 28, height: 28)
-                    .background(AppTheme.hover, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .pointerCursor()
-            .help(isPinned ? "收起到窗口边缘" : "固定在右侧")
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AppTheme.separator.opacity(0.5)).frame(height: 0.5)
-        }
+        
     }
 
     /// 右侧栏里的状态行：连接状态 / 观看人数。

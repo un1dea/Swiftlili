@@ -7,57 +7,6 @@ enum MPVVideoHostRole {
     case mini
 }
 
-/// Geometry the page publishes to `RootView` so it can place the floating
-/// AppKit/VLC surface.
-///
-/// `playerBounds` is the *only* description of where the video goes: it is the
-/// rect the page reserved and painted black, and the surface is placed on it
-/// verbatim. Resist adding a second rect that the player's origin or size is
-/// derived from - two sources agree on modern SwiftUI and drift apart on
-/// SwiftUI 3, and the drift is invisible until VLC draws a picture.
-struct PlayerGeometryPreference {
-    var playerBounds: CGRect?
-    var viewportBounds: CGRect?
-}
-
-struct PlayerBoundsPreferenceKey: PreferenceKey {
-    static let defaultValue = PlayerGeometryPreference()
-
-    static func reduce(value: inout PlayerGeometryPreference, nextValue: () -> PlayerGeometryPreference) {
-        let next = nextValue()
-        value.playerBounds = next.playerBounds ?? value.playerBounds
-        value.viewportBounds = next.viewportBounds ?? value.viewportBounds
-    }
-}
-
-extension View {
-    func reportsPlayerBounds() -> some View {
-        background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: PlayerBoundsPreferenceKey.self,
-                    value: PlayerGeometryPreference(
-                        playerBounds: proxy.frame(in: .global)
-                    )
-                )
-            }
-        }
-    }
-
-    func reportsPlayerViewportBounds() -> some View {
-        background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: PlayerBoundsPreferenceKey.self,
-                    value: PlayerGeometryPreference(
-                        viewportBounds: proxy.frame(in: .global)
-                    )
-                )
-            }
-        }
-    }
-}
-
 private struct PlayerControlSurface: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -174,44 +123,6 @@ struct PlayerLoadingOverlay: View {
 }
 
 
-@MainActor
-private final class PageScrollViewFinder {
-    private weak var cached: NSScrollView?
-
-    func scrollView(beneath windowPoint: NSPoint, in root: NSView) -> NSScrollView? {
-        if let cached, cached.window != nil, !cached.isHidden, cached.alphaValue > 0,
-           cached.bounds.contains(cached.convert(windowPoint, from: nil)) {
-            return cached
-        }
-
-        var matches: [NSScrollView] = []
-
-        func visit(_ view: NSView) {
-            if let scrollView = view as? NSScrollView,
-               !scrollView.isHidden,
-               scrollView.alphaValue > 0,
-               scrollView.bounds.contains(scrollView.convert(windowPoint, from: nil)) {
-                matches.append(scrollView)
-            }
-            for subview in view.subviews { visit(subview) }
-        }
-
-        visit(root)
-        // Prefer the largest matching scroll view. This avoids forwarding to a
-        // small nested control if one happens to overlap the video coordinates.
-        let found = matches.max {
-            $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height
-        }
-        cached = found
-        return found
-    }
-
-    func invalidate() {
-        cached = nil
-    }
-}
-
-
 /// 承载画面画布的 AppKit 宿主视图。
 ///
 /// 与 VLC 时代的区别只有一个：VLC 是内部持有一块**持久**的 GL 画布、反复挪窝；
@@ -223,11 +134,8 @@ private final class PageScrollViewFinder {
 /// 由控制器统一持有画布、按 generation 判归属，才不会出现"滚动时画面漂移"。
 final class MPVVideoHostView: NSView {
     private weak var videoSurface: MPVVideoSurface?
-    private let pageScrollViewFinder = PageScrollViewFinder()
     private var mouseTrackingArea: NSTrackingArea?
-    private var topOcclusion: CGFloat = 0
     var mouseMovedHandler: (() -> Void)?
-    var forwardsScrollEvents = false
 
     func install(_ surface: MPVVideoSurface) {
         videoSurface = surface
@@ -241,16 +149,7 @@ final class MPVVideoHostView: NSView {
 
     override func layout() {
         super.layout()
-        guard let videoSurface else { return }
-        videoSurface.frame = bounds
-        updateOcclusionMask()
-    }
-
-    func setTopOcclusion(_ value: CGFloat) {
-        let value = max(0, value)
-        guard topOcclusion != value else { return }
-        topOcclusion = value
-        updateOcclusionMask()
+        videoSurface?.frame = bounds
     }
 
     /// 圆角。`allCorners == false`（Mini Player）只圆上面两角；直播间的播放区四角都圆。
@@ -261,21 +160,6 @@ final class MPVVideoHostView: NSView {
             ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer?.masksToBounds = true
-    }
-
-    private func updateOcclusionMask() {
-        guard topOcclusion > 0 else {
-            layer?.mask = nil
-            return
-        }
-        wantsLayer = true
-        let visibleHeight = max(0, bounds.height - topOcclusion)
-        let mask = CAShapeLayer()
-        mask.path = CGPath(
-            rect: CGRect(x: 0, y: 0, width: bounds.width, height: visibleHeight),
-            transform: nil
-        )
-        layer?.mask = mask
     }
 
     override func updateTrackingAreas() {
@@ -296,123 +180,12 @@ final class MPVVideoHostView: NSView {
         super.mouseMoved(with: event)
     }
 
-    override func scrollWheel(with event: NSEvent) {
-        // 转发出去的滚轮可能又被浮动视图收到，形成递归（Monterey 上崩过一次）。
-        guard !PlayerScrollForwardingGuard.isForwarding else { return }
-        ScrollActivity.shared.noteScrollEvent()
-        guard forwardsScrollEvents,
-              let contentView = window?.contentView,
-              let pageScrollView = pageScrollViewFinder.scrollView(
-                beneath: event.locationInWindow,
-                in: contentView
-              ) else {
-            super.scrollWheel(with: event)
-            return
-        }
-        PlayerScrollForwardingGuard.forward(event, to: pageScrollView)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        pageScrollViewFinder.invalidate()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        // 卡片盖在画面上的那块，事件让给卡片（见 `PlayerOverlayExclusion`）。
-        if PlayerOverlayExclusion.contains(windowPoint: superview?.convert(point, to: nil) ?? point, in: window) {
-            return nil
-        }
-        if topOcclusion > 0 {
-            let isInOccludedArea = isFlipped
-                ? point.y < topOcclusion
-                : point.y > bounds.height - topOcclusion
-            if isInOccludedArea { return nil }
-        }
-        return super.hitTest(point)
-    }
-}
-
-@MainActor
-private enum PlayerScrollForwardingGuard {
-    static var isForwarding = false
-
-    static func forward(_ event: NSEvent, to scrollView: NSScrollView) {
-        guard !isForwarding else { return }
-        isForwarding = true
-        defer { isForwarding = false }
-        // Preserve AppKit's own gesture phases, momentum, elasticity and
-        // SwiftUI scroll-state notifications. Directly moving NSClipView.bounds
-        // desynchronizes those pieces on Monterey and can shift the page.
-        scrollView.scrollWheel(with: event)
-    }
-}
-
-private final class PlayerScrollForwardingView: NSView {
-    var isForwardingEnabled = false
-    private var eventMonitor: Any?
-    private let pageScrollViewFinder = PageScrollViewFinder()
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        removeEventMonitor()
-        pageScrollViewFinder.invalidate()
-        guard window != nil else { return }
-
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self,
-                  !PlayerScrollForwardingGuard.isForwarding,
-                  self.isForwardingEnabled,
-                  let window = self.window,
-                  event.window === window,
-                  self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
-                  !PlayerOverlayExclusion.contains(windowPoint: event.locationInWindow, in: window),
-                  let contentView = window.contentView,
-                  let pageScrollView = self.pageScrollViewFinder.scrollView(
-                    beneath: event.locationInWindow,
-                    in: contentView
-                  ) else { return event }
-
-            // 这个监听会把滚轮截下来转给页面，后面的监听（包括记录"正在捲动"的那个）就收不到了，所以这里补记一次。
-            ScrollActivity.shared.noteScrollEvent()
-            PlayerScrollForwardingGuard.forward(event, to: pageScrollView)
-            return nil
-        }
-    }
-
-    func stopForwarding() {
-        removeEventMonitor()
-    }
-
-    private func removeEventMonitor() {
-        guard let eventMonitor else { return }
-        NSEvent.removeMonitor(eventMonitor)
-        self.eventMonitor = nil
-    }
-}
-
-private struct PlayerScrollEventForwarder: NSViewRepresentable {
-    let isEnabled: Bool
-
-    func makeNSView(context: Context) -> PlayerScrollForwardingView {
-        let view = PlayerScrollForwardingView(frame: .zero)
-        view.isForwardingEnabled = isEnabled
-        return view
-    }
-
-    func updateNSView(_ nsView: PlayerScrollForwardingView, context: Context) {
-        nsView.isForwardingEnabled = isEnabled
-    }
-
-    static func dismantleNSView(_ nsView: PlayerScrollForwardingView, coordinator: Void) {
-        nsView.stopForwarding()
-    }
 }
 
 struct MPVPlayerView: NSViewRepresentable {
     let controller: MPVPlaybackController
     let role: MPVVideoHostRole
     var onMouseMoved: () -> Void = {}
-    var topOcclusion: CGFloat = 0
 
     final class Coordinator {
         var generation = 0
@@ -436,9 +209,7 @@ struct MPVPlayerView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let host = MPVVideoHostView(frame: .zero)
         host.mouseMovedHandler = onMouseMoved
-        host.forwardsScrollEvents = false
         applyCorners(to: host)
-        host.setTopOcclusion(topOcclusion)
         context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
         return host
     }
@@ -446,10 +217,8 @@ struct MPVPlayerView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         if let host = nsView as? MPVVideoHostView {
             host.mouseMovedHandler = onMouseMoved
-            host.forwardsScrollEvents = false
-            applyCorners(to: host)
-            host.setTopOcclusion(topOcclusion)
-            if context.coordinator.generation == 0 {
+                applyCorners(to: host)
+                if context.coordinator.generation == 0 {
                 context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
             } else if controller.shouldActivateVideoHost(role: role),
                       !controller.ownsVideoHost(host, generation: context.coordinator.generation),
@@ -1010,28 +779,6 @@ private struct AdaptivePlayerSliderTint: ViewModifier {
     }
 }
 
-struct MPVFullscreenPlayer: View {
-    @ObservedObject var controller: MPVPlaybackController
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
-            MPVPlayerView(controller: controller, role: .fullscreen)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.black)
-                .ignoresSafeArea()
-            if controller.hasStartedPlayback && !controller.isLoadingVideo {
-                DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
-            }
-            MPVPlayerControls(controller: controller).padding(.horizontal, 28).padding(.bottom, 24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
-        .onExitCommand {
-            if controller.isVideoFullscreen { controller.toggleFullScreen() }
-        }
-    }
-}
 
 /// The floating video surface and its chrome.
 ///
@@ -1310,53 +1057,8 @@ private struct PlayerStageShape: Shape {
     }
 }
 
-private struct MiniPlayerTopRoundedShape: Shape {
-    let radius: CGFloat
 
-    func path(in rect: CGRect) -> Path {
-        let radius = min(radius, rect.width / 2, rect.height)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + radius, y: rect.minY),
-            control: CGPoint(x: rect.minX, y: rect.minY)
-        )
-        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX, y: rect.minY + radius),
-            control: CGPoint(x: rect.maxX, y: rect.minY)
-        )
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
 
-private struct MontereyPlayerTopClip: ViewModifier {
-    let topOcclusion: CGFloat
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 13.0, *) {
-            content
-        } else {
-            let visibleShape = MontereyPlayerVisibleShape(topOcclusion: topOcclusion)
-            content
-                .clipShape(visibleShape)
-                .contentShape(visibleShape)
-        }
-    }
-}
-
-private struct MontereyPlayerVisibleShape: Shape {
-    let topOcclusion: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let inset = min(max(0, topOcclusion), rect.height)
-        return Path(CGRect(x: 0, y: inset, width: rect.width, height: rect.height - inset))
-    }
-}
 
 /// 把承载它的窗口（NSPopover 的窗口）固定成深色外观。
 ///
