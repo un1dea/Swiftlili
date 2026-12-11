@@ -100,6 +100,11 @@ enum DebugCommands {
             if let t = Double(arg) { MPVPlaybackController.shared.seek(to: t) }
         case "fullscreen":  // 进入 / 退出视频全屏
             MPVPlaybackController.shared.toggleFullScreen()
+        case "toggleplay":
+            MPVPlaybackController.shared.togglePlayback()
+        case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
+            let c = MPVPlaybackController.shared
+            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd)".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()

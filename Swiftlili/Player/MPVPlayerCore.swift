@@ -58,6 +58,11 @@ final class MPVPlayerCore {
         didSet { if state != oldValue { onStateChange?(state) } }
     }
     private(set) var currentTime: Double = 0
+    /// 观察到的属性最新值（见 `configure`）。主线程只读这些缓存，不再向 mpv 发阻塞请求。
+    private var observedTime: Double = 0
+    private var observedDuration: Double = 0
+    private var observedPaused = true
+    private var observedEOF = false
     private(set) var duration: Double = 0
 
     // MARK: - 渲染
@@ -111,6 +116,14 @@ final class MPVPlayerCore {
             state = .failed("mpv 初始化失败: \(errorText(status))")
             return
         }
+        // **属性用"观察"（事件推送），不在主线程轮询 `mpv_get_property`。**
+        // `mpv_get_property` 是阻塞调用：要等 mpv 核心线程响应。主线程每个 tick 都这样等，一旦核心线程恰好在等主线程
+        // （全屏 / 显示切换引起的音频或视频输出重配置），就是死锁 —— 实测某个视频一进全屏主线程就永久停住。
+        // 观察属性的变化由 `mpv_wait_event(…, 0)`（非阻塞）取回，主线程再也不会因为读属性而被 mpv 卡住。
+        _ = mpv_observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE)
+        _ = mpv_observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE)
+        _ = mpv_observe_property(handle, 3, "pause", MPV_FORMAT_FLAG)
+        _ = mpv_observe_property(handle, 4, "eof-reached", MPV_FORMAT_FLAG)
         // 渲染上下文由控制器在 GL 上下文 current 之后显式创建（见 configureCore）。
         startEventPump()
     }
@@ -338,33 +351,30 @@ final class MPVPlayerCore {
 
     func play() {
         guard let handle else { return }
+        observedPaused = false
         setProperty("pause", "no", on: handle)
     }
 
     func pause() {
         guard let handle else { return }
+        observedPaused = true
         setProperty("pause", "yes", on: handle)
     }
 
     /// 显式设置暂停状态（`pause` 属性跨媒体保留，加载新文件时必须明确指定）。
     func setPaused(_ paused: Bool) {
         guard let handle else { return }
+        observedPaused = paused
         setProperty("pause", paused ? "yes" : "no", on: handle)
     }
 
     func togglePause() {
         guard let handle else { return }
-        var paused: Int32 = 0
-        mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
-        setProperty("pause", paused == 0 ? "yes" : "no", on: handle)
+        observedPaused.toggle()
+        setProperty("pause", observedPaused ? "yes" : "no", on: handle)
     }
 
-    var isPaused: Bool {
-        guard let handle else { return true }
-        var paused: Int32 = 0
-        mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
-        return paused == 1
-    }
+    var isPaused: Bool { observedPaused }
 
     /// 设定倍速。**这是换到 mpv 的核心收益**：mpv 原生处理音调补偿，
     /// 不需要任何"先还倍速再 seek"之类的规避动作。
@@ -404,6 +414,9 @@ final class MPVPlayerCore {
         state = .idle
         currentTime = 0
         duration = 0
+        observedTime = 0
+        observedDuration = 0
+        observedEOF = false
     }
 
     func shutdown() {
@@ -545,9 +558,7 @@ final class MPVPlayerCore {
         // 下一次轮询里被立刻判成"播完"→ 暂停 → 连播链断掉。
         // 因此只有"当前这个文件确实加载完成过"时才看这个属性。
         if hasLoadedCurrentFile, state != .ended {
-            var eofReached: Int32 = 0
-            if mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &eofReached) >= 0,
-               eofReached == 1 {
+            if observedEOF {
                 MPVLogSink.write("[eof] eof-reached=true，判定为播完")
                 state = .ended
             }
@@ -572,7 +583,28 @@ final class MPVPlayerCore {
                 // 与 `top` 显示的 80% CPU 自相矛盾 —— 这个矛盾本身就是线索。
                 // NONE 的语义是"当前没有更多事件"，直接结束这一轮即可。
                 return
+            case MPV_EVENT_PROPERTY_CHANGE:
+                guard let raw = event.pointee.data else { break }
+                let prop = raw.assumingMemoryBound(to: mpv_event_property.self).pointee
+                // 没有媒体时 time-pos / duration 变成"不可用"（格式 NONE）：缓存归零，别留着上一个视频的值。
+                guard prop.format != MPV_FORMAT_NONE, let value = prop.data else {
+                    switch String(cString: prop.name) {
+                    case "time-pos": observedTime = 0
+                    case "duration": observedDuration = 0
+                    case "eof-reached": observedEOF = false
+                    default: break
+                    }
+                    break
+                }
+                switch String(cString: prop.name) {
+                case "time-pos": observedTime = value.load(as: Double.self)
+                case "duration": observedDuration = value.load(as: Double.self)
+                case "pause": observedPaused = value.load(as: Int32.self) != 0
+                case "eof-reached": observedEOF = value.load(as: Int32.self) != 0
+                default: break
+                }
             case MPV_EVENT_FILE_LOADED:
+                observedEOF = false
                 isLoadingNewFile = false
                 hasLoadedCurrentFile = true
                 finishPendingLoad(success: true)
@@ -633,42 +665,10 @@ final class MPVPlayerCore {
         }
     }
 
-    /// 每次事件泵都刷新位置/时长：mpv 没有"属性变化的回调"这么方便的东西，
-    /// 观察属性还得额外注册，直接轮询更简单也更可控（100Hz 开销可忽略）。
-    private var progressLogCount = 0
-
+    /// 每次事件泵都刷新位置/时长：读的是上面观察到的缓存值，**不向 mpv 发阻塞请求**。
     func refreshProgress() {
-        guard let handle else { return }
-        var time: Double = 0
-        let timeStatus = mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time)
-        if progressLogCount % 1000 == 0 {
-            var dur: Double = 0
-            let durStatus = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &dur)
-            var paused: Int32 = -1
-            mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
-            var idle: Int32 = -1
-            mpv_get_property(handle, "idle-active", MPV_FORMAT_FLAG, &idle)
-            var aid: Int64 = -1
-            let aidStatus = mpv_get_property(handle, "aid", MPV_FORMAT_INT64, &aid)
-            var mute: Int32 = -1
-            mpv_get_property(handle, "mute", MPV_FORMAT_FLAG, &mute)
-            var vol: Double = -1
-            mpv_get_property(handle, "volume", MPV_FORMAT_DOUBLE, &vol)
-            var aoPtr: UnsafeMutablePointer<CChar>?
-            let aoStatus = mpv_get_property(handle, "ao", MPV_FORMAT_STRING, &aoPtr)
-            let aoText = aoStatus >= 0 ? (aoPtr.map { String(cString: $0) } ?? "空") : "读取失败"
-            if aoPtr != nil { mpv_free(aoPtr) }
-            var audioParams = [CChar](repeating: 0, count: 128)
-            let apStatus = mpv_get_property(handle, "audio-params", MPV_FORMAT_STRING, &audioParams)
-            let apText = apStatus >= 0 ? String(cString: audioParams) : "n/a"
-            _ = apText
-            MPVLogSink.write("[progress] t=\(time) dur=\(dur) pause=\(paused) idle=\(idle) | aid 状态=\(aidStatus) 值=\(aid) | mute=\(mute) vol=\(vol) | audio-params=\(apText.prefix(40)) | ao=\(aoText)")
-        }
-        progressLogCount += 1
-        if timeStatus >= 0, time.isFinite {
-            currentTime = max(0, time)
-        }
-        refreshDuration()
+        if observedTime.isFinite { currentTime = max(0, observedTime) }
+        if observedDuration.isFinite, observedDuration > 0 { duration = observedDuration }
         if state == .playing || state == .paused {
             state = isPaused ? .paused : .playing
         }
@@ -676,11 +676,7 @@ final class MPVPlayerCore {
     }
 
     private func refreshDuration() {
-        guard let handle else { return }
-        var total: Double = 0
-        if mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &total) >= 0, total.isFinite, total > 0 {
-            duration = total
-        }
+        if observedDuration.isFinite, observedDuration > 0 { duration = observedDuration }
     }
 
     // MARK: - 小工具

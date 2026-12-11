@@ -16,6 +16,7 @@ enum FlightRecorder {
     nonisolated(unsafe) private static var fd: Int32 = -1
     nonisolated(unsafe) private static var recording = false
     nonisolated(unsafe) private static var pendingSince: CFAbsoluteTime = 0
+    nonisolated(unsafe) private static var didSample = false
     nonisolated(unsafe) private static var heartbeat: Thread?
     nonisolated(unsafe) private static var stopAt: CFAbsoluteTime = 0
     nonisolated(unsafe) private static var observers: [NSObjectProtocol] = []
@@ -34,6 +35,7 @@ enum FlightRecorder {
             fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         }
         recording = fd >= 0
+        didSample = false
         stopAt = .greatestFiniteMagnitude
         lock.unlock()
         guard recording else { return }
@@ -63,6 +65,23 @@ enum FlightRecorder {
         fsync(fd)
     }
 
+    private static func captureHangSample() {
+        let path = fileURL().deletingLastPathComponent().appendingPathComponent("hang-sample.txt").path
+        write("主线程卡住，正在抓取采样 → \(path)")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        p.arguments = ["\(ProcessInfo.processInfo.processIdentifier)", "2", "-file", path]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+            p.waitUntilExit()
+            // 立刻刷盘：随后用户可能强制重启。
+            let q = Process(); q.executableURL = URL(fileURLWithPath: "/bin/sync"); try? q.run(); q.waitUntilExit()
+            write("采样完成并已刷盘")
+        } catch { write("采样启动失败: \(error)") }
+    }
+
     private static func fileURL() -> URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/Swiftlili", isDirectory: true)
@@ -80,6 +99,12 @@ enum FlightRecorder {
                 let now = CFAbsoluteTimeGetCurrent()
                 let pending = pendingSince
                 write(pending > 0 ? String(format: "♥ 主线程未响应 %.2fs", now - pending) : "♥ ok")
+                // 主线程停住超过 1.5 秒：自动对本进程抓一次采样（含主线程的完整调用栈），写到日志目录。
+                // 整机冻结后这是唯一能留下"主线程到底卡在哪一行"的证据。每个全屏会话只抓一次。
+                if pending > 0, now - pending > 1.5, !didSample {
+                    didSample = true
+                    captureHangSample()
+                }
                 if pending == 0 {
                     pendingSince = now
                     DispatchQueue.main.async { pendingSince = 0 }
