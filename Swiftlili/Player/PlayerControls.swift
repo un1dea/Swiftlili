@@ -82,6 +82,8 @@ struct PlayerControls: View {
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
+        // 固定行高：开 / 关弹幕时多出的发送框（28pt）不能让整条控制栏变高变矮。
+        .frame(height: 28)
     }
 
     // MARK: 弹幕：开关 · 发送框 · 设置

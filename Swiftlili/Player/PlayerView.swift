@@ -297,55 +297,67 @@ struct PlaybackEndedOverlay: View {
 }
 
 
+/// 音量：喇叭按钮（点一下静音 / 取消静音）+ 悬停时向右展开的横向音量条。
+/// 和主流播放器一致，不用弹层：鼠标移上去就能直接拖，移开自动收起；拖动期间保持展开、控制栏不会自动隐藏。
 struct VolumeControl: View {
     @ObservedObject var controller: PlaybackController
     var onPresentationChanged: (Bool) -> Void = { _ in }
-    @State private var isShowingVolume = false
+    @State private var isHovering = false
+    @State private var isDragging = false
+
+    private var expanded: Bool { isHovering || isDragging }
+    private var level: Double { controller.isMuted ? 0 : Double(controller.volume) / 100 }
 
     var body: some View {
-        Button {
-            isShowingVolume.toggle()
-        } label: {
-            Image(systemName: volumeSymbol)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .popover(isPresented: $isShowingVolume, arrowEdge: .bottom) {
-            VStack(spacing: 10) {
-                Text("\(controller.volume)%")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-
-                VerticalVolumeSlider(
-                    value: Binding(
-                        get: { Double(controller.volume) },
-                        set: { controller.setVolume(Int($0.rounded())) }
-                    )
-                )
-                .frame(width: 24, height: 96)
-                .accessibilityLabel("音量")
-                .accessibilityValue("\(controller.volume)%")
-
-                Button {
-                    controller.toggleMute()
-                } label: {
-                    Image(systemName: controller.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .frame(width: 24, height: 20)
-                }
-                .help(controller.isMuted ? "取消静音" : "静音")
+        HStack(spacing: 4) {
+            Button { controller.toggleMute() } label: {
+                Image(systemName: volumeSymbol)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            // 播放控制区固定是深色；弹层自己是一个独立窗口，继承不到上面的
-            // `colorScheme` 覆盖，会随系统外观变成浅色。这里把弹层窗口本身钉成深色外观。
-            .environment(\.colorScheme, .dark)
-            .background(ForcedDarkPopoverAppearance())
+            .help(controller.isMuted ? "取消静音" : "静音")
+            .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
+
+            slider
+                .frame(width: expanded ? 78 : 0, height: 26)
+                .opacity(expanded ? 1 : 0)
+                .clipped()
         }
-        .onChange(of: isShowingVolume) { showing in
-            onPresentationChanged(showing)
-        }
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.16), value: expanded)
+        .onChange(of: expanded) { onPresentationChanged($0) }
         .onDisappear { onPresentationChanged(false) }
-        .help("调节音量")
+    }
+
+    private var slider: some View {
+        GeometryReader { proxy in
+            let w = max(proxy.size.width, 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.28)).frame(height: 4)
+                Capsule().fill(Color.white).frame(width: max(0, w * level), height: 4)
+                Circle().fill(Color.white).frame(width: 12, height: 12)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: min(max(w * level - 6, 0), w - 12))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        isDragging = true
+                        controller.setVolume(Int((min(1, max(0, value.location.x / w)) * 100).rounded()))
+                    }
+                    .onEnded { _ in isDragging = false }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(controller.volume)%")
+            .accessibilityAdjustableAction { direction in
+                controller.changeVolume(by: direction == .increment ? 5 : -5)
+            }
+        }
+        .help("音量 \(controller.volume)%")
     }
 
     private var volumeSymbol: String {
@@ -353,47 +365,6 @@ struct VolumeControl: View {
         if controller.volume < 34 { return "speaker.wave.1.fill" }
         if controller.volume < 67 { return "speaker.wave.2.fill" }
         return "speaker.wave.3.fill"
-    }
-}
-
-private struct VerticalVolumeSlider: NSViewRepresentable {
-    @Binding var value: Double
-
-    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
-
-    func makeNSView(context: Context) -> NSSlider {
-        let slider = NSSlider(
-            value: value,
-            minValue: 0,
-            maxValue: 100,
-            target: context.coordinator,
-            action: #selector(Coordinator.valueChanged(_:))
-        )
-        slider.isVertical = true
-        slider.isContinuous = true
-        slider.altIncrementValue = 1
-        slider.trackFillColor = .controlAccentColor
-        slider.setAccessibilityLabel("音量")
-        return slider
-    }
-
-    func updateNSView(_ slider: NSSlider, context: Context) {
-        context.coordinator.value = $value
-        if abs(slider.doubleValue - value) >= 0.5 {
-            slider.doubleValue = value
-        }
-    }
-
-    final class Coordinator: NSObject {
-        var value: Binding<Double>
-
-        init(value: Binding<Double>) {
-            self.value = value
-        }
-
-        @objc func valueChanged(_ sender: NSSlider) {
-            value.wrappedValue = sender.doubleValue
-        }
     }
 }
 
@@ -711,19 +682,6 @@ private struct PlayerStageShape: Shape {
 ///
 /// SwiftUI 的 `.environment(\.colorScheme, .dark)` 只改 SwiftUI 的取色，
 /// 弹层背后那层系统材质仍按窗口外观渲染，所以浅色系统下会是一块白玻璃。
-private struct ForcedDarkPopoverAppearance: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { AppearanceView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class AppearanceView: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.appearance = NSAppearance(named: .darkAqua)
-        }
-    }
-}
-
-
 /// 键盘调音量时浮在画面顶部的小提示：喇叭图标 + 细进度条 + 百分比。
 private struct PlayerVolumeHUD: View {
     let volume: Int
