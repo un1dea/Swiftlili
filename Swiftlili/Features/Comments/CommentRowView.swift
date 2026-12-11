@@ -70,13 +70,15 @@ final class CommentRowView: NSView {
                 self.needsDisplay = true
             })
         }
-        for (attachment, url, points) in l.attachments where attachment.image == nil {
+        for (attachment, url, points) in l.attachments where !((attachment as? EmoteAttachment)?.isLoaded ?? false) {
             tasks.append(Task { [weak self] in
-                guard let loaded = try? await ImageRepository.shared.image(for: url, maximumPixelSize: Int(points * 3)),
+                let result = try? await ImageRepository.shared.image(for: url, maximumPixelSize: Int(points * 3))
+                guard let loaded = result,
                       !Task.isCancelled, let self, self.rowLayout === l else { return }
                 let sized = (loaded.copy() as? NSImage) ?? loaded
                 sized.size = NSSize(width: points, height: points)
-                attachment.image = sized
+                (attachment as? EmoteAttachment)?.isLoaded = true
+                for t in l.texts { t.box?.apply(image: sized, for: url) }
                 l.version += 1
                 self.needsDisplay = true
             })

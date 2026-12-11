@@ -57,6 +57,17 @@ enum CommentColor {
 }
 
 /// 排好版的一行：所有要画的东西和可点击区域都是坐标，画的时候不再做任何测量。
+/// 评论里的行内表情：记住自己的图片地址，图片取回后按地址回填到排版用的那份文本里。
+final class EmoteAttachment: NSTextAttachment {
+    let url: URL
+    var isLoaded = false
+    init(url: URL) {
+        self.url = url
+        super.init(data: nil, ofType: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 final class CommentRowLayout {
     /// 一段文字。普通文字直接画；正文（可能带行内大小表情）用 TextKit 排版，量和画用同一个 `NSLayoutManager`。
     struct TextItem {
@@ -83,10 +94,28 @@ final class CommentRowLayout {
             height = ceil(manager.usedRect(for: container).height)
         }
 
+        /// 已取回的表情图（按地址）。表情不交给 TextKit 画：它在新系统里对行内附件的绘制不可靠，
+        /// 所以文字里只占位（透明图撑出位置），图自己按排版出的位置画。
+        var emoteImages: [URL: NSImage] = [:]
+
+        func apply(image: NSImage, for url: URL) { emoteImages[url] = image }
+
         func draw(at origin: CGPoint) {
             let range = manager.glyphRange(for: container)
             manager.drawBackground(forGlyphRange: range, at: origin)
             manager.drawGlyphs(forGlyphRange: range, at: origin)
+            guard !emoteImages.isEmpty else { return }
+            storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, charRange, _ in
+                guard let attachment = value as? EmoteAttachment, let image = emoteImages[attachment.url] else { return }
+                let glyph = manager.glyphIndexForCharacter(at: charRange.location)
+                let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let location = manager.location(forGlyphAt: glyph)          // 相对行片段左上角，y 是基线
+                let size = attachment.bounds.size
+                let rect = CGRect(x: origin.x + line.minX + location.x,
+                                  y: origin.y + line.minY + location.y - size.height - attachment.bounds.minY,
+                                  width: size.width, height: size.height)
+                image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
         }
     }
     struct ImageItem { let url: URL; let rect: CGRect; let radius: CGFloat; let pixelSize: Int }
@@ -323,8 +352,12 @@ final class CommentRowLayout {
                 result.append(NSAttributedString(string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), attributes: base))
             }
             let points = font.pointSize * (emote.size >= 2 ? 2.4 : 1.45)
-            let attachment = NSTextAttachment()
+            let attachment = EmoteAttachment(url: url)
             attachment.bounds = CGRect(x: 0, y: -font.pointSize * 0.28, width: points, height: points)
+            // 先放一张同样大小的透明占位图：没有 image 的附件在新系统的 TextKit 1 里只占 1pt 宽，
+            // 图片取回前后排版不一致，表情位置会被挤没。
+            let placeholder = NSImage(size: NSSize(width: points, height: points))
+            attachment.image = placeholder
             result.append(NSAttributedString(attachment: attachment))
             attachments.append((attachment, url, points))
             cursor = match.range.location + match.range.length

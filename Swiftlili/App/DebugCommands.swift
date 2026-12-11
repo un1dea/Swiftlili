@@ -70,12 +70,20 @@ enum DebugCommands {
             {"rpid":1,"ctime":0,"like":1,"action":0,"root":0,"parent":0,"rcount":0,"replies":[],
              "member":{"mid":"1","uname":"硬核视距","avatar":""},
              "content":{"message":"厉害，楼上楼下[doge]，再来一句比较长的文字看看换行之后表情在行尾会不会被裁[doge][doge]",
-               "emote":{"[doge]":{"url":"https://i0.hdslb.com/bfs/emote/3087d273a78ccee32a5f6b4b8fb3c2ea6fdd0ff0.png","meta":{"size":1}}}}}
+               "emote":{"[doge]":{"url":"https://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png","meta":{"size":1}}}}}
             """
             if let comment = try? JSONDecoder().decode(Comment.self, from: Data(json.utf8)) {
                 let input = CommentRowInput(root: comment, replies: [], moreTitle: nil, isLoadingMore: false,
                                             working: [], composerFor: nil, userMID: nil, isLoadingNote: false)
                 let layout = CommentRowLayout.make(input, width: 380)
+                var dbg = "attachments=\(layout.attachments.count)\n"
+                for t in layout.texts { if let b = t.box {
+                    dbg += "box len=\(b.storage.length) glyphs=\(b.manager.numberOfGlyphs) str=\(b.storage.string.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "))\n"
+                    b.storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: b.storage.length)) { v, r, _ in
+                        if let a = v as? NSTextAttachment { dbg += "  att at \(r) bounds=\(a.bounds) cls=\(type(of: a)) glyphRect=\(b.manager.boundingRect(forGlyphRange: b.manager.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: b.container))\n" }
+                    }
+                } }
+                try? dbg.write(toFile: "/tmp/swiftlili-dbg.txt", atomically: true, encoding: .utf8)
                 let row = CommentRowView(frame: NSRect(x: 0, y: 0, width: 380, height: layout.height))
                 let host = NSWindow(contentRect: row.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 host.contentView = row
@@ -83,9 +91,19 @@ enum DebugCommands {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     row.needsDisplay = true
                     row.displayIfNeeded()
-                    let rep = row.bitmapImageRepForCachingDisplay(in: row.bounds)!
-                    row.cacheDisplay(in: row.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/swiftlili-row.png"))
+                    let n = layout.texts.compactMap { $0.box?.emoteImages.count }.reduce(0, +)
+                    try? "emoteImages=\(n) version=\(layout.version)".write(toFile: "/tmp/swiftlili-dbg2.txt", atomically: true, encoding: .utf8)
+                    if let cg = row.layer?.contents, CFGetTypeID(cg as CFTypeRef) == CGImage.typeID {
+                        let image = cg as! CGImage
+                        let canvas = NSImage(size: NSSize(width: image.width, height: image.height))
+                        canvas.lockFocus()
+                        NSColor(white: 0.12, alpha: 1).setFill()
+                        NSRect(x: 0, y: 0, width: image.width, height: image.height).fill()
+                        NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)).draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+                        canvas.unlockFocus()
+                        let rep = NSBitmapImageRep(data: canvas.tiffRepresentation!)!
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/swiftlili-row.png"))
+                    }
                     _ = host
                 }
             }
