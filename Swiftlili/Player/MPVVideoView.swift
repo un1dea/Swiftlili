@@ -155,97 +155,61 @@ final class MPVGLLayer: CAOpenGLLayer, @unchecked Sendable {
     }
 }
 
+/// **软件渲染画布（默认）**：mpv 把一帧渲染进内存位图，位图直接交给图层，由 GPU 合成、缩放、显示。
+///
+/// 为什么默认用它：OpenGL 路径在这台机器 / 系统上会把整个显示系统拖死（采样证据：`flushBuffer` 里
+/// `NSWaitUntilHostTime` 永久等待；换成 `CAOpenGLLayer` 后又出现画面撕裂和整机冻结）。软件渲染完全不碰 GL / GPU
+/// 渲染管线，只剩"CPU 做颜色转换（解码仍然是 VideoToolbox 硬件解码）+ 位图交给图层"，不会冻结系统。
+/// 代价是 CPU 占用比 GPU 渲染高；渲染分辨率封顶（见 `MPVPlayerCore.maximumRenderWidth`），放大交给图层。
 final class MPVSoftwareVideoView: NSView, MPVVideoSurface {
-    /// 画面变化时回调，让上层知道需要重绘。
     var onFrameRendered: (() -> Void)?
-
-    private var image: CGImage?
     private let player: MPVPlayerCore
-    /// 保留最近一帧的快照，避免 `Data` 在绘制前被释放（CGImage 会 retain provider，
-    /// 但显式持有更直观，也便于排查）。
-    private var lastSnapshot: Data?
 
     init(player: MPVPlayerCore) {
         self.player = player
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
+        layer?.contentsGravity = .resize       // 位图的宽高比与视图一致（mpv 已在位图里留好黑边）
+        layer?.magnificationFilter = .linear
+        layer?.minificationFilter = .linear
+        layerContentsRedrawPolicy = .never
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
 
-    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
 
-    /// 由渲染定时器调用：向播放器要一帧，拿到就重绘。
+    /// 由渲染定时器调用：向播放器要一帧，拿到就换到图层上。
     func renderTick() {
-        let scale = window?.backingScaleFactor ?? 1
+        let scale = window?.backingScaleFactor ?? 2
         let width = Int(bounds.width * scale)
         let height = Int(bounds.height * scale)
         guard width > 0, height > 0 else { return }
-        guard player.renderFrame(width: width, height: height) else { return }
-        makeImage(width: width, height: height)
-        needsDisplay = true
+        guard player.renderFrame(width: width, height: height), let image = makeImage() else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        CATransaction.commit()
         onFrameRendered?()
     }
 
-    private func makeImage(width: Int, height: Int) {
-        // **宽度以播放器实际渲染的为准**，不要用视图自己算的那个：
-        // 播放器会对渲染尺寸设上限（见 MPVPlayerCore.maximumRenderWidth），
-        // 两者不一致时按视图算的宽去解读缓冲就会整屏错行。
+    private func makeImage() -> CGImage? {
         let width = player.pixelWidth
         let height = player.pixelHeight
-        guard let buffer = player.frameBuffer, width > 0, height > 0 else { return }
-        let byteCount = width * height * 4
-        // **必须先拷一份快照**，不能让 `CGDataProvider` 直接指向 mpv 的渲染缓冲。
-        //
-        // 这是实测崩过的：mpv 的 vo 线程会持续往同一块内存写下一帧，而 CGImage
-        // 在被绘制前一直引用那块内存 —— 一边读一边写，最后崩在
-        // `makeImage` 里（崩溃报告栈：vo_thread → flip_page → makeImage）。
-        // 拷贝的代价是每帧多一次 memcpy，换来的是没有竞态。
-        let snapshot = Data(bytes: buffer, count: byteCount)
-        lastSnapshot = snapshot
-        guard let provider = CGDataProvider(data: snapshot as CFData) else { return }
-        let bitmapInfo = CGBitmapInfo(
-            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
-                | CGBitmapInfo.byteOrder32Little.rawValue
-        )
-        // 让 CGImage 持有快照（provider 内部已 retain），视图侧不再引用播放器内存。
-        image = CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: bitmapInfo,
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        context.setFillColor(NSColor.black.cgColor)
-        context.fill(bounds)
-        guard let image else { return }
-        // 最近邻之外的插值交给系统；这里保持画面铺满，比例由上层视图控制。
-        context.interpolationQuality = .medium
-        // 必须翻转：mpv 软件渲染的 `bgra` 缓冲**第 0 行是画面顶部**（自上而下），
-        // 而 `CGContext.draw` 按**左下角为原点**摆图，直接画会上下颠倒
-        // （POC 实测截图：bilibili 水印跑到了左下角）。
-        context.saveGState()
-        context.translateBy(x: 0, y: bounds.height)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: bounds.size))
-        context.restoreGState()
+        guard let buffer = player.frameBuffer, width > 0, height > 0 else { return nil }
+        // **必须拷一份快照**：mpv 会继续往同一块内存写下一帧，CGImage 在被合成前一直引用它（实测崩过）。
+        let snapshot = Data(bytes: buffer, count: width * height * 4)
+        guard let provider = CGDataProvider(data: snapshot as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        // 尺寸变了要重绘一帧，否则会留下上一尺寸的画面。
-        // （`reshape()` 是 NSOpenGLView 的方法，普通 NSView 没有。）
-        renderTick()
+        renderTick()      // 尺寸变了立刻按新尺寸重画一帧，否则会留着旧尺寸的画面
     }
 }

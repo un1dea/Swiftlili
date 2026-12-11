@@ -155,6 +155,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     // MARK: 视频全屏：两侧栏无动画收起，画面铺满
 
     private var isVideoFullscreen = false
+    private var fullscreenSettleUntil = Date.distantPast
     private var sidebarWasOpen = false
 
     /// 进入视频全屏：侧栏和右侧栏**无动画**直接收起，播放器铺满内容区；退出时直接恢复进入前的状态。
@@ -162,6 +163,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     private func videoFullscreenChanged(_ on: Bool) {
         guard on != isVideoFullscreen else { return }
         isVideoFullscreen = on
+        fullscreenSettleUntil = Date().addingTimeInterval(1.5)
         FlightRecorder.log("主窗口收到全屏状态=\(on)，开始\(on ? "收起" : "恢复")两侧栏")
         guard !isRestoringLayout else { return }
         isApplyingWidth = true
@@ -261,7 +263,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     /// 用户拖分隔线、折叠 / 展开分栏之后：把状态记下来。
     private func splitViewDidResize() {
-        guard !isRestoringLayout, !isApplyingWidth else { return }
+        // 视频全屏期间、以及全屏进出的系统动画结束前，分栏的收起 / 恢复都是程序动作，不是用户的选择：不记录。
+        guard !isRestoringLayout, !isApplyingWidth, !isVideoFullscreen, Date() > fullscreenSettleUntil else { return }
         let defaults = UserDefaults.standard
         defaults.set(sidebarItem.isCollapsed, forKey: "sidebarCollapsed")
         if !sidebarItem.isCollapsed { defaults.set(Double(sidebarItem.viewController.view.frame.width), forKey: "sidebarWidth") }

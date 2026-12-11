@@ -191,7 +191,7 @@ final class MPVPlayerCore {
         return true
     }
 
-    private func createSoftwareRenderContext() {
+    func createSoftwareRenderContext() {
         guard let handle, renderContext == nil else { return }
         // **API 类型串必须自己持有**。
         //
@@ -448,7 +448,7 @@ final class MPVPlayerCore {
     ///
     /// 这是权衡不是最优：真正的解法是回到 GPU 渲染（Metal/GL）。
     /// 当前取"先让机器不烫、画面够看"。
-    static let maximumRenderWidth = 960
+    static let maximumRenderWidth = 1600
 
     @discardableResult
     func renderFrame(width: Int, height: Int) -> Bool {

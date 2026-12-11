@@ -139,19 +139,22 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private var videoFullscreenChangedWindowMode = false
     private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
 
+    /// 默认用**软件渲染**（见 `MPVSoftwareVideoView`）：OpenGL 路径在本机会把显示系统拖死。
+    /// 想试 OpenGL（实验）：`defaults write life.vae.Swiftlili GLRenderer -bool YES`，重启生效。
+    static let usesOpenGL = UserDefaults.standard.bool(forKey: "GLRenderer")
+
     private override init() {
-        videoSurface = MPVOpenGLVideoView(player: MPVPlaybackController.core)
+        videoSurface = Self.usesOpenGL
+            ? MPVOpenGLVideoView(player: MPVPlaybackController.core)
+            : MPVSoftwareVideoView(player: MPVPlaybackController.core)
         super.init()
         configureCore()
-        // **必须在 mpv 初始化之后、且 GL 上下文 current 的情况下创建渲染上下文。**
-        // mpv 会立刻用这个上下文探测 GL 能力并初始化自己的 GL 状态。
         if let glView = videoSurface as? MPVOpenGLVideoView {
+            // **必须在 mpv 初始化之后、且 GL 上下文 current 的情况下创建渲染上下文。**
             glView.makeRenderContextCurrent()
-        }
-        if !Self.core.createOpenGLRenderContext() {
-            // 理论上不该发生（已单独验证过这份 libmpv 的 GL 后端可用）。
-            // 真失败的话画面会是黑的，所以明确记一行，便于定位。
-            MPVLogSink.write("[gl] GPU 渲染上下文创建失败，画面可能黑屏")
+            if !Self.core.createOpenGLRenderContext() { MPVLogSink.write("[gl] GPU 渲染上下文创建失败，画面可能黑屏") }
+        } else {
+            Self.core.createSoftwareRenderContext()
         }
         videoSurface.onFrameRendered = { [weak self] in
             self?.renderTickScheduled = true
@@ -167,7 +170,8 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     private func configureCore() {
         Self.core.configure(options: [
             "vo": "libmpv",                    // 由 App 提供渲染（本构建不能自己开窗）
-            "hwdec": "videotoolbox",           // 硬件解码
+            // 解码用 VideoToolbox 硬件解码；软件渲染时必须用 `-copy`（解码后拷回内存），不依赖 GL 互操作。
+            "hwdec": Self.usesOpenGL ? "videotoolbox" : "videotoolbox-copy",
             "ao": "coreaudio",                 // macOS 原生音频输出
             "keep-open": "yes",                // 播完停在结尾，不退出
             "terminal": "no",
