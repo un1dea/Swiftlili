@@ -98,6 +98,8 @@ enum DebugCommands {
             MPVPlaybackController.shared.flowingDanmaku = (arg != "simple")
         case "seekto":      // arg: 秒
             if let t = Double(arg) { MPVPlaybackController.shared.seek(to: t) }
+        case "fullscreen":  // 进入 / 退出视频全屏
+            MPVPlaybackController.shared.toggleFullScreen()
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()

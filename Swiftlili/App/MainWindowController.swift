@@ -162,6 +162,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     private func videoFullscreenChanged(_ on: Bool) {
         guard on != isVideoFullscreen else { return }
         isVideoFullscreen = on
+        FlightRecorder.log("主窗口收到全屏状态=\(on)，开始\(on ? "收起" : "恢复")两侧栏")
         guard !isRestoringLayout else { return }
         isApplyingWidth = true
         if on {
@@ -172,6 +173,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             if sidebarWasOpen { sidebarItem.isCollapsed = false }
             refreshInspector(animated: false)     // 按页面和用户设置决定右侧栏开不开，并恢复记住的宽度
         }
+        FlightRecorder.log("两侧栏\(on ? "已收起" : "已恢复")")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.isApplyingWidth = false }
     }
 

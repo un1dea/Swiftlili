@@ -507,6 +507,17 @@ final class MPVPlayerCore {
 
     // MARK: - 事件泵
 
+    /// 当前视频的解码 / 渲染参数（只用于全屏黑匣子日志）。
+    func debugVideoInfo() -> String {
+        guard let handle else { return "无 mpv 句柄" }
+        func prop(_ name: String) -> String {
+            guard let c = mpv_get_property_string(handle, name) else { return "-" }
+            defer { mpv_free(c) }
+            return String(cString: c)
+        }
+        return "解码=\(prop("hwdec-current")) 编码=\(prop("video-codec")) 尺寸=\(prop("video-params/w"))x\(prop("video-params/h")) 像素格式=\(prop("video-params/pixelformat")) 帧率=\(prop("container-fps")) 色彩=\(prop("video-params/colormatrix"))/\(prop("video-params/gamma")) 旋转=\(prop("video-params/rotate"))"
+    }
+
     private func startEventPump() {
         guard eventTimer == nil else { return }
         // 25Hz：位置对外本来就只以 10Hz 发布（见 `MPVPlaybackController.applyProgress`），

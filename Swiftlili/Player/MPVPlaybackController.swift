@@ -523,6 +523,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     // MARK: - 视频全屏
 
     func toggleFullScreen() {
+        if !FlightRecorder.isRecording {
+            FlightRecorder.begin(fullscreenContext())
+        }
+        FlightRecorder.log("toggleFullScreen 入口 isVideoFullscreen=\(isVideoFullscreen)")
         guard let window = fullscreenWindow ?? videoSurface.window ?? NSApp.mainWindow else { return }
         if isVideoFullscreen {
             if videoFullscreenChangedWindowMode {
@@ -536,16 +540,28 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             let windowWasAlreadyFullscreen = window.styleMask.contains(.fullScreen)
             videoFullscreenChangedWindowMode = !windowWasAlreadyFullscreen
             window.collectionBehavior.insert(.fullScreenPrimary)
+            FlightRecorder.log("隐藏工具栏")
             window.toolbar?.isVisible = false
+            FlightRecorder.log("置 isVideoFullscreen = true（侧栏收起、画面铺满由此触发）")
             isVideoFullscreen = true
+            FlightRecorder.log("isVideoFullscreen 已置位，请求系统全屏 alreadyFS=\(windowWasAlreadyFullscreen)")
             guard !windowWasAlreadyFullscreen else { return }
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.isVideoFullscreen,
                       self.fullscreenWindow === window else { return }
                 guard !window.styleMask.contains(.fullScreen) else { return }
+                FlightRecorder.log("调用 window.toggleFullScreen（进入）")
                 window.toggleFullScreen(nil)
+                FlightRecorder.log("window.toggleFullScreen 已返回")
             }
         }
+    }
+
+    /// 全屏会话开头记录的环境信息。
+    private func fullscreenContext() -> String {
+        let screen = NSApp.mainWindow?.screen ?? NSScreen.main
+        let screens = NSScreen.screens.map { "\(Int($0.frame.width))x\(Int($0.frame.height))@\($0.backingScaleFactor)x" }.joined(separator: ", ")
+        return "视频 bvid=\(bvid ?? "-") cid=\(cid.map(String.init) ?? "-") 画质=\(selectedQuality) 直播=\(isLive) 播放中=\(isPlaying) 进度=\(Int(timeSeconds))s/\(Int(durationSeconds))s 倍速=\(speed)\n屏幕: \(screens) 当前=\(screen.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "-")\n播放器: \(Self.core.debugVideoInfo())\n画面视图: \(videoSurface.frame.width)x\(videoSurface.frame.height)"
     }
 
     func nativeFullscreenDidExit(_ window: NSWindow?) {
@@ -555,6 +571,8 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     }
 
     private func finishVideoFullscreen(in window: NSWindow?) {
+        FlightRecorder.log("退出全屏 finishVideoFullscreen")
+        FlightRecorder.scheduleEnd()
         isVideoFullscreen = false
         fullscreenWindow = nil
         videoFullscreenChangedWindowMode = false

@@ -167,6 +167,7 @@ final class DanmakuCanvasView: NSView {
         lastPlaying = false; lastRate = 0          // 强制下一次 tick 重设时间速率
 
         let lanes = max(1, Int((bounds.height * CGFloat(area)) / laneHeight))
+        FlightRecorder.log("弹幕重建 style=\(style) 弹幕数=\(messages.count) 画布=\(Int(bounds.width))x\(Int(bounds.height)) 轨道=\(lanes) now=\(Int(now))")
         laneFreeAt = Array(repeating: -1, count: lanes)
         laneBusyUntil = Array(repeating: -1, count: lanes)
         simpleTimes.removeAll()

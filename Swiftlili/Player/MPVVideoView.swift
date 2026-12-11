@@ -27,6 +27,8 @@ protocol MPVVideoSurface: NSView {
 final class MPVOpenGLVideoView: NSOpenGLView, MPVVideoSurface {
     private let player: MPVPlayerCore
     var onFrameRendered: (() -> Void)?
+    private var glFrames = 0
+    private var lastSize: (Int, Int) = (0, 0)
 
     init(player: MPVPlayerCore) {
         self.player = player
@@ -60,9 +62,21 @@ final class MPVOpenGLVideoView: NSOpenGLView, MPVVideoSurface {
         let width = Int(backing.width.rounded())
         let height = Int(backing.height.rounded())
         guard width > 0, height > 0 else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
         if player.renderGL(fbo: 0, width: width, height: height) {
+            let t1 = CFAbsoluteTimeGetCurrent()
             context.flushBuffer()
+            let t2 = CFAbsoluteTimeGetCurrent()
             onFrameRendered?()
+            if FlightRecorder.isRecording {
+                glFrames += 1
+                let sizeChanged = (width, height) != lastSize
+                lastSize = (width, height)
+                // 尺寸变化、前 12 帧、以及任何一帧慢（渲染或 flushBuffer 超过 80ms）都记录。
+                if sizeChanged || glFrames <= 12 || (t1 - t0) > 0.08 || (t2 - t1) > 0.08 {
+                    FlightRecorder.log(String(format: "GL 帧#%d %dx%d render=%.0fms flush=%.0fms", glFrames, width, height, (t1 - t0) * 1000, (t2 - t1) * 1000))
+                }
+            } else { glFrames = 0 }
         }
     }
 
