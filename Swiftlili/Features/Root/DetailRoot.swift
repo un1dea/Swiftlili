@@ -290,22 +290,29 @@ private struct PlaceholderFeatureView: View {
 /// 工具栏下面的柔和淡出：内容滚到工具栏下面时渐渐融进背景，而不是被切断或盖一条实色条。
 /// 标题栏本身是透明的（`MainWindowController`），工具栏按钮浮在这层渐变之上。
 /// 只是一个静态渐变，不含实时模糊，滚动时没有额外开销。
+///
+/// 透明度曲线用 smootherstep：起点和终点的斜率都为 0，没有"折角"，肉眼看不出渐变从哪里开始、到哪里结束。
+/// （早先用三个停点的折线，落差集中在工具栏下沿一小段里，封面上就会出现一道台阶。）
 private struct ToolbarFade: View {
     /// 工具栏下沿之下，渐隐用掉的高度。
-    private let fadeLength: CGFloat = 30
+    private let fadeLength: CGFloat = 44
+    /// 工具栏内最深的遮罩。
+    private let peak: Double = 0.94
+    private let steps = 24
 
     var body: some View {
         GeometryReader { proxy in
             let bar = proxy.safeAreaInsets.top
             let height = bar + fadeLength
-            // 工具栏范围内基本盖住内容（标题、按钮下面不能透出文字），之后在 `fadeLength` 内渐隐到 0。
+            // 在工具栏高度的 45% 处开始变淡，到整条渐变的底部为 0。
+            let start = (bar * 0.45) / max(height, 1)
             LinearGradient(
-                stops: [
-                    .init(color: AppTheme.background.opacity(0.94), location: 0),
-                    .init(color: AppTheme.background.opacity(0.92), location: max(0, (bar - 10) / max(height, 1))),
-                    .init(color: AppTheme.background.opacity(0.50), location: max(0, bar / max(height, 1)) + 0.04),
-                    .init(color: AppTheme.background.opacity(0), location: 1)
-                ],
+                stops: (0...steps).map { i in
+                    let t = Double(i) / Double(steps)
+                    let x = min(max((t - start) / (1 - start), 0), 1)
+                    let eased = x * x * x * (x * (x * 6 - 15) + 10)       // smootherstep
+                    return .init(color: AppTheme.background.opacity(peak * (1 - eased)), location: t)
+                },
                 startPoint: .top, endPoint: .bottom)
                 .frame(height: height)
                 .ignoresSafeArea(.container, edges: .top)
