@@ -141,7 +141,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     }
 
     func focusSearch() {
-        window.makeFirstResponder(searchField)
+        searchField.focus()
     }
 
     // MARK: Toolbar

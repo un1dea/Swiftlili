@@ -9,14 +9,31 @@ final class SuggestingSearchField: NSSearchField {
 
     var isEditing: Bool { currentEditor() != nil }
 
+    /// 只有用户主动操作才允许取得焦点：点击、⌘K（`focus()`）、Tab。
+    ///
+    /// 侧栏折叠时原来持有焦点的侧栏列表消失，AppKit 会把焦点交给键盘循环里的下一个控件 ——
+    /// 就是这个搜索框，于是一折叠侧栏就自动激活搜索并弹出下拉。拒绝非用户发起的焦点即可。
+    private var userInitiated = false
+
     override func becomeFirstResponder() -> Bool {
+        let tab = NSApp.currentEvent.map { $0.type == .keyDown && $0.keyCode == 48 } ?? false
+        guard userInitiated || tab else { return false }
         let ok = super.becomeFirstResponder()
         if ok { DispatchQueue.main.async { [weak self] in self?.onFocus?() } }
         return ok
     }
 
+    /// 程序化聚焦（⌘K / 搜索命令）。
+    func focus() {
+        userInitiated = true
+        window?.makeFirstResponder(self)
+        userInitiated = false
+    }
+
     override func mouseDown(with event: NSEvent) {
+        userInitiated = true
         super.mouseDown(with: event)
+        userInitiated = false
         onFocus?()
     }
 }
