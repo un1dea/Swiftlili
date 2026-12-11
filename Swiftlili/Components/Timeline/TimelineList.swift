@@ -60,6 +60,7 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         private var lastNearEndCount = -1
         private var resizeWork: DispatchWorkItem?
         private var revealedID: String?
+        private var needsFirstUpdate = false
         private var pendingReveal: String?
 
         let itemID = NSUserInterfaceItemIdentifier("TimelineItem")
@@ -103,6 +104,10 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
 
         func update(_ new: TimelineList) {
             parent = new
+            // 滚动视图还没有真实宽度（刚创建、还没排版）时不能量高度：按错误宽度量出的高度会让 16:9 的封面
+            // 被塞进过矮 / 过高的行，宽度到了再重量时就是"先小后大"。等 `frameChanged` 拿到宽度后立刻重来。
+            guard scrollView.contentView.bounds.width > 1 else { needsFirstUpdate = true; return }
+            needsFirstUpdate = false
             layout.columnWidth = new.columnWidth
             layout.rowPadding = new.rowPadding
             layout.showsSeparator = new.showsSeparator
@@ -219,6 +224,10 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         // MARK: Scrolling / resize
 
         @objc private func frameChanged() {
+            if needsFirstUpdate, scrollView.contentView.bounds.width > 1, parent != nil {
+                update(parent)          // 第一次拿到宽度：立刻按真实宽度量并显示，不等防抖
+                return
+            }
             // 宽度变了：量好的高度全部作废；缩放过程中不逐帧重量，停下 0.12 秒后量一次。
             layout.invalidateLayout()
             resizeWork?.cancel()
