@@ -10,7 +10,7 @@ import SwiftUI
 struct PlayerControls: View {
     /// 控件栏从画面底部往上占用的高度（点）。手势层要把这一条让出去，否则控件点不到。
     /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。
-    static let reservedHeight: CGFloat = 104
+    static let reservedHeight: CGFloat = 108
 
     @ObservedObject var controller: PlaybackController
     var onInteractionChanged: (Bool) -> Void = { _ in }
@@ -39,9 +39,16 @@ struct PlayerControls: View {
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .tint(.primary)
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .frame(maxWidth: 760)
-        .modifier(PlayerControlSurface())
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 16).padding(.top, 30).padding(.bottom, 10)
+        // 传统的整宽控制栏：贴在画面底边、铺满宽度，背景是自下而上渐深的黑色渐变（不做背景模糊，原因见 `PlayerControlSurface` 的旧注释：
+        // 全屏下对视频做实时模糊是整机死机的嫌疑之一）。
+        .frame(maxWidth: .infinity)
+        .background(
+            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45), .black.opacity(0.82)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        )
         .onChange(of: isShowingDanmakuSettings) { onInteractionChanged($0 || fieldFocused) }
         .onChange(of: fieldFocused) { focused in
             appState.isTextInputFocused = focused

@@ -7,20 +7,6 @@ enum VideoHostRole {
     case mini
 }
 
-/// 播放器浮层（控制栏、迷你播放器关闭钮）的底。
-///
-/// **不再用 Liquid Glass / 毛玻璃**：它们会对身后的视频画面做实时背景模糊采样。全屏时画面是 3456x2168 的硬件解码帧，
-/// 持续对它做背景模糊在 macOS 27 上疑似会让 GPU 任务挂死、WindowServer 看门狗超时、整机无响应（全屏、拖进度条时触发）。
-/// 改成纯半透明深色 + 细描边：视觉上仍是悬浮的深色面板，但不需要读取身后画面。
-struct PlayerControlSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .environment(\.colorScheme, .dark)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.72)))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.14), lineWidth: 1))
-    }
-}
-
 private struct MiniPlayerCloseSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -579,7 +565,6 @@ struct PlayerStage: View, Equatable {
                         controller: controller,
                         onInteractionChanged: setControlsInteractionActive
                     )
-                        .padding(14)
                         // 只在"从未起播"时才把控件压掉。
                         //
                         // 旧实现是 `isLoadingVideo ? 0 : 1` + 禁止命中，而
