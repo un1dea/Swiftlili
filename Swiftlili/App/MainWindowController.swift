@@ -127,6 +127,11 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refresh() }
             .store(in: &cancellables)
+        MPVPlaybackController.shared.$isVideoFullscreen
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] on in self?.videoFullscreenChanged(on) }
+            .store(in: &cancellables)
         settings.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshAppearance() }
@@ -145,6 +150,29 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             // 窗口第一次排版完之后，恢复上次拖出来的侧栏宽度。
             DispatchQueue.main.async { [weak self] in self?.restoreLayout() }
         }
+    }
+
+    // MARK: 视频全屏：两侧栏无动画收起，画面铺满
+
+    private var isVideoFullscreen = false
+    private var sidebarWasOpen = false
+
+    /// 进入视频全屏：侧栏和右侧栏**无动画**直接收起，播放器铺满内容区；退出时直接恢复进入前的状态。
+    /// 这是程序动作，不是用户拖动，所以期间不记录宽度和开合（`isApplyingWidth`）。
+    private func videoFullscreenChanged(_ on: Bool) {
+        guard on != isVideoFullscreen else { return }
+        isVideoFullscreen = on
+        guard !isRestoringLayout else { return }
+        isApplyingWidth = true
+        if on {
+            sidebarWasOpen = !sidebarItem.isCollapsed
+            sidebarItem.isCollapsed = true
+            inspectorItem.isCollapsed = true
+        } else {
+            if sidebarWasOpen { sidebarItem.isCollapsed = false }
+            refreshInspector(animated: false)     // 按页面和用户设置决定右侧栏开不开，并恢复记住的宽度
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.isApplyingWidth = false }
     }
 
     // MARK: 分栏：宽度记忆、右侧栏开合
@@ -169,7 +197,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     /// 页面决定右侧栏"能不能有"（只有视频页、直播间），用户决定"开不开"（`appState.isInspectorOpen`）。
     private func refreshInspector(animated: Bool = true) {
         guard !isRestoringLayout else { return }
-        let wantsOpen = inspectorAvailable && appState.isInspectorOpen
+        let wantsOpen = inspectorAvailable && appState.isInspectorOpen && !isVideoFullscreen
         guard inspectorItem.isCollapsed == wantsOpen else { return }
         if wantsOpen {
             // 展开的瞬间分栏是默认宽度，不能把它当成用户拖出来的宽度记下来：等恢复完再开始记。
