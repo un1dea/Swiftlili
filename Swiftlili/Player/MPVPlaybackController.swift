@@ -127,6 +127,14 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     /// 已交给核心的装载代次。核心事件只有与它一致时才被采纳。
     private var pendingLoadGeneration = 0
     private var lastFullscreenToggle = Date.distantPast
+    private var frameBeforeWindowedFullscreen: NSRect?
+    /// 是否用 macOS 原生全屏（独立 Space）。**默认关闭。**
+    ///
+    /// 实测（系统日志）：原生全屏里拖进度条，**整台电脑**在同一毫秒停止写日志（内核、WindowServer 全停），只能长按电源键。
+    /// mpv+OpenGL 和 AVFoundation 两套引擎都会这样，只发生在"视频铺满整块显示器"的时候，窗口内播放从未出事。
+    /// 所以"全屏"默认改成：窗口铺满屏幕的可用区域（菜单栏和 Dock 仍在），界面上与全屏一致（两侧栏收起、工具栏隐藏）。
+    /// 想试原生全屏：`defaults write life.vae.Swiftlili NativeFullscreen -bool YES`。
+    static let usesNativeFullscreen = UserDefaults.standard.bool(forKey: "NativeFullscreen")
 
     /// 承载画面的 AppKit 视图。与 VLC 时代同构：页面预留一块矩形，
     /// 播放器的画布贴在同一个人尺寸上。
@@ -486,14 +494,22 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             fullscreenWindow = window
             toolbarWasVisibleBeforeVideoFullscreen = window.toolbar?.isVisible
             let windowWasAlreadyFullscreen = window.styleMask.contains(.fullScreen)
-            videoFullscreenChangedWindowMode = !windowWasAlreadyFullscreen
+            // 默认走"窗口内全屏"（见 `Self.usesNativeFullscreen` 的说明）：只把窗口铺满屏幕可用区域，不进系统全屏 Space。
+            let useNative = Self.usesNativeFullscreen && !windowWasAlreadyFullscreen
+            videoFullscreenChangedWindowMode = useNative
             window.collectionBehavior.insert(.fullScreenPrimary)
             FlightRecorder.log("隐藏工具栏")
             window.toolbar?.isVisible = false
             FlightRecorder.log("置 isVideoFullscreen = true（侧栏收起、画面铺满由此触发）")
             isVideoFullscreen = true
             FlightRecorder.log("isVideoFullscreen 已置位，请求系统全屏 alreadyFS=\(windowWasAlreadyFullscreen)")
-            guard !windowWasAlreadyFullscreen else { return }
+            if !useNative, !windowWasAlreadyFullscreen {
+                frameBeforeWindowedFullscreen = window.frame
+                if let area = (window.screen ?? NSScreen.main)?.visibleFrame {
+                    window.setFrame(area, display: true, animate: false)
+                }
+            }
+            guard useNative else { return }
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.isVideoFullscreen,
                       self.fullscreenWindow === window else { return }
@@ -524,6 +540,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         isVideoFullscreen = false
         fullscreenWindow = nil
         videoFullscreenChangedWindowMode = false
+        if let frame = frameBeforeWindowedFullscreen, let window, !window.styleMask.contains(.fullScreen) {
+            window.setFrame(frame, display: true, animate: false)
+        }
+        frameBeforeWindowedFullscreen = nil
         if let toolbarWasVisibleBeforeVideoFullscreen {
             window?.toolbar?.isVisible = toolbarWasVisibleBeforeVideoFullscreen
         }
