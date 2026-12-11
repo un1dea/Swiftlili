@@ -12,47 +12,83 @@ enum VideoGridMetrics {
     static let textBlockHeight: CGFloat = 82
 }
 
-/// 列数只取决于宽度，卡片宽度把整行铺满：窗口或侧栏动画期间卡片只是被拉伸，
-/// 过了列数门槛才重新分列，不会出现右侧留一大块空白，也不会让文字在两种宽度间来回重排。
-final class VideoGridLayout: NSCollectionViewFlowLayout {
-    /// 上一次排版用的宽度。
-    ///
-    /// 判断"要不要重排"必须和它比，不能和 `collectionView.bounds.width` 比：
-    /// 系统问"这次 bounds 变化要不要失效布局"时，集合视图的 bounds 往往已经是新宽度了，
-    /// 两边相等 → 返回 false → 布局沿用旧的卡片宽度（侧栏收起后窗口变宽，却还是旧的 3 列、
-    /// 旧的卡片宽，只好把卡片之间的间距撑得很大）。
+/// 自适应网格：列数由宽度决定，卡片宽度把整行铺满，间距恒定。
+///
+/// 不用 `NSCollectionViewFlowLayout`：它把 `itemSize` 缓存在内部，在 `prepare()` 里改 `itemSize`
+/// 之后，窗口 / 侧栏动画中实际渲染的仍可能是旧宽度的卡片（日志里算出 3 列，画出来是旧的 2 列，
+/// 卡片之间一大片空白）。这里每个卡片的位置都由当前宽度直接算出来，没有任何中间缓存。
+final class VideoGridLayout: NSCollectionViewLayout {
     private var preparedWidth: CGFloat = -1
+    private var columns = 1
+    private var itemWidth: CGFloat = 1
+    private var itemHeight: CGFloat = 1
+    private var contentHeight: CGFloat = 0
+    private var itemCount = 0
 
-    override func prepare() {
-        if let collectionView {
-            // 以外层 clip view 的宽度为准：集合视图自己的 bounds 在窗口 / 侧栏动画里总是慢一步。
-            let boundsWidth = currentWidth
-            preparedWidth = boundsWidth
-            let available = boundsWidth - VideoGridMetrics.horizontalInset * 2
-            let spacing = VideoGridMetrics.spacing
-            let columns = max(1, Int(((available + spacing) / (VideoGridMetrics.minItemWidth + spacing)).rounded(.down)))
-            let width = floor((available - spacing * CGFloat(columns - 1)) / CGFloat(columns))
-            let size = NSSize(width: max(width, 1),
-                              height: ceil(width * 9 / 16) + VideoGridMetrics.textBlockHeight)
-            if itemSize != size { itemSize = size }
-            minimumInteritemSpacing = spacing
-            minimumLineSpacing = VideoGridMetrics.lineSpacing
-            sectionInset = NSEdgeInsets(top: VideoGridMetrics.topInset, left: VideoGridMetrics.horizontalInset,
-                                        bottom: VideoGridMetrics.bottomInset, right: VideoGridMetrics.horizontalInset)
-        }
-        super.prepare()
-    }
-
+    /// 以外层 clip view 的宽度为准：集合视图自己的 bounds 在窗口 / 侧栏动画里总是慢一步。
     private var currentWidth: CGFloat {
         collectionView?.enclosingScrollView?.contentView.bounds.width ?? collectionView?.bounds.width ?? 0
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let collectionView else { return }
+        let width = currentWidth
+        preparedWidth = width
+        itemCount = collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
+
+        let available = max(width - VideoGridMetrics.horizontalInset * 2, 1)
+        let gap = VideoGridMetrics.spacing
+        columns = max(1, Int(((available + gap) / (VideoGridMetrics.minItemWidth + gap)).rounded(.down)))
+        itemWidth = max(floor((available - gap * CGFloat(columns - 1)) / CGFloat(columns)), 1)
+        itemHeight = ceil(itemWidth * 9 / 16) + VideoGridMetrics.textBlockHeight
+
+        let rows = (itemCount + columns - 1) / columns
+        contentHeight = VideoGridMetrics.topInset + VideoGridMetrics.bottomInset
+            + (rows > 0 ? CGFloat(rows) * itemHeight + CGFloat(rows - 1) * VideoGridMetrics.lineSpacing : 0)
+    }
+
+    override var collectionViewContentSize: NSSize {
+        NSSize(width: preparedWidth, height: contentHeight)
+    }
+
+    private func frame(forItem index: Int) -> CGRect {
+        let row = index / columns, column = index % columns
+        return CGRect(
+            x: VideoGridMetrics.horizontalInset + CGFloat(column) * (itemWidth + VideoGridMetrics.spacing),
+            y: VideoGridMetrics.topInset + CGFloat(row) * (itemHeight + VideoGridMetrics.lineSpacing),
+            width: itemWidth, height: itemHeight)
+    }
+
+    private func attributes(forItem index: Int) -> NSCollectionViewLayoutAttributes {
+        let a = NSCollectionViewLayoutAttributes(forItemWith: IndexPath(item: index, section: 0))
+        a.frame = frame(forItem: index)
+        return a
+    }
+
+    override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
+        guard itemCount > 0 else { return [] }
+        let stride = itemHeight + VideoGridMetrics.lineSpacing
+        let firstRow = max(0, Int(floor((rect.minY - VideoGridMetrics.topInset) / stride)))
+        let lastRow = Int(floor((rect.maxY - VideoGridMetrics.topInset) / stride))
+        guard lastRow >= firstRow else { return [] }
+        let first = firstRow * columns
+        let last = min(itemCount - 1, (lastRow + 1) * columns - 1)
+        guard first <= last else { return [] }
+        return (first...last).map(attributes(forItem:))
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        guard indexPath.item < itemCount else { return nil }
+        return attributes(forItem: indexPath.item)
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
+        abs(newBounds.width - preparedWidth) > 0.5
     }
 
     /// 宽度与上次排版不一致就让布局失效（由滚动视图的尺寸变化通知调用）。
     func invalidateIfWidthChanged() {
         if abs(currentWidth - preparedWidth) > 0.5 { invalidateLayout() }
-    }
-
-    override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
-        newBounds.width != preparedWidth
     }
 }
