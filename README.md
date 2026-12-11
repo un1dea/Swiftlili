@@ -127,9 +127,8 @@ sudo xattr -rd com.apple.quarantine /Applications/Swiftlili.app
 
 1. 克隆仓库。
 2. 使用 Xcode 打开 `Swiftlili.xcodeproj`。
-3. 等待 Swift Package Manager 拉取 DanmakuKit。
-4. 选择 **Swiftlili** Scheme。
-5. 选择 **My Mac** 并运行。
+3. 选择 **Swiftlili** Scheme。
+4. 选择 **My Mac** 并运行。
 
 项目已内置 macOS Universal 版本的 **libmpv**（`Vendor/libmpv`），无需额外安装 mpv。
 
@@ -158,7 +157,7 @@ xcodebuild \
 | 语言 | Swift |
 | 并发 | Swift Concurrency |
 | 视频播放 | libmpv |
-| 弹幕 | DanmakuKit |
+| 弹幕 | Core Animation（自研，`Player/DanmakuCanvas.swift`） |
 | 数据来源 | 哔哩哔哩 Web API |
 
 ## 隐私与账号安全

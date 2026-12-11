@@ -94,6 +94,10 @@ enum DebugCommands {
             state.lightbox = LightboxState(urls: urls, index: Int(arg) ?? 0)
         case "lightboxclose":
             state.lightbox = nil
+        case "danmakustyle": // arg: scrolling | simple
+            MPVPlaybackController.shared.flowingDanmaku = (arg != "simple")
+        case "seekto":      // arg: 秒
+            if let t = Double(arg) { MPVPlaybackController.shared.seek(to: t) }
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()

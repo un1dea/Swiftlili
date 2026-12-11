@@ -36,6 +36,16 @@ final class SettingsStore: ObservableObject {
     /// 仍然可用，但它只改**本次会话**的显示（跟着控制器走，不写回这里）——
     /// 所以"全局默认 + 临时切换"两件事互不干扰。
     @Published var danmakuSimpleMode: Bool { didSet { defaults.set(danmakuSimpleMode, forKey: "danmakuSimpleMode") } }
+    // MARK: - 弹幕显示（外观）
+
+    /// 不透明度 0.2–1。
+    @Published var danmakuOpacity: Double { didSet { defaults.set(danmakuOpacity, forKey: "danmakuOpacity") } }
+    /// 显示区域：占画面高度的比例（0.25 / 0.5 / 0.75 / 1）。
+    @Published var danmakuArea: Double { didSet { defaults.set(danmakuArea, forKey: "danmakuArea") } }
+    /// 字号倍率（0.8 小 / 1 标准 / 1.25 大）。
+    @Published var danmakuFontScale: Double { didSet { defaults.set(danmakuFontScale, forKey: "danmakuFontScale") } }
+    /// 滚动速度倍率（0.75 慢 / 1 标准 / 1.5 快）。
+    @Published var danmakuSpeed: Double { didSet { defaults.set(danmakuSpeed, forKey: "danmakuSpeed") } }
     @Published var limitImageCache: Bool { didSet { defaults.set(limitImageCache, forKey: "limitImageCache") } }
 
     // MARK: - 弹幕过滤
@@ -99,7 +109,8 @@ final class SettingsStore: ObservableObject {
                                      "danmakuAllowsSpecial": true, "danmakuAllowsAdvanced": true,
                                      "danmakuProtectsShielded": true,
                                      "danmakuDensityPercent": 100, "danmakuSmartLevel": 0,
-                                     "danmakuHighLikedOnly": false])
+                                     "danmakuHighLikedOnly": false,
+                                     "danmakuOpacity": 0.9, "danmakuArea": 0.75, "danmakuFontScale": 1.0, "danmakuSpeed": 1.0])
         appearance = AppearanceMode(rawValue: defaults.string(forKey: "appearance") ?? "system") ?? .system
         lowPowerMode = defaults.bool(forKey: "lowPowerMode")
         reduceAnimations = defaults.bool(forKey: "reduceAnimations")
@@ -139,5 +150,9 @@ final class SettingsStore: ObservableObject {
         let density = defaults.integer(forKey: "danmakuDensityPercent")
         danmakuDensityPercent = DanmakuFilterSettings.densityChoices.contains(density) ? density : 100
         danmakuSmartLevel = min(10, max(0, defaults.integer(forKey: "danmakuSmartLevel")))
+        danmakuOpacity = min(1, max(0.2, defaults.double(forKey: "danmakuOpacity")))
+        danmakuArea = [0.25, 0.5, 0.75, 1.0].contains(defaults.double(forKey: "danmakuArea")) ? defaults.double(forKey: "danmakuArea") : 0.75
+        danmakuFontScale = min(1.5, max(0.7, defaults.double(forKey: "danmakuFontScale")))
+        danmakuSpeed = min(2, max(0.5, defaults.double(forKey: "danmakuSpeed")))
     }
 }

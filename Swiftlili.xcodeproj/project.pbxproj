@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000050 /* DanmakuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000052 /* DanmakuKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -40,7 +39,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000050 /* DanmakuKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,7 +83,6 @@
 			);
 			name = Swiftlili;
 			packageProductDependencies = (
-				A10000000000000000000052 /* DanmakuKit */,
 			);
 			productName = Swiftlili;
 			productReference = A10000000000000000000004 /* Swiftlili.app */;
@@ -117,7 +114,6 @@
 			mainGroup = A10000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000003 /* Products */;
@@ -300,22 +296,9 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/qyz777/DanmakuKit.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.6.0;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000052 /* DanmakuKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */;
-			productName = DanmakuKit;
-		};
 /* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A10000000000000000000006 /* Project object */;

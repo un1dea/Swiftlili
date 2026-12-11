@@ -7,7 +7,7 @@ enum MPVVideoHostRole {
     case mini
 }
 
-private struct PlayerControlSurface: ViewModifier {
+struct PlayerControlSurface: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
@@ -241,226 +241,11 @@ struct MPVPlayerView: NSViewRepresentable {
     }
 }
 
-struct MPVPlayerControls: View {
-    /// 控件栏从画面底部往上占用的高度（点）。
-    ///
-    /// 只有 `PlayerHoldGestureOverlay` 用得到：手势层盖住整块画面，必须把
-    /// 这一条让出去，否则进度条、清晰度、弹幕、倍速、全屏这些控件全部点不到。
-    /// 它是**故意写死**的一个上界：控件栏内容基本固定（一行进度 + 一行按钮），
-    /// 用一个偏大的常量比在每次布局里量一次再回传稳定得多 —— 手势层拿不到
-    /// SwiftUI 的实测尺寸，而算错的代价是"控件偶尔点不到"这种极难复现的毛病。
-    static let reservedHeight: CGFloat = 96
-
-    @ObservedObject var controller: MPVPlaybackController
-    var onInteractionChanged: (Bool) -> Void = { _ in }
-    @State private var isShowingDanmakuComposer = false
-
-    var body: some View {
-        VStack(spacing: 7) {
-            if controller.isLive {
-                // 直播没有进度条：只放一个"直播中"标记。
-                HStack(spacing: 7) {
-                    Circle().fill(Color.red).frame(width: 7, height: 7)
-                    Text("直播中")
-                        .font(.system(size: 11, weight: .semibold))
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.primary)
-            } else {
-                // 进度条单独成一个小视图：只有它观察进度，控件栏其它部分不会每 0.1 秒跟着重算。
-                PlayerProgressRow(controller: controller, onInteractionChanged: onInteractionChanged)
-            }
-
-            HStack(spacing: 14) {
-                controlButton(
-                    controller.isPlaying ? "pause.fill" : "play.fill",
-                    help: controller.isPlaying ? "暂停" : "播放"
-                ) { controller.togglePlayback() }
-
-                MPVVolumeControl(
-                    controller: controller,
-                    onPresentationChanged: onInteractionChanged
-                )
-
-                Menu {
-                    ForEach(controller.qualityOptions, id: \.0) { quality in
-                        Button {
-                            controller.requestQuality(quality.0)
-                        } label: {
-                            if quality.0 == controller.selectedQuality {
-                                Label(quality.1, systemImage: "checkmark")
-                            } else if controller.vipRequiredQualities.contains(quality.0),
-                                      !controller.hasVIPAccess {
-                                Label("\(quality.1) · 大会员", systemImage: "lock.fill")
-                            } else { Text(quality.1) }
-                        }
-                        .disabled(
-                            controller.vipRequiredQualities.contains(quality.0)
-                            && !controller.hasVIPAccess
-                        )
-                    }
-                } label: {
-                    Label(selectedQualityName, systemImage: "rectangle.on.rectangle")
-                }
-                .modifier(MontereyCompactPlayerMenu())
-
-                if !controller.isLive {
-                    controlButton(
-                        controller.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
-                        help: controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕"
-                    ) { controller.danmakuEnabled.toggle() }
-
-                    Menu {
-                        Button {
-                            controller.flowingDanmaku = false
-                        } label: {
-                            HStack {
-                                Text("简洁弹幕")
-                                if !controller.flowingDanmaku { Image(systemName: "checkmark") }
-                            }
-                        }
-                        Button {
-                            controller.flowingDanmaku = true
-                        } label: {
-                            HStack {
-                                Text("正常弹幕")
-                                if controller.flowingDanmaku { Image(systemName: "checkmark") }
-                            }
-                        }
-                    } label: {
-                        Text(controller.flowingDanmaku ? "正常弹幕" : "简洁弹幕")
-                    }
-                    .modifier(MontereyCompactPlayerMenu())
-                    .disabled(!controller.danmakuEnabled)
-                    .help("选择弹幕形式")
-
-                    controlButton("paperplane.fill", help: "发送弹幕") {
-                        isShowingDanmakuComposer.toggle()
-                    }
-                    .disabled(!controller.canSendDanmaku)
-                    .popover(isPresented: $isShowingDanmakuComposer, arrowEdge: .bottom) {
-                        DanmakuComposerView(controller: controller) {
-                            isShowingDanmakuComposer = false
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if !controller.isLive {
-                    Menu {
-                        ForEach(MPVPlaybackController.speedChoices, id: \.self) { rate in
-                            Button { controller.setRate(rate) } label: {
-                                if rate == controller.speed {
-                                    Label(MPVPlaybackController.rateLabel(rate), systemImage: "checkmark")
-                                } else { Text(MPVPlaybackController.rateLabel(rate)) }
-                            }
-                        }
-                    } label: {
-                        Label(MPVPlaybackController.rateLabel(controller.speed), systemImage: "speedometer")
-                    }
-                    .modifier(MontereyCompactPlayerMenu())
-                }
-
-                controlButton(
-                    controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    help: controller.isVideoFullscreen ? "退出全屏" : "视频全屏"
-                ) { controller.toggleFullScreen() }
-            }
-            .menuStyle(.borderlessButton)
-            .font(.system(size: 12, weight: .medium))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .tint(.primary)
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .frame(maxWidth: 680)
-        .modifier(PlayerControlSurface())
-        .onChange(of: isShowingDanmakuComposer) { isShowing in
-            onInteractionChanged(isShowing)
-        }
-        .onDisappear {
-            if isShowingDanmakuComposer { onInteractionChanged(false) }
-        }
-    }
-
-    private var selectedQualityName: String {
-        controller.qualityOptions.first(where: { $0.0 == controller.selectedQuality })?.1 ?? "清晰度"
-    }
-
-    private func controlButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName).frame(width: 22, height: 22)
-        }
-        .contentShape(Rectangle())
-        .help(help)
-    }
-}
 
 /// 控件栏里的进度行：已播时间 + 进度条 + 总时长。
 ///
 /// **只有它观察播放进度（`clock`）**，进度每 0.1 秒变一次，重算的就是这一小行，
 /// 而不是整条控件栏（音量、清晰度、弹幕、倍速、全屏……）。
-struct PlayerProgressRow: View {
-    @ObservedObject var controller: MPVPlaybackController
-    @ObservedObject private var clock: PlaybackClock
-    var onInteractionChanged: (Bool) -> Void
-    @State private var scrubTime: Double = 0
-    @State private var isScrubbing = false
-
-    init(controller: MPVPlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
-        self.controller = controller
-        self.clock = controller.clock
-        self.onInteractionChanged = onInteractionChanged
-    }
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Text(time(isScrubbing ? scrubTime : clock.timeSeconds))
-            Slider(
-                value: Binding(
-                    get: { isScrubbing ? scrubTime : clock.timeSeconds },
-                    set: { scrubTime = $0 }
-                ),
-                in: 0...max(1, controller.durationSeconds),
-                onEditingChanged: { editing in
-                    if editing {
-                        isScrubbing = true
-                        onInteractionChanged(true)
-                    } else {
-                        // Publish the selected playback time before switching
-                        // the slider back to the live value. This prevents
-                        // the thumb from briefly rendering at the old position.
-                        controller.seek(to: scrubTime)
-                        isScrubbing = false
-                        onInteractionChanged(false)
-                    }
-                }
-            )
-            .modifier(AdaptivePlayerSliderTint())
-            Text(time(controller.durationSeconds))
-        }
-        .font(.system(size: 10, weight: .medium, design: .monospaced))
-        .foregroundStyle(.primary)
-        .onAppear { scrubTime = clock.timeSeconds }
-        .onChange(of: clock.timeSeconds) { newTime in
-            // Keep the next drag's temporary value initialized to the current
-            // position. Previously it remained zero until the first drag update.
-            if !isScrubbing { scrubTime = newTime }
-        }
-        .onDisappear {
-            if isScrubbing { onInteractionChanged(false) }
-        }
-    }
-
-    private func time(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-        let value = Int(seconds)
-        return value >= 3600
-            ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
-            : String(format: "%d:%02d", value / 60, value % 60)
-    }
-}
 
 /// "快进中"徽标。
 ///
@@ -548,111 +333,8 @@ struct PlaybackEndedOverlay: View {
     }
 }
 
-private struct DanmakuComposerView: View {
-    @EnvironmentObject private var settings: SettingsStore
-    @ObservedObject var controller: MPVPlaybackController
-    let dismiss: () -> Void
-    @State private var message = ""
-    @State private var isSending = false
-    @State private var errorMessage: String?
-    @FocusState private var isFocused: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("发送弹幕", systemImage: "paperplane.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                Text("发送到 \(time(controller.timeSeconds))")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-
-            TextField("说点什么…", text: $message)
-                .textFieldStyle(.roundedBorder)
-                .focused($isFocused)
-                .onSubmit { submit() }
-
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.circle.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack {
-                Text("\(message.count)/100")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(message.count > 100 ? .red : .secondary)
-                Spacer()
-                Button("取消", action: dismiss)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                Button {
-                    submit()
-                } label: {
-                    if isSending {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("发送")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(trimmedMessage.isEmpty || message.count > 100 || isSending)
-            }
-        }
-        .padding(16)
-        .frame(width: 300)
-        // Player controls intentionally force a dark color scheme. A popover is
-        // presented on its own system material, so inheriting that override can
-        // produce white text on a light glass background. Resolve the app's real
-        // appearance for this presentation instead.
-        .environment(\.colorScheme, resolvedColorScheme)
-        .tint(.biliPink)
-        .onAppear { isFocused = true }
-    }
-
-    private var resolvedColorScheme: ColorScheme {
-        switch settings.appearance {
-        case .light:
-            return .light
-        case .dark:
-            return .dark
-        case .system:
-            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? .dark
-                : .light
-        }
-    }
-
-    private var trimmedMessage: String {
-        message.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func submit() {
-        guard !trimmedMessage.isEmpty, message.count <= 100, !isSending else { return }
-        isSending = true
-        errorMessage = nil
-        Task {
-            do {
-                try await controller.sendDanmaku(trimmedMessage)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-                isSending = false
-            }
-        }
-    }
-
-    private func time(_ seconds: Double) -> String {
-        let value = max(0, Int(seconds))
-        return value >= 3600
-            ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
-            : String(format: "%d:%02d", value / 60, value % 60)
-    }
-}
-
-private struct MPVVolumeControl: View {
+struct MPVVolumeControl: View {
     @ObservedObject var controller: MPVPlaybackController
     var onPresentationChanged: (Bool) -> Void = { _ in }
     @State private var isShowingVolume = false
@@ -752,7 +434,7 @@ private struct VerticalVolumeSlider: NSViewRepresentable {
     }
 }
 
-private struct MontereyCompactPlayerMenu: ViewModifier {
+struct MontereyCompactPlayerMenu: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 13.0, *) {
@@ -997,9 +679,11 @@ struct MPVPlayerStage: View, Equatable {
         hideControlsTask?.cancel()
         guard !controlsInteractionActive else { return }
         hideControlsTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, !controlsInteractionActive else { return }
             withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+            // 全屏里控件收起时光标一起藏起来（鼠标一动就回来），和系统播放器一样。
+            if controller.isVideoFullscreen && controller.isPlaying { NSCursor.setHiddenUntilMouseMoves(true) }
         }
     }
 

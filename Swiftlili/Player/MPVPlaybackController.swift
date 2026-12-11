@@ -387,6 +387,14 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         Self.core.setRate(Double(clamped))
     }
 
+    /// 在倍速档位里上 / 下移一档（`[` 减速、`]` 加速）。
+    func stepRate(by delta: Int) {
+        let choices = Self.speedChoices
+        let current = choices.firstIndex(where: { abs($0 - speed) < 0.01 }) ?? choices.firstIndex(of: 1) ?? 1
+        let next = min(max(current + delta, 0), choices.count - 1)
+        setRate(choices[next])
+    }
+
     func seek(by seconds: Double) {
         let target = max(0, min(Double(duration), timeSeconds + seconds))
         performSeek(to: target)
