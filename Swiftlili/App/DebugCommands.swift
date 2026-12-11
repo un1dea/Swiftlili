@@ -46,6 +46,17 @@ enum DebugCommands {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: y - scroll.contentInsets.top))
                 scroll.reflectScrolledClipView(scroll.contentView)
             }
+        case "wheel":       // arg: "每次像素,次数"（把真正的滚轮事件交给主滚动视图的 scrollWheel 处理，走 AppKit 的真实滚动路径）
+            let p = arg.split(separator: ",").compactMap { Int32($0) }
+            if p.count == 2, let scroll = mainScrollView(in: window.contentView) {
+                for _ in 0..<Int(p[1]) {
+                    if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                        wheel1: p[0], wheel2: 0, wheel3: 0),
+                       let event = NSEvent(cgEvent: cg) {
+                        scroll.scrollWheel(with: event)
+                    }
+                }
+            }
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()
