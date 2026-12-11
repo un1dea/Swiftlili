@@ -114,8 +114,21 @@ struct VideoGrid: NSViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
             snapshot.appendItems(newIDs)
-            dataSource.apply(snapshot, animatingDifferences: false)
-            if replaced { scrollView.scrollToTop() }
+            if replaced {
+                // 换了数据源：整体刷新，回到顶部。
+                dataSource.apply(snapshot, animatingDifferences: false)
+                scrollView.scrollToTop()
+            } else {
+                // 只是在末尾追加（滚动到底触发加载更多）：必须走**增量插入**。
+                // `animatingDifferences: false` 在 AppKit 里等价于整个 `reloadData`：屏幕上所有卡片被丢弃重建，
+                // 封面先清空再异步回填（闪一下），文字在重建中途错位重叠。用时长为 0 的动画组做增量更新，
+                // 已有的卡片原封不动，只新增末尾的卡片。
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0
+                    context.allowsImplicitAnimation = false
+                    dataSource.apply(snapshot, animatingDifferences: true)
+                }
+            }
             lastNearEndCount = -1
             checkNearEnd()
         }
