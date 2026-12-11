@@ -97,9 +97,10 @@ final class DanmakuCanvasView: NSView {
     override func layout() {
         super.layout()
         root.frame = bounds
-        if bounds.size != lastSize { lastSize = bounds.size; needsReset = true }
+        if bounds.size != lastSize { lastSize = bounds.size; needsReset = true; lastChange = CACurrentMediaTime() }
     }
     private var lastSize: CGSize = .zero
+    private var lastChange: CFTimeInterval = 0
 
     func reset() { needsReset = true }
 
@@ -113,9 +114,11 @@ final class DanmakuCanvasView: NSView {
 
         // 跳转 / 数据变化 / 尺寸变化：清空后按视频时间重建。
         let seek = seekGeneration()
-        if seek != lastSeek { lastSeek = seek; needsReset = true }
-        if now < lastTime - 0.3 || now > lastTime + max(2, rate * 1.5) { needsReset = true }
-        if needsReset { rebuild(at: now) }
+        if seek != lastSeek { lastSeek = seek; needsReset = true; lastChange = CACurrentMediaTime() }
+        if !needsReset, now < lastTime - 0.3 || now > lastTime + max(2, rate * 1.5) { needsReset = true; lastChange = CACurrentMediaTime() }
+        // 重建要等"安静"一会儿再做：连续点两下进度条只重建一次（之前每次跳转都立刻拆掉再新建上百个图层）。
+        if needsReset, CACurrentMediaTime() - lastChange > 0.3 { rebuild(at: now) }
+        if needsReset { return }     // 还在等安静期：先不补放、不推进
 
         // 暂停 / 倍速：改根图层的时间速率（暂停时冻结在当前位置）。
         if playing != lastPlaying || rate != lastRate {
@@ -179,7 +182,7 @@ final class DanmakuCanvasView: NSView {
         nextIndex = lo
         var start = lo
         while start > 0, messages[start - 1].time > now - (style == .simple ? 3 : window) { start -= 1 }
-        for i in max(start, lo - 120)..<lo { spawn(messages[i], now: now, lag: max(0, now - messages[i].time)) }
+        for i in max(start, lo - 40)..<lo { spawn(messages[i], now: now, lag: max(0, now - messages[i].time)) }
         lastTime = now
     }
 
@@ -231,14 +234,17 @@ final class DanmakuCanvasView: NSView {
         let reverse = m.mode == 6
         let from = reverse ? -size.width : bounds.width
         let to = reverse ? bounds.width : -size.width
-        layer.position = CGPoint(x: from, y: y)
+        // 补放（跳转 / 重建）的弹幕：直接从"此刻应该在的位置"出发、只跑剩下的时长。
+        // 不再用"负的 beginTime + 动画不移除"那套：跳转后一次补放几十条，会留下几十个时间轴在过去的、永不移除的动画。
+        let progress = min(0.98, max(0, lag / travel))
+        let startX = from + (to - from) * CGFloat(progress)
+        layer.position = CGPoint(x: startX, y: y)
         let a = CABasicAnimation(keyPath: "position.x")
-        a.fromValue = from; a.toValue = to
-        a.duration = travel
+        a.fromValue = startX; a.toValue = to
+        a.duration = travel * (1 - progress)
         a.timingFunction = CAMediaTimingFunction(name: .linear)
-        a.fillMode = .both; a.isRemovedOnCompletion = false
-        // 动画从"现在的本地时间 - 已经过去的时间"开始：晚到（跳转后补放）的弹幕直接出现在它应该在的位置。
-        a.beginTime = localTime - max(0, lag)
+        a.fillMode = .forwards; a.isRemovedOnCompletion = true
+        a.beginTime = localTime
         layer.add(a, forKey: "scroll")
         add(layer, endTime: end)
     }
