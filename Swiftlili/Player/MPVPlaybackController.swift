@@ -84,12 +84,12 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     @Published var nextEpisodeTitle = ""
     var playbackEndedHandler: (() -> Void)?
 
-    /// 倍速上限。**mpv 下回到 3x**：VLC 时代压到 2x 是为了绕开它的失声缺陷，
-    /// 而那个缺陷在 mpv 上不存在（POC 实测：3x/2x/1x 来回切，音频管线零报错）。
-    static let maximumRate: Float = 3
+    /// 倍速上限 2x。AVFoundation 播放 HLS 时，超过 2x 系统就改用"关键帧快进"模式，会反复暂停重评估缓冲（实测 2.5x/3x 一抽一抽、
+    /// 请求风暴），所以上限就是 2x。
+    static let maximumRate: Float = 2
     /// 视频页 / 直播间播放区的圆角。页面里的黑色占位和浮动的播放器都用它，必须是同一个值。
     static let playerCornerRadius: CGFloat = 18
-    static let speedChoices: [Float] = [0.5, 1, 1.25, 1.5, 2, 3]
+    static let speedChoices: [Float] = [0.5, 1, 1.25, 1.5, 2]
     /// "按住加速"用的倍速。
     static let boostRate: Float = maximumRate
 

@@ -7,51 +7,26 @@ enum MPVVideoHostRole {
     case mini
 }
 
+/// 播放器浮层（控制栏、迷你播放器关闭钮）的底。
+///
+/// **不再用 Liquid Glass / 毛玻璃**：它们会对身后的视频画面做实时背景模糊采样。全屏时画面是 3456x2168 的硬件解码帧，
+/// 持续对它做背景模糊在 macOS 27 上疑似会让 GPU 任务挂死、WindowServer 看门狗超时、整机无响应（全屏、拖进度条时触发）。
+/// 改成纯半透明深色 + 细描边：视觉上仍是悬浮的深色面板，但不需要读取身后画面。
 struct PlayerControlSurface: ViewModifier {
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .environment(\.colorScheme, .dark)
-                .glassEffect(
-                    .regular.tint(.black.opacity(0.62)).interactive(),
-                    in: .rect(cornerRadius: 14)
-                )
-        } else {
-            content
-                .environment(\.colorScheme, .dark)
-                .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(.black.opacity(0.48))
-                        }
-                }
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.16)))
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-        }
+        content
+            .environment(\.colorScheme, .dark)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.72)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.14), lineWidth: 1))
     }
 }
 
 private struct MiniPlayerCloseSurface: ViewModifier {
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .environment(\.colorScheme, .dark)
-                .glassEffect(
-                    .regular.tint(.black.opacity(0.7)).interactive(),
-                    in: Circle()
-                )
-        } else {
-            content
-                .environment(\.colorScheme, .dark)
-                .background(.ultraThinMaterial, in: Circle())
-                .background(.black.opacity(0.58), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.16), lineWidth: 1))
-                .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
-        }
+        content
+            .environment(\.colorScheme, .dark)
+            .background(Circle().fill(Color.black.opacity(0.72)))
+            .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
     }
 }
 
@@ -100,7 +75,7 @@ struct PlayerLoadingOverlay: View {
             .padding(.vertical, 13)
             .background {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(.black.opacity(0.3))
                     .environment(\.colorScheme, .dark)
                     .overlay {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
