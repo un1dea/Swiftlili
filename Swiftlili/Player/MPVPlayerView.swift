@@ -436,7 +436,7 @@ struct MPVPlayerView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let host = MPVVideoHostView(frame: .zero)
         host.mouseMovedHandler = onMouseMoved
-        host.forwardsScrollEvents = role == .detail
+        host.forwardsScrollEvents = false
         applyCorners(to: host)
         host.setTopOcclusion(topOcclusion)
         context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
@@ -446,7 +446,7 @@ struct MPVPlayerView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         if let host = nsView as? MPVVideoHostView {
             host.mouseMovedHandler = onMouseMoved
-            host.forwardsScrollEvents = role == .detail
+            host.forwardsScrollEvents = false
             applyCorners(to: host)
             host.setTopOcclusion(topOcclusion)
             if context.coordinator.generation == 0 {
@@ -1049,7 +1049,6 @@ struct MPVFullscreenPlayer: View {
 struct MPVPlayerStage: View, Equatable {
     @ObservedObject var controller: MPVPlaybackController
     let isMini: Bool
-    let montereyTopOcclusion: CGFloat
     @EnvironmentObject private var appState: AppState
     @State private var controlsVisible = true
     @State private var hideControlsTask: Task<Void, Never>?
@@ -1070,7 +1069,6 @@ struct MPVPlayerStage: View, Equatable {
     /// this comparison's.
     nonisolated static func == (lhs: MPVPlayerStage, rhs: MPVPlayerStage) -> Bool {
         lhs.isMini == rhs.isMini
-            && lhs.montereyTopOcclusion == rhs.montereyTopOcclusion
     }
 
     private var stageClipShape: PlayerStageShape {
@@ -1088,8 +1086,7 @@ struct MPVPlayerStage: View, Equatable {
             MPVPlayerView(
                 controller: controller,
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
-                onMouseMoved: revealControls,
-                topOcclusion: montereyTopOcclusion
+                onMouseMoved: revealControls
             )
             // 手势层放在**最上层**：它自己按 `isPointInteractive` 把控件栏那块
             // 让出去，所以控件依旧可点，而画面上的单击/双击/按住都由它统一判定。
@@ -1219,15 +1216,6 @@ struct MPVPlayerStage: View, Equatable {
             }
         }
         .clipShape(stageClipShape)
-        .background {
-            PlayerScrollEventForwarder(
-                // Both the detail player and Mini Player float above the page's
-                // ScrollView. Forward wheel/trackpad events in either mode;
-                // native fullscreen is the only mode without a page underneath.
-                isEnabled: !controller.isVideoFullscreen
-            )
-        }
-        .modifier(MontereyPlayerTopClip(topOcclusion: montereyTopOcclusion))
         .onHover { inside in
             guard !isMini else { return }
             if inside {

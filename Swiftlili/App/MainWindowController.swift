@@ -8,6 +8,8 @@ extension NSToolbarItem.Identifier {
     static let search = NSToolbarItem.Identifier("swiftlili.search")
     static let account = NSToolbarItem.Identifier("swiftlili.account")
     static let refresh = NSToolbarItem.Identifier("swiftlili.refresh")
+    static let inspectorTracking = NSToolbarItem.Identifier("swiftlili.inspectorTracking")
+    static let inspectorToggle = NSToolbarItem.Identifier("swiftlili.inspectorToggle")
 }
 
 /// 主窗口：`NSSplitViewController`（侧栏 + 内容）+ `NSToolbar`，两列内容是 SwiftUI。
@@ -22,7 +24,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     let appState: AppState
     let settings: SettingsStore
     let window: NSWindow
-    let splitViewController = NSSplitViewController()
+    let splitViewController = MainSplitViewController()
+    private var sidebarItem: NSSplitViewItem!
+    private var inspectorItem: NSSplitViewItem!
+    private var isRestoringLayout = true
+    static let inspectorMinWidth: CGFloat = 300
+    static let inspectorMaxWidth: CGFloat = 560
+    static let inspectorDefaultWidth: CGFloat = 360
 
     private let toolbar = NSToolbar(identifier: "Main.Toolbar")
     private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
@@ -58,10 +66,35 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         sidebarItem.maximumThickness = 260
         sidebarItem.canCollapse = true
         let detailItem = NSSplitViewItem(viewController: detail)
-        detailItem.minimumThickness = 640
+        detailItem.minimumThickness = 480
+
+        // 右侧栏（检查器）：视频页的评论 / 相关推荐 / 选集，直播间的消息。
+        // 它是窗口的第三个分栏项：可以拖分隔线调宽、可以折叠，不是悬浮在内容上的卡片。
+        let inspector = NSHostingController(rootView:
+            InspectorRoot().environmentObject(appState).environmentObject(settings))
+        if #available(macOS 13.0, *) { inspector.sizingOptions = [] }
+        if #available(macOS 14.0, *) { inspector.sceneBridgingOptions = [] }
+        let inspectorItem: NSSplitViewItem
+        if #available(macOS 14.0, *) {
+            inspectorItem = NSSplitViewItem(inspectorWithViewController: inspector)   // macOS 26 上自带 Liquid Glass 检查器样式
+        } else {
+            inspectorItem = NSSplitViewItem(viewController: inspector)
+        }
+        inspectorItem.minimumThickness = Self.inspectorMinWidth
+        inspectorItem.maximumThickness = Self.inspectorMaxWidth
+        inspectorItem.canCollapse = true
+        inspectorItem.isCollapsed = true
+        // 窗口变宽 / 变窄时让内容区伸缩，右侧栏保持用户拖出来的宽度。
+        inspectorItem.holdingPriority = NSLayoutConstraint.Priority(rawValue: 261)
+
+        self.sidebarItem = sidebarItem
+        self.inspectorItem = inspectorItem
         splitViewController.addSplitViewItem(sidebarItem)
         splitViewController.addSplitViewItem(detailItem)
-        splitViewController.splitView.autosaveName = "Swiftlili.MainSplit"
+        splitViewController.addSplitViewItem(inspectorItem)
+        // 不用 NSSplitView 的 autosave：右侧栏会随页面自动折叠 / 展开，autosave 会把"折叠"当成用户的选择存下来。
+        // 侧栏、右侧栏的宽度和开关都由 `saveLayout()` / `restoreLayout()` 自己管。
+        if UserDefaults.standard.bool(forKey: "sidebarCollapsed") { sidebarItem.isCollapsed = true }
 
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
@@ -81,6 +114,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
         super.init()
         window.delegate = self
+        splitViewController.onDidResize = { [weak self] in self?.splitViewDidResize() }
         buildItems()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -107,6 +141,85 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if isRestoringLayout {
+            // 窗口第一次排版完之后，恢复上次拖出来的侧栏宽度。
+            DispatchQueue.main.async { [weak self] in self?.restoreLayout() }
+        }
+    }
+
+    // MARK: 分栏：宽度记忆、右侧栏开合
+
+    private var inspectorAvailable: Bool { appState.selection == .video || appState.selection == .liveRoom }
+
+    private func restoreLayout() {
+        defer { isRestoringLayout = false }
+        let defaults = UserDefaults.standard
+        let sidebarWidth = defaults.double(forKey: "sidebarWidth")
+        if !sidebarItem.isCollapsed, sidebarWidth >= 190 {
+            splitViewController.splitView.setPosition(CGFloat(sidebarWidth), ofDividerAt: 0)
+        }
+        refreshInspector(animated: false)
+    }
+
+    private var inspectorWidth: CGFloat {
+        let saved = CGFloat(UserDefaults.standard.double(forKey: "inspectorWidth"))
+        return min(max(saved > 0 ? saved : Self.inspectorDefaultWidth, Self.inspectorMinWidth), Self.inspectorMaxWidth)
+    }
+
+    /// 页面决定右侧栏"能不能有"（只有视频页、直播间），用户决定"开不开"（`appState.isInspectorOpen`）。
+    private func refreshInspector(animated: Bool = true) {
+        guard !isRestoringLayout else { return }
+        let wantsOpen = inspectorAvailable && appState.isInspectorOpen
+        guard inspectorItem.isCollapsed == wantsOpen else { return }
+        if wantsOpen {
+            ensureWindowFitsInspector()
+            if animated { inspectorItem.animator().isCollapsed = false } else { inspectorItem.isCollapsed = false }
+            // 展开后恢复上次的宽度（分隔线在检查器左边，位置 = 总宽 - 检查器宽 - 分隔线厚度）。
+            DispatchQueue.main.async { [weak self] in self?.applyInspectorWidth() }
+        } else {
+            if animated { inspectorItem.animator().isCollapsed = true } else { inspectorItem.isCollapsed = true }
+        }
+    }
+
+    private func applyInspectorWidth() {
+        let split = splitViewController.splitView
+        guard !inspectorItem.isCollapsed, split.subviews.count == 3 else { return }
+        let position = split.bounds.width - inspectorWidth - split.dividerThickness
+        split.setPosition(position, ofDividerAt: 1)
+    }
+
+    /// 打开右侧栏时窗口不够宽就向右长出来，别把内容区挤到比最小宽度还窄。
+    private func ensureWindowFitsInspector() {
+        let sidebar: CGFloat = sidebarItem.isCollapsed ? 0 : max(sidebarItem.viewController.view.frame.width, 190)
+        let needed = sidebar + 480 + inspectorWidth + 2
+        let current = window.contentLayoutRect.width
+        guard current < needed, !window.styleMask.contains(.fullScreen) else { return }
+        var frame = window.frame
+        frame.size.width += needed - current
+        if let screen = window.screen?.visibleFrame, frame.maxX > screen.maxX { frame.origin.x = max(screen.minX, screen.maxX - frame.width) }
+        window.setFrame(frame, display: true, animate: true)
+    }
+
+    /// 用户拖分隔线、折叠 / 展开分栏之后：把状态记下来。
+    private func splitViewDidResize() {
+        guard !isRestoringLayout else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(sidebarItem.isCollapsed, forKey: "sidebarCollapsed")
+        if !sidebarItem.isCollapsed { defaults.set(Double(sidebarItem.viewController.view.frame.width), forKey: "sidebarWidth") }
+        guard inspectorAvailable else { return }
+        if inspectorItem.isCollapsed {
+            // 用户把右侧栏拖到底折叠了。
+            if appState.isInspectorOpen { appState.isInspectorOpen = false }
+        } else {
+            if !appState.isInspectorOpen { appState.isInspectorOpen = true }
+            let width = inspectorItem.viewController.view.frame.width
+            if width >= Self.inspectorMinWidth { defaults.set(Double(width), forKey: "inspectorWidth") }
+        }
+    }
+
+    func toggleInspector() {
+        guard inspectorAvailable else { return }
+        appState.isInspectorOpen.toggle()
     }
 
     func toggleSidebar() { splitViewController.toggleSidebar(nil) }
@@ -146,6 +259,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if appState.selection == .video { appState.closeVideoToOrigin() } else { appState.goBack() }
     }
 
+    @objc private func inspectorAction() { toggleInspector() }
+
     @objc private func refreshPage() { appState.requestRefresh() }
 
     @objc private func logIn() { appState.isShowingLogin = true }
@@ -179,13 +294,18 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         ids.append(.flexibleSpace)
         ids.append(.search)
         ids.append(.account)
+        if inspectorAvailable {
+            // 分隔条之后的按钮落在右侧栏那一栏的上方（与「邮件」「备忘录」的检查器开关同一个位置）。
+            ids.append(.inspectorTracking)
+            ids.append(.inspectorToggle)
+        }
         return ids
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        fixedHead + [.back, .close, .refresh, .flexibleSpace, .search, .account]
+        fixedHead + [.back, .close, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -193,6 +313,9 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if id == .sidebarTrackingSeparator {
             return NSTrackingSeparatorToolbarItem(
                 identifier: id, splitView: splitViewController.splitView, dividerIndex: 0)
+        }
+        if id == .inspectorTracking {
+            return NSTrackingSeparatorToolbarItem(identifier: id, splitView: splitViewController.splitView, dividerIndex: 1)
         }
         return items[id]
     }
@@ -230,6 +353,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if #available(macOS 13.0, *) { searchItem.preferredWidthForSearchField = 300 }
         items[.search] = searchItem
 
+        let inspector = NSToolbarItem(itemIdentifier: .inspectorToggle)
+        inspector.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "右侧栏")
+        inspector.label = "右侧栏"; inspector.paletteLabel = "右侧栏"; inspector.toolTip = "显示或隐藏右侧栏 (⌥⌘I)"
+        inspector.target = self; inspector.action = #selector(inspectorAction)
+        inspector.isBordered = true; inspector.autovalidates = false
+        items[.inspectorToggle] = inspector
+
         let account = NSMenuToolbarItem(itemIdentifier: .account)
         account.label = "账号"; account.paletteLabel = "账号"
         account.showsIndicator = false
@@ -265,6 +395,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
         // 增减页面专属的工具栏项（NSToolbarItem.isHidden 需要 macOS 15，所以用 insert/remove）。
         syncToolbarItems()
+        refreshInspector()
 
         items[.back]?.isEnabled = !appState.navigationHistory.isEmpty
         items[.close]?.label = page == .liveRoom ? "关闭直播间" : "关闭视频"
@@ -379,4 +510,14 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     }
 
     func windowWillClose(_ notification: Notification) {}
+}
+
+
+/// 带"尺寸变了"回调的分栏控制器：用来记住用户拖出来的侧栏 / 右侧栏宽度。
+final class MainSplitViewController: NSSplitViewController {
+    var onDidResize: (() -> Void)?
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        onDidResize?()
+    }
 }

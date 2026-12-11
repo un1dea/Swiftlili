@@ -14,6 +14,8 @@ struct GridAction {
 }
 
 struct VideoGrid: NSViewRepresentable {
+    enum Style { case cards, rows }
+    var style: Style = .cards
     var videos: [Video]
     var context: VideoCardLibraryContext = .standard
     /// 网格上方、跟着一起滚动的页头（页面自己的控件）。高度由内容决定。
@@ -65,9 +67,11 @@ struct VideoGrid: NSViewRepresentable {
             collectionView.isSelectable = false
             collectionView.backgroundColors = [.clear]
             collectionView.register(VideoGridItem.self, forItemWithIdentifier: Self.itemID)
+            collectionView.register(VideoRowItem.self, forItemWithIdentifier: Self.rowID)
             dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
-                let item = view.makeItem(withIdentifier: Self.itemID, for: indexPath) as! VideoGridItem
-                if let video = self?.videosByID[id] { item.card.configure(with: video) }
+                let rows = self?.parent.style == .rows
+                let item = view.makeItem(withIdentifier: rows ? Self.rowID : Self.itemID, for: indexPath)
+                if let video = self?.videosByID[id], let cell = item as? VideoCellItem { cell.configureCell(video) }
                 return item
             }
             collectionView.onHover = { [weak self] in self?.setHovered($0) }
@@ -94,9 +98,11 @@ struct VideoGrid: NSViewRepresentable {
         }
 
         static let itemID = NSUserInterfaceItemIdentifier("VideoGridItem")
+        static let rowID = NSUserInterfaceItemIdentifier("VideoRowItem")
 
         func update(_ new: VideoGrid) {
             parent = new
+            (collectionView.collectionViewLayout as? VideoGridLayout)?.rowMode = (new.style == .rows)
             updateHeader(new.header)
             var seen = Set<String>()
             let unique = new.videos.filter { seen.insert($0.id).inserted }
@@ -176,12 +182,12 @@ struct VideoGrid: NSViewRepresentable {
             guard indexPath != hovered else { return }
             let settings = SettingsStore.shared
             let allowed = !settings.disableCardHover && !settings.reduceAnimations && !settings.lowPowerMode
-            if let old = hovered, let item = collectionView.item(at: old) as? VideoGridItem {
-                item.card.setHovered(false)
+            if let old = hovered, let item = collectionView.item(at: old) as? VideoCellItem {
+                item.setCellHovered(false)
             }
             hovered = indexPath
-            if allowed, let new = indexPath, let item = collectionView.item(at: new) as? VideoGridItem {
-                item.card.setHovered(true)
+            if allowed, let new = indexPath, let item = collectionView.item(at: new) as? VideoCellItem {
+                item.setCellHovered(true)
             }
         }
 

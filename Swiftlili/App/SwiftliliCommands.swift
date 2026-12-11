@@ -10,6 +10,11 @@ struct SwiftliliCommands: Commands {
             Button("切换侧栏") { MainWindowController.shared?.toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
         }
+        CommandGroup(after: .sidebar) {
+            Button(appState.isInspectorOpen ? "隐藏右侧栏" : "显示右侧栏") { MainWindowController.shared?.toggleInspector() }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(appState.selection != .video && appState.selection != .liveRoom)
+        }
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { MainWindowController.shared?.showSettings() }
                 .keyboardShortcut(",", modifiers: .command)

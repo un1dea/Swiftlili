@@ -63,12 +63,14 @@ final class AppState: ObservableObject {
     @Published var selection: AppDestination = .home
     /// 视频播放页右侧卡片是否收起（躲到窗口边缘）。记在本机，重启 App 依然生效。
     /// 与直播间的卡片（`LiveChatCenter.isPinned`）分开记，两个页面各自一份。
-    @Published var isCommentsCollapsed = UserDefaults.standard.bool(forKey: "videoSidePaneCollapsed") {
-        didSet { UserDefaults.standard.set(isCommentsCollapsed, forKey: "videoSidePaneCollapsed") }
+    @Published var isInspectorOpen: Bool = {
+        UserDefaults.standard.object(forKey: "inspectorOpen") as? Bool ?? true
+    }() {
+        didSet { UserDefaults.standard.set(isInspectorOpen, forKey: "inspectorOpen") }
     }
     /// 视频页右侧栏当前的标签。放在这里是因为栏宽取决于它（相关推荐窄、评论宽），
     /// 而播放器宽度由 `RootView` 按栏宽算出来。
-    enum VideoSidePaneTab: Hashable { case comments, related }
+    enum VideoSidePaneTab: Hashable { case comments, related, episodes }
     @Published var videoSidePaneTab: VideoSidePaneTab = .related
     @Published var searchText = ""
     /// 页面想用的窗口标题（例如 UP 主主页显示 TA 的名字）。离开页面时由页面清掉。

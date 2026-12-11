@@ -66,6 +66,20 @@ enum DebugCommands {
             state.openVideo(arg)
         case "tab":         // arg: videos | dynamics（UP 主主页）
             NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugTab"), object: arg)
+        case "mute":        // 测试时不出声
+            let c = MPVPlaybackController.shared
+            if !c.isMuted { c.toggleMute() }
+        case "inspector":   // arg: toggle
+            controller.toggleInspector()
+        case "pane":        // arg: comments | related | episodes
+            switch arg {
+            case "comments": state.videoSidePaneTab = .comments
+            case "related": state.videoSidePaneTab = .related
+            case "episodes": state.videoSidePaneTab = .episodes
+            default: break
+            }
+        case "live":        // arg: 房间号
+            if let id = Int64(arg) { state.openLiveRoom(id) }
         case "settings":
             controller.showSettings()
         case "refresh":

@@ -1,24 +1,31 @@
 import SwiftUI
 
+/// 小窗播放器：离开视频页后在右下角继续播。画面是真正的播放舞台（可暂停），点击标题回到视频页。
 struct MiniPlayerView: View {
     @ObservedObject private var session = MPVPlaybackController.shared
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(spacing: 0) {
-            Color.black
+            MPVPlayerStage(controller: session, isMini: true)
                 .frame(width: 320, height: 180)
-                .reportsPlayerBounds()
-            Button { if let bvid = session.bvid { appState.openVideo(bvid) } } label: {
-                Text(session.title).font(.caption.weight(.medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            }.buttonStyle(.plain)
+            Button {
+                if let bvid = session.bvid { appState.openVideo(bvid) }
+            } label: {
+                Text(session.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 9)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("回到视频页")
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard let bvid = session.bvid else { return }
-            appState.openVideo(bvid)
-        }
-        .frame(width: 320).background(AppTheme.cardBackground)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.separator)).clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(width: 320)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
     }
 }
