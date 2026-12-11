@@ -54,9 +54,9 @@
 
 ### 视频播放
 
-- 基于 libmpv 的视频播放（OpenGL 硬件渲染，VideoToolbox 解码）
+- 基于系统 AVFoundation 的视频播放（硬件解码，点播经本机 HLS 桥实现边下边播）
 - 清晰度切换
-- 倍速播放
+- 倍速播放（0.5x–2x）
 - 音量控制
 - 全屏播放
 - 播放进度记录
@@ -130,7 +130,7 @@ sudo xattr -rd com.apple.quarantine /Applications/Swiftlili.app
 3. 选择 **Swiftlili** Scheme。
 4. 选择 **My Mac** 并运行。
 
-项目已内置 macOS Universal 版本的 **libmpv**（`Vendor/libmpv`），无需额外安装 mpv。
+项目不依赖额外的播放组件：播放使用系统的 AVFoundation。弹幕使用 Swift Package **DanmakuKit**，Xcode 首次打开时会自动拉取。
 
 ### 命令行构建 Universal Release
 
@@ -156,8 +156,8 @@ xcodebuild \
 | UI | SwiftUI / AppKit |
 | 语言 | Swift |
 | 并发 | Swift Concurrency |
-| 视频播放 | libmpv |
-| 弹幕 | Core Animation（自研，`Player/DanmakuCanvas.swift`） |
+| 视频播放 | AVFoundation（`AVPlayer` + 本机 HLS 桥 `LocalHLSBridge`） |
+| 弹幕 | DanmakuKit（滚动弹幕）、Core Animation（简洁弹幕，`Player/SimpleDanmaku.swift`） |
 | 数据来源 | 哔哩哔哩 Web API |
 
 ## 隐私与账号安全

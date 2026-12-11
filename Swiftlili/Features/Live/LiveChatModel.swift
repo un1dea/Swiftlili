@@ -63,7 +63,7 @@ final class LiveChatModel: ObservableObject {
                     return
                 } catch {
                     attempt += 1
-                    MPVLogSink.write("[live-chat] 连接断开：\(error.localizedDescription)（第 \(attempt) 次）")
+                    PlayerLog.write("[live-chat] 连接断开：\(error.localizedDescription)（第 \(attempt) 次）")
                 }
                 if Task.isCancelled { return }
                 self.state = .reconnecting

@@ -12,7 +12,7 @@ struct VideoDetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var model: VideoDetailViewModel
-    @ObservedObject private var controller = MPVPlaybackController.shared
+    @ObservedObject private var controller = PlaybackController.shared
     @State private var isDescriptionExpanded = false
     @State private var isShowingCoinPicker = false
     @State private var isPerformingInteraction = false
@@ -107,15 +107,15 @@ struct VideoDetailView: View {
                 // 全屏时播放器在 `DetailRoot` 的全屏层里；这里留一块黑底占位，页面布局不跳。
                 Color.black
             } else {
-                MPVPlayerStage(controller: controller, isMini: false).equatable()
+                PlayerStage(controller: controller, isMini: false).equatable()
             }
         }
         .frame(width: layout.width, height: layout.height)
-        .clipShape(RoundedRectangle(cornerRadius: MPVPlaybackController.playerCornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
         .overlay {
             if model.isLoading {
                 PlayerLoadingOverlay(message: "正在加载视频…")
-                    .clipShape(RoundedRectangle(cornerRadius: MPVPlaybackController.playerCornerRadius, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
             }
         }
         // 键盘"按住方向键"也在加速：徽标与鼠标长按同款。

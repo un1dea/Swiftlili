@@ -19,7 +19,7 @@ final class PlaybackService {
     /// 取流，并保留每个流的**全部候选节点**。
     ///
     /// 之所以不只返回一条：B 站的 CDN 节点会间歇性拒服务（实测同一条 URL、
-    /// 同一套请求头，curl 与独立 mpv 都正常，App 内约一半概率 400）。
+    /// 同一套请求头，curl 与独立播放器都正常，App 内约一半概率 400）。
     /// 把候选留全，加载失败才能换节点重试。
     func streamCandidates(bvid: String, cid: Int64, quality: Int) async throws -> StreamCandidates {
         let envelope = try await APIClient.shared.send(PlayURLEndpoint(bvid: bvid, cid: cid, quality: quality))
@@ -48,7 +48,7 @@ final class PlaybackService {
     /// 按优先级排好的候选地址。
     ///
     /// `preferredURL` 只挑了"第一个看起来最合适的"，但 B 站的 CDN 节点会**间歇性
-    /// 返回 400/403**（实测：同一条 URL、同一套请求头，curl 与独立 mpv 都正常，
+    /// 返回 400/403**（实测：同一条 URL、同一套请求头，curl 与独立播放器都正常，
     /// App 内却约一半概率被拒）。因此这里保留**全部候选**，从优到劣：
     ///
     /// 1. 非 mcdn 的 https 且不带端口（最稳，B 站的 mcdn 节点对第三方客户端不友好）

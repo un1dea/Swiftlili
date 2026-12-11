@@ -1,39 +1,29 @@
 import AppKit
 import SwiftUI
 
-/// 播放会话控制器（mpv 实现）。
+/// 播放会话控制器。
 ///
-/// ## 这个类为什么存在
-///
-/// 它是**整个 App 与播放器之间唯一的门面**：视频页、Mini Player、工具栏、
-/// 键盘监听、长按手势、弹幕位置通道全部只经它访问播放器。所以移植播放组件时
-/// **只要这个门面的成员一个不差，其它文件一行都不用改** ——
-/// 合集连播、播完暂停、方向键、按住加速这些不依赖播放器的功能原样保留。
-///
-/// ## 与 VLC 时代的两处行为差异（都是改进，不是妥协）
-///
-/// 1. **倍速没有"隐形代价"了**：VLC 3.x 从 3x 切回 1x 会有几秒没声音、
-///    高倍速下时间伸缩器还会把流拖死在 buffering。mpv 原生做保音调变速
-///    （`scaletempo2`），实测同一条流上来回切换音频管线零报错。
-///    因此上限**恢复到 3x**（VLC 时代为了绕开失声被压到 2x）。
-/// 2. **不再需要"先还倍速再 seek"那套规避动作**：那是 VLC 的组合缺陷。
-///    mpv 下 `seek` 与 `speed` 互不干扰，`setRate` 就是一行。
+/// 它是**整个 App 与播放器之间唯一的门面**：视频页、Mini Player、工具栏、键盘监听、长按手势、弹幕位置通道
+/// 全部只经它访问播放器（核心是 `AVPlayerCore`，系统的 AVFoundation）。合集连播、播完暂停、方向键、
+/// 按住加速这些不依赖具体播放器的功能都在这里。
 ///
 /// ## 视频画面怎么出来
 ///
-/// 走**软件渲染**（`MPV_RENDER_API_TYPE_SW`）→ 内存 BGRA 缓冲 → 包成 `CGImage`
-/// 贴到 AppKit 视图。这条路是实测定的：OpenGL 路线两版都黑屏，而软件渲染
-/// 出画稳定、可直接读像素验证。**代价是色彩转换与缩放在 CPU 上单线程做**，
-/// 比 GPU 渲染费 CPU —— 若以后报"播放时 CPU 高"，第一个要动的就是它。
-/// 播放进度（秒）。见 `MPVPlaybackController.clock`。
+/// `AVPlayerLayer`（见 `AVPlayerSurfaceView`），由系统的硬件解码 + Metal 合成。点播的 DASH 通过本机 HLS 桥
+/// （`LocalHLSBridge`）变成可边下边播的 HLS；直播本来就是 HLS。
+///
+/// ## 倍速
+///
+/// 上限 2x：AVFoundation 播 HLS 超过 2x 会改走"关键帧快进"模式，反复暂停重评估缓冲。
+/// 播放进度（秒）。
 @MainActor
 final class PlaybackClock: ObservableObject {
     @Published var timeSeconds: Double = 0
 }
 
 @MainActor
-final class MPVPlaybackController: NSObject, ObservableObject {
-    static let shared = MPVPlaybackController()
+final class PlaybackController: NSObject, ObservableObject {
+    static let shared = PlaybackController()
 
     // MARK: - 门面：与原 VLC 控制器逐条对齐
 
@@ -105,7 +95,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     // MARK: - 内部
 
     /// 播放核心。**刻意做成静态单例**：视频画布在控制器 `init` 期间就要拿到它
-    /// （`MPVSoftwareVideoView(player:)`），而 Swift 不允许在 `init` 里先于 `self`
+    /// （`core.surface`），而 Swift 不允许在 `init` 里先于 `self`
     /// 使用实例属性 —— 用 static 是最干净的绕法，且天然只有一个 core。
     static let core = AVPlayerCore()
 
@@ -135,15 +125,15 @@ final class MPVPlaybackController: NSObject, ObservableObject {
 
     /// 承载画面的 AppKit 视图。与 VLC 时代同构：页面预留一块矩形，
     /// 播放器的画布贴在同一个人尺寸上。
-    let videoSurface: MPVVideoSurface
-    private weak var activeVideoHost: MPVVideoHostView?
+    let videoSurface: VideoSurface
+    private weak var activeVideoHost: VideoHostView?
     private var videoHostGeneration = 0
     private weak var fullscreenWindow: NSWindow?
     private var videoFullscreenChangedWindowMode = false
     private var toolbarWasVisibleBeforeVideoFullscreen: Bool?
 
     private override init() {
-        videoSurface = MPVPlaybackController.core.surface
+        videoSurface = PlaybackController.core.surface
         super.init()
         configureCore()
         videoSurface.onFrameRendered = { [weak self] in
@@ -163,7 +153,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
                 guard let self else { return }
                 // 迟到的收尾事件（旧媒体）不能影响当前这一集。
                 guard self.pendingLoadGeneration == self.loadGeneration else {
-                    MPVLogSink.write("[state] 忽略迟到状态（代次不匹配）")
+                    PlayerLog.write("[state] 忽略迟到状态（代次不匹配）")
                     return
                 }
                 self.apply(coreState: state)
@@ -179,7 +169,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     /// 按候选节点逐个尝试装载。
     ///
     /// B 站的 CDN 节点会间歇性拒服务（实测同一条 URL、同一套请求头，
-    /// curl 与独立 mpv 都正常，App 内约一半概率 400/403）。同一条流在
+    /// curl 与独立播放器都正常，App 内约一半概率 400/403）。同一条流在
     /// `playurl` 里通常带 1~2 个备用节点，这里**失败就换下一个**，
     /// 全部失败才报错 —— 比直接放弃多一次（多数情况下是决定性的）机会。
     ///
@@ -199,10 +189,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             // load() 是异步的，等核心回执（成功 / 失败 / 超时）。
             let succeeded = await Self.core.awaitCurrentLoad()
             if succeeded {
-                if index > 0 { MPVLogSink.write("[retry] 第 \(index + 1) 个节点装载成功") }
+                if index > 0 { PlayerLog.write("[retry] 第 \(index + 1) 个节点装载成功") }
                 return true
             }
-            MPVLogSink.write("[retry] 第 \(index + 1)/\(attempts) 个节点失败，换下一个")
+            PlayerLog.write("[retry] 第 \(index + 1)/\(attempts) 个节点失败，换下一个")
         }
         // 一个都没成：退回首选地址并报错，界面才有东西可显示。
         load(videoURL: firstVideo, audioURL: firstAudio, bvid: bvid, title: title,
@@ -241,12 +231,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         pendingLoadGeneration = loadGeneration
         Self.core.load(url: videoURL.absoluteString, startTime: pendingSeekTime,
                        autoplay: autoplay, httpHeaders: Self.streamHeaders())
-        // **必须显式设定 pause，不能用"只在需要暂停时才动它"。**
-        //
-        // `pause` 是**跨媒体保留**的属性：mpv 在 EOF（配合 keep-open）时会把
-        // 它置成 `yes`。如果这里只在 `autoplay == false` 时才设置，那么自动连播
-        // 到下一集时会**继承上一集结尾的 `pause=yes`** —— 表现为"播完就停着，
-        // 换集了也不播"，而且无论「播完暂停」开关如何都一样。
+        // 显式设定暂停状态：自动连播到下一集时不能继承上一集结尾的暂停。
         Self.core.setPaused(!autoplay)
         isPlaying = autoplay
         report(playedTime: 0)
@@ -290,10 +275,10 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             Self.core.setPaused(!autoplay)
             isPlaying = autoplay
             if await Self.core.awaitCurrentLoad() {
-                if index > 0 { MPVLogSink.write("[live] 第 \(index + 1) 个候选地址装载成功") }
+                if index > 0 { PlayerLog.write("[live] 第 \(index + 1) 个候选地址装载成功") }
                 return true
             }
-            MPVLogSink.write("[live] 第 \(index + 1)/\(urls.count) 个候选地址失败，换下一个")
+            PlayerLog.write("[live] 第 \(index + 1)/\(urls.count) 个候选地址失败，换下一个")
         }
         errorMessage = "直播流暂时无法播放，请稍后重试"
         isLoadingVideo = false
@@ -313,7 +298,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         let before = Self.core.isPaused
         Self.core.togglePause()
         let after = Self.core.isPaused
-        MPVLogSink.write("[toggle] 点击播放/暂停：before=\(before) after=\(after)")
+        PlayerLog.write("[toggle] 点击播放/暂停：before=\(before) after=\(after)")
         isPlaying = !after
     }
 
@@ -332,7 +317,6 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             PlaybackTrace.log("rate \(speed) -> \(clamped)")
         }
         speed = clamped
-        // mpv 一行搞定，不需要 VLC 时代那套"先还倍速再 seek"的规避动作。
         Self.core.setRate(Double(clamped))
     }
 
@@ -362,7 +346,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         isLoadingVideo = true
         Self.core.seek(to: target)
 
-        // mpv 的 seek 也有落地时间：等位置追上目标就收起遮罩，另设兜底超时。
+        // seek 也有落地时间：等位置追上目标就收起遮罩，另设兜底超时。
         let generation = playbackSeekGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.playbackSeekGeneration == generation else { return }
@@ -566,7 +550,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     // MARK: - 画布挂载（页面预留矩形 → 贴画布）
 
     @discardableResult
-    func mountVideoSurface(in host: MPVVideoHostView, role: MPVVideoHostRole) -> Int {
+    func mountVideoSurface(in host: VideoHostView, role: VideoHostRole) -> Int {
         if activeVideoHost === host, videoSurface.superview === host {
             return videoHostGeneration
         }
@@ -578,11 +562,11 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         return generation
     }
 
-    func ownsVideoHost(_ host: MPVVideoHostView, generation: Int) -> Bool {
+    func ownsVideoHost(_ host: VideoHostView, generation: Int) -> Bool {
         videoHostGeneration == generation && activeVideoHost === host && videoSurface.superview === host
     }
 
-    func shouldActivateVideoHost(role: MPVVideoHostRole) -> Bool {
+    func shouldActivateVideoHost(role: VideoHostRole) -> Bool {
         switch role {
         case .fullscreen: isVideoFullscreen
         case .detail, .mini: !isVideoFullscreen
@@ -592,24 +576,12 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     /// 取流要带的 HTTP 头。
     ///
     /// **Cookie 是必须的**：登录态下 B 站给的是高码率流，服务端会校验会话。
-    /// VLCKit 会自动共享 `HTTPCookieStorage`，mpv 不会 —— 不显式带上就是 403。
+    /// 取流请求不会自动带系统的 Cookie —— 不显式带上就是 403。
     /// 只带 bilibili 域的 Cookie，避免把无关站点的凭据发给 CDN。
     private static func streamHeaders() -> [String: String] {
         // **只放 Cookie。**
         //
-        // 踩坑记录（两次误判，值得记牢）：
-        // `http-header-fields` 是**逗号分隔的列表选项**，而
-        // **User-Agent 里自带逗号**（`(KHTML, like Gecko)`）。
-        // 把 `User-Agent` 放进这个选项，它就会被列表解析切成两半，
-        // 产生一个没有冒号的畸形头 → 服务端返回 **400 Bad Request**。
-        //
-        // 我曾据此误判为"分隔符必须用 `,`、`;` 是错的"（还写进了注释），
-        // 实际恰恰相反：用 `;` 时整串被当成一个字段，反而不会切坏 UA。
-        // 真正的解法是**别让含逗号的值进入列表选项**：
-        // - `Referer` / `User-Agent` 用 mpv 的专用选项（`referrer` / `user-agent`），
-        //   它们在 `configure()` 里已经设好，各占一个独立字段，不存在分隔问题；
-        // - Cookie 本身不含逗号（B 站的会话 Cookie 值是 base64/数字，逗号会以
-        //   `%2C` 转义），所以只留它一个字段，永远不会触发切分。
+        // Referer / User-Agent 由 `AVPlayerCore` 统一设置；这里只提供 Cookie（B 站的会话 Cookie 值不含逗号）。
         var headers: [String: String] = [:]
         let cookies = (HTTPCookieStorage.shared.cookies ?? [])
             .filter { $0.domain.hasSuffix("bilibili.com") }
@@ -618,7 +590,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
             // 兜底：万一某个 Cookie 值里真有逗号，宁可整个不发 Cookie，
             // 也不能让它把列表切坏（Referer/UA 走专用选项，不影响取流）。
             if value.contains(",") {
-                MPVLogSink.write("[headers] Cookie 值含逗号，为安全起见不发送 Cookie")
+                PlayerLog.write("[headers] Cookie 值含逗号，为安全起见不发送 Cookie")
             } else {
                 headers["Cookie"] = value
             }
@@ -646,7 +618,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         case .buffering:
             break
         case .ended:
-            MPVLogSink.write("[ended] 收到 ended 事件，当前 hasReachedEnd=\(hasReachedEnd) bvid=\(bvid ?? "-")")
+            PlayerLog.write("[ended] 收到 ended 事件，当前 hasReachedEnd=\(hasReachedEnd) bvid=\(bvid ?? "-")")
             guard !hasReachedEnd else { return }
             hasReachedEnd = true
             isPlaying = false

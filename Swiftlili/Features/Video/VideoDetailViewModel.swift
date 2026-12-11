@@ -18,7 +18,7 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var isLoadingRelatedVideos = false
     /// 相关推荐拉取失败（或返回空）。用来在页面上给出重试入口。
     @Published private(set) var relatedVideosFailed = false
-    let vlcController = MPVPlaybackController.shared
+    let vlcController = PlaybackController.shared
     @Published private(set) var danmaku: [DanmakuMessage] = []
     /// 当前视频所属的播放队列（分P 或合集）。单项/无所属时为 nil。
     @Published private(set) var playlist: PlaybackPlaylist?
@@ -85,7 +85,7 @@ final class VideoDetailViewModel: ObservableObject {
     /// - 有下一集、且用户没开「播完暂停」→ 换到下一集；
     /// - 其余情况（没有下一集 / 用户开了暂停 / 队列里找不到自己）→ 原地停在结尾。
     ///
-    /// 刻意**不在这里改播放器状态**：`MPVPlaybackController` 已经把
+    /// 刻意**不在这里改播放器状态**：`PlaybackController` 已经把
     /// `hasReachedEnd`、`isPlaying` 设好了，这里只负责"要不要换集"。
     private func handlePlaybackEnded() {
         guard !hasAdvancedForCurrentEpisode else { return }

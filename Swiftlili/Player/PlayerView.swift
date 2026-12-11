@@ -1,7 +1,7 @@
 import CoreAudio
 import SwiftUI
 
-enum MPVVideoHostRole {
+enum VideoHostRole {
     case detail
     case fullscreen
     case mini
@@ -101,18 +101,18 @@ struct PlayerLoadingOverlay: View {
 /// 承载画面画布的 AppKit 宿主视图。
 ///
 /// 与 VLC 时代的区别只有一个：VLC 是内部持有一块**持久**的 GL 画布、反复挪窝；
-/// mpv 这边画布由控制器持有（`MPVPlaybackController.videoSurface`），
+/// 画布由控制器持有（`PlaybackController.videoSurface`），
 /// 宿主只负责把它贴到页面预留的矩形上，并转发滚轮事件。
 ///
 /// 之所以保留"宿主 + 挂载"这套结构而不是直接放视图：页面滚动时画布要一直贴在
 /// 预留矩形上，而 SwiftUI 的 `NSViewRepresentable` 在滚动中会被重建 —
 /// 由控制器统一持有画布、按 generation 判归属，才不会出现"滚动时画面漂移"。
-final class MPVVideoHostView: NSView {
-    private weak var videoSurface: MPVVideoSurface?
+final class VideoHostView: NSView {
+    private weak var videoSurface: VideoSurface?
     private var mouseTrackingArea: NSTrackingArea?
     var mouseMovedHandler: (() -> Void)?
 
-    func install(_ surface: MPVVideoSurface) {
+    func install(_ surface: VideoSurface) {
         videoSurface = surface
         wantsLayer = true
         // 画布绝不能画出预留矩形之外（Monterey 上曾出现过溢出一条黑边）。
@@ -157,9 +157,9 @@ final class MPVVideoHostView: NSView {
 
 }
 
-struct MPVPlayerView: NSViewRepresentable {
-    let controller: MPVPlaybackController
-    let role: MPVVideoHostRole
+struct PlayerView: NSViewRepresentable {
+    let controller: PlaybackController
+    let role: VideoHostRole
     var onMouseMoved: () -> Void = {}
 
     final class Coordinator {
@@ -171,18 +171,18 @@ struct MPVPlayerView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     /// Mini Player 上两角圆；视频页 / 直播间的播放区（非全屏）四角圆；全屏是直角。
-    private func applyCorners(to host: MPVVideoHostView) {
+    private func applyCorners(to host: VideoHostView) {
         if role == .mini {
             host.setCornerRadius(8)
         } else if role == .detail {
-            host.setCornerRadius(MPVPlaybackController.playerCornerRadius, allCorners: true)
+            host.setCornerRadius(PlaybackController.playerCornerRadius, allCorners: true)
         } else {
             host.setCornerRadius(0)
         }
     }
 
     func makeNSView(context: Context) -> NSView {
-        let host = MPVVideoHostView(frame: .zero)
+        let host = VideoHostView(frame: .zero)
         host.mouseMovedHandler = onMouseMoved
         applyCorners(to: host)
         context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
@@ -190,7 +190,7 @@ struct MPVPlayerView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if let host = nsView as? MPVVideoHostView {
+        if let host = nsView as? VideoHostView {
             host.mouseMovedHandler = onMouseMoved
                 applyCorners(to: host)
                 if context.coordinator.generation == 0 {
@@ -233,7 +233,7 @@ struct PlayerSpeedBoostBadge: View {
         if keyMonitor.isArrowBoosting {
             HStack(spacing: 6) {
                 Image(systemName: "forward.fill")
-                Text("\(MPVPlaybackController.rateLabel(PlayerKeyMonitor.boostRate)) 快进中")
+                Text("\(PlaybackController.rateLabel(PlayerKeyMonitor.boostRate)) 快进中")
             }
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.white)
@@ -253,7 +253,7 @@ struct PlayerSpeedBoostBadge: View {
 ///    旧实现播完什么都不发生，画面上只剩黑屏和停在末尾的进度条。
 /// 2. **有下一集时**给一个明确入口。自动连播没开的用户不必回上面翻列表。
 struct PlaybackEndedOverlay: View {
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
 
     var body: some View {
         if controller.hasReachedEnd, !controller.isLoadingVideo {
@@ -309,8 +309,8 @@ struct PlaybackEndedOverlay: View {
 }
 
 
-struct MPVVolumeControl: View {
-    @ObservedObject var controller: MPVPlaybackController
+struct VolumeControl: View {
+    @ObservedObject var controller: PlaybackController
     var onPresentationChanged: (Bool) -> Void = { _ in }
     @State private var isShowingVolume = false
 
@@ -450,8 +450,8 @@ private struct AdaptivePlayerSliderTint: ViewModifier {
 /// a closure never compares equal. The Mini Player now opens the video through
 /// the environment instead, so the stored properties are all comparable.
 
-struct MPVPlayerStage: View, Equatable {
-    @ObservedObject var controller: MPVPlaybackController
+struct PlayerStage: View, Equatable {
+    @ObservedObject var controller: PlaybackController
     let isMini: Bool
     @EnvironmentObject private var appState: AppState
     @State private var controlsVisible = true
@@ -469,16 +469,16 @@ struct MPVPlayerStage: View, Equatable {
     /// `Equatable.==` is not, so an isolated witness would cross actors. That
     /// also fixes what may be compared: only `let` properties of `Sendable`
     /// type. `controller` is deliberately left out - there is a single shared
-    /// `MPVPlaybackController`, and observing it is `@ObservedObject`'s job, not
+    /// `PlaybackController`, and observing it is `@ObservedObject`'s job, not
     /// this comparison's.
-    nonisolated static func == (lhs: MPVPlayerStage, rhs: MPVPlayerStage) -> Bool {
+    nonisolated static func == (lhs: PlayerStage, rhs: PlayerStage) -> Bool {
         lhs.isMini == rhs.isMini
     }
 
     private var stageClipShape: PlayerStageShape {
         if isMini { return PlayerStageShape(topRadius: 8, bottomRadius: 0) }
         if !controller.isVideoFullscreen {
-            let r = MPVPlaybackController.playerCornerRadius
+            let r = PlaybackController.playerCornerRadius
             return PlayerStageShape(topRadius: r, bottomRadius: r)
         }
         return PlayerStageShape(topRadius: 0, bottomRadius: 0)
@@ -487,7 +487,7 @@ struct MPVPlayerStage: View, Equatable {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
-            MPVPlayerView(
+            PlayerView(
                 controller: controller,
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
                 onMouseMoved: revealControls
@@ -512,7 +512,7 @@ struct MPVPlayerStage: View, Equatable {
                             guard !controller.isLive, !speedBoostArmed else { return }
                             speedBoostArmed = true
                             speedBoostRestoreRate = controller.speed
-                            controller.setRate(MPVPlaybackController.boostRate)
+                            controller.setRate(PlaybackController.boostRate)
                         },
                         onHoldEnded: {
                             guard speedBoostArmed else { return }
@@ -522,7 +522,7 @@ struct MPVPlayerStage: View, Equatable {
                         isPointInteractive: { point in
                             // 控件栏那一整条（含进度条、清晰度、弹幕、倍速、全屏）
                             // 必须让出去，否则那些控件会全部点不到。
-                            let controlsHeight = MPVPlayerControls.reservedHeight
+                            let controlsHeight = PlayerControls.reservedHeight
                             return point.y < proxy.size.height - controlsHeight
                         }
                     )
@@ -533,7 +533,7 @@ struct MPVPlayerStage: View, Equatable {
                     if speedBoostArmed {
                         HStack(spacing: 6) {
                             Image(systemName: "forward.fill")
-                            Text("\(MPVPlaybackController.rateLabel(controller.speed)) 快进中")
+                            Text("\(PlaybackController.rateLabel(controller.speed)) 快进中")
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -570,12 +570,12 @@ struct MPVPlayerStage: View, Equatable {
                 }
             } else {
                 // 诊断：全屏时不放弹幕图层（怀疑它与全屏死机有关）。
-                if controller.hasStartedPlayback, !(controller.isVideoFullscreen && !MPVPlaybackController.showsDanmakuInFullscreen) {
+                if controller.hasStartedPlayback, !(controller.isVideoFullscreen && !PlaybackController.showsDanmakuInFullscreen) {
                     DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
                         .opacity(controller.isLoadingVideo ? 0 : 1)
                 }
                 if controlsVisible {
-                    MPVPlayerControls(
+                    PlayerControls(
                         controller: controller,
                         onInteractionChanged: setControlsInteractionActive
                     )
@@ -779,7 +779,7 @@ private struct PlayerVolumeHUD: View {
 
 /// 直播断流 / 主播下播后的画面提示。点播的"播完"提示（下一集、重播）在直播里没有意义。
 struct LiveEndedOverlay: View {
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
 
     var body: some View {
         if controller.hasReachedEnd {

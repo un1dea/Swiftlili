@@ -70,7 +70,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A10000000000000000000020 /* Build configuration list for PBXNativeTarget "Swiftlili" */;
 			buildPhases = (
-				A10000000000000000000060 /* Copy libmpv dylibs */,
 				A1000000000000000000000F /* Sources */,
 				A10000000000000000000010 /* Frameworks */,
 				A10000000000000000000011 /* Resources */,
@@ -139,23 +138,6 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
-/* Begin PBXShellScriptBuildPhase section */
-		A10000000000000000000060 /* Copy libmpv dylibs */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-			);
-			name = "Copy libmpv dylibs";
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "set -e\n# 把 libmpv 及其全部依赖 dylib 拷进 App 的 Frameworks。\n# 不拷的话运行时会报 Library not loaded: @rpath/libmpv.dylib。\nDEST=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nmkdir -p \"$DEST\"\ncp -f \"$SRCROOT/Vendor/libmpv/lib/\"*.dylib \"$DEST/\"\n# 拷进来的 dylib 不经过 Xcode 的嵌入签名流程；个别文件（如 libdav1d）本身没有签名，\n# 会让最后对 .app 的 CodeSign 报 \"code object is not signed at all\"。这里统一重签。\nIDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\nfor lib in \"$DEST\"/*.dylib; do\n  /usr/bin/codesign --force --sign \"$IDENTITY\" --timestamp=none \"$lib\"\ndone\n";
-		};
-/* End PBXShellScriptBuildPhase section */
-
 /* Begin PBXSourcesBuildPhase section */
 		A1000000000000000000000F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -218,22 +200,14 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/Vendor/libmpv/include";
 				INFOPLIST_KEY_CFBundleDisplayName = Swiftlili;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
-					"$(SRCROOT)/Vendor/libmpv/lib",
 				);
-				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/Vendor/libmpv/lib";
 				MARKETING_VERSION = 2.0.0;
-				OTHER_LDFLAGS = (
-					"-lmpv",
-					"-framework",
-					OpenGL,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -253,21 +227,13 @@
 				DEVELOPMENT_LANGUAGE = "zh-Hans";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/Vendor/libmpv/include";
 				INFOPLIST_KEY_CFBundleDisplayName = Swiftlili;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
-					"$(SRCROOT)/Vendor/libmpv/lib",
 				);
-				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/Vendor/libmpv/lib";
 				MARKETING_VERSION = 2.0.0;
-				OTHER_LDFLAGS = (
-					"-lmpv",
-					"-framework",
-					OpenGL,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

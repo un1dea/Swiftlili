@@ -54,7 +54,7 @@ final class PlayerKeyMonitor: ObservableObject {
     /// 是同一个功能，阈值不一致会让两边的临界手感不一样。
     static let holdDelay: TimeInterval = 0.35
     /// 按住时的临时倍速，与"按住画面加速"共用同一个上限（3x）。
-    static let boostRate = MPVPlaybackController.boostRate
+    static let boostRate = PlaybackController.boostRate
     /// 加速最长能持续多久。
     ///
     /// 兜底上界：万一 `keyUp` 丢了又没被下面的看门狗发现，倍速不会无限挂着。
@@ -114,7 +114,7 @@ final class PlayerKeyMonitor: ObservableObject {
 
     func uninstall() {
         isInstalled = false
-        finishArrowHold(MPVPlaybackController.shared, arrow: nil)
+        finishArrowHold(PlaybackController.shared, arrow: nil)
     }
 
     func start() {
@@ -135,7 +135,7 @@ final class PlayerKeyMonitor: ObservableObject {
             return event
         }
 
-        let session = MPVPlaybackController.shared
+        let session = PlaybackController.shared
         guard isInstalled, session.bvid != nil else { return event }
         // 图片浏览层打开时，方向键属于浏览层（切换图片），不能让视频跟着快进。
         if AppState.shared.lightbox != nil { return event }
@@ -160,7 +160,7 @@ final class PlayerKeyMonitor: ObservableObject {
         return nil
     }
 
-    private func handleKeyDown(_ keyCode: UInt16, isRepeat: Bool, session: MPVPlaybackController) {
+    private func handleKeyDown(_ keyCode: UInt16, isRepeat: Bool, session: PlaybackController) {
         // 按键重复：只记录、不做任何动作。
         //
         // 这里就是那个 bug 的修复点 —— 以前 `keyboardShortcut` 看不到这个标志，
@@ -203,7 +203,7 @@ final class PlayerKeyMonitor: ObservableObject {
         }
     }
 
-    private func handleKeyUp(_ keyCode: UInt16, session: MPVPlaybackController) {
+    private func handleKeyUp(_ keyCode: UInt16, session: PlaybackController) {
         guard let arrow = ArrowKey(rawValue: keyCode) else { return }
         heldArrowKeys.remove(arrow)
         guard heldArrowKeys.isEmpty else { return }
@@ -212,7 +212,7 @@ final class PlayerKeyMonitor: ObservableObject {
 
     // MARK: - 按住加速
 
-    private func beginArrowHold(_ arrow: ArrowKey, session: MPVPlaybackController) {
+    private func beginArrowHold(_ arrow: ArrowKey, session: PlaybackController) {
         if heldArrowKeys.isEmpty {
             speedBeforeBoost = session.speed
             boostStartedAt = Date()
@@ -228,7 +228,7 @@ final class PlayerKeyMonitor: ObservableObject {
         heldArrowKeys.insert(arrow)
     }
 
-    private func applyBoost(_ session: MPVPlaybackController) {
+    private func applyBoost(_ session: PlaybackController) {
         guard !isArrowBoosting else { return }
         isArrowBoosting = true
         session.setRate(Self.boostRate)
@@ -242,7 +242,7 @@ final class PlayerKeyMonitor: ObservableObject {
     /// - 没进过（快按快松）→ 算一次跳转。
     ///
     /// 这两条是互斥的，不会出现"又加速又跳"那种让人意外的组合。
-    private func finishArrowHold(_ session: MPVPlaybackController, arrow: ArrowKey?) {
+    private func finishArrowHold(_ session: PlaybackController, arrow: ArrowKey?) {
         boostDelayTask?.cancel()
         boostDelayTask = nil
         heldArrowKeys.removeAll()
@@ -296,7 +296,7 @@ final class PlayerKeyMonitor: ObservableObject {
 
                 guard looksReleased || expired else { return }
                 PlaybackTrace.log("arrowHold -> 兜底收工（released=\(looksReleased) expired=\(expired)）")
-                self.finishArrowHold(MPVPlaybackController.shared, arrow: nil)
+                self.finishArrowHold(PlaybackController.shared, arrow: nil)
             }
         }
         RunLoop.main.add(timer, forMode: .common)

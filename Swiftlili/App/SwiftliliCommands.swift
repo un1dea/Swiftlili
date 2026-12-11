@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SwiftliliCommands: Commands {
     @ObservedObject var appState: AppState
-    @ObservedObject private var playbackSession = MPVPlaybackController.shared
+    @ObservedObject private var playbackSession = PlaybackController.shared
 
     var body: some Commands {
         // 侧栏开关放进系统的“显示”菜单，位置与快捷键同照片 / 备忘录一致。

@@ -7,7 +7,7 @@ import SwiftUI
 struct LiveRoomView: View {
     @StateObject private var model: LiveRoomViewModel
     @EnvironmentObject private var appState: AppState
-    @ObservedObject private var controller = MPVPlaybackController.shared
+    @ObservedObject private var controller = PlaybackController.shared
 
     private let pagePadding: CGFloat = 24
     private let maxColumnWidth: CGFloat = 1280
@@ -46,12 +46,12 @@ struct LiveRoomView: View {
     // MARK: - 播放区
 
     private func playerArea(width: CGFloat, height: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: MPVPlaybackController.playerCornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous)
         return Group {
             if controller.isVideoFullscreen {
                 Color.black
             } else {
-                MPVPlayerStage(controller: controller, isMini: false).equatable()
+                PlayerStage(controller: controller, isMini: false).equatable()
             }
         }
         .frame(width: width, height: height)

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DetailRoot: View {
     @EnvironmentObject private var appState: AppState
-    @ObservedObject private var controller = MPVPlaybackController.shared
+    @ObservedObject private var controller = PlaybackController.shared
 
     /// 离开视频页 / 直播间后，正在播放的内容缩成右下角的小窗继续播。
     private var showsMiniPlayer: Bool {
@@ -19,7 +19,7 @@ struct DetailRoot: View {
             }
             if controller.isVideoFullscreen {
                 // 全屏：播放器铺满整个内容区（侧栏、右侧栏、工具栏由 `MainWindowController` 收起）。
-                MPVPlayerStage(controller: controller, isMini: false)
+                PlayerStage(controller: controller, isMini: false)
                     .background(Color.black)
                     .ignoresSafeArea()
                     .zIndex(10)

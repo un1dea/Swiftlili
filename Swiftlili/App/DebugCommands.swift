@@ -95,18 +95,18 @@ enum DebugCommands {
         case "lightboxclose":
             state.lightbox = nil
         case "danmakustyle": // arg: scrolling | simple
-            MPVPlaybackController.shared.flowingDanmaku = (arg != "simple")
+            PlaybackController.shared.flowingDanmaku = (arg != "simple")
         case "seekto":      // arg: 秒
-            if let t = Double(arg) { MPVPlaybackController.shared.seek(to: t) }
+            if let t = Double(arg) { PlaybackController.shared.seek(to: t) }
         case "rate":        // arg: 倍速
-            if let r = Float(arg) { MPVPlaybackController.shared.setRate(r) }
+            if let r = Float(arg) { PlaybackController.shared.setRate(r) }
         case "fullscreen":  // 进入 / 退出视频全屏
-            MPVPlaybackController.shared.toggleFullScreen()
+            PlaybackController.shared.toggleFullScreen()
         case "toggleplay":
-            MPVPlaybackController.shared.togglePlayback()
+            PlaybackController.shared.togglePlayback()
         case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
-            let c = MPVPlaybackController.shared
-            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) \(MPVPlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
+            let c = PlaybackController.shared
+            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()
@@ -117,7 +117,7 @@ enum DebugCommands {
         case "tab":         // arg: videos | dynamics（UP 主主页）
             NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugTab"), object: arg)
         case "mute":        // 测试时不出声
-            let c = MPVPlaybackController.shared
+            let c = PlaybackController.shared
             if !c.isMuted { c.toggleMute() }
         case "inspector":   // arg: toggle
             controller.toggleInspector()

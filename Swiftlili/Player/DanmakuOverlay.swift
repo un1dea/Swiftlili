@@ -31,20 +31,16 @@ final class DanmakuFilterCache {
 
 struct DanmakuOverlay: View {
     let messages: [DanmakuMessage]
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
     @EnvironmentObject private var settings: SettingsStore
 
     /// 过滤结果的缓存。过滤要逐条判断屏蔽词、类型、权重，还要做密度抽稀，弹幕多的视频有几千到几万条；
     /// 而结果只在"弹幕数据变了"或"过滤设置变了"时才会变，不该每次 body 重算都做一遍。
     @State private var filterCache = DanmakuFilterCache()
 
-    /// 滚动弹幕用哪个引擎：默认 DanmakuKit（最初版本用的库，全屏下一直稳定）。
-    /// `defaults write life.vae.Swiftlili DanmakuEngine -string canvas` 可切到自研的单图层引擎。
-    static let usesDanmakuKit = (UserDefaults.standard.string(forKey: "DanmakuEngine") ?? "kit") != "canvas"
-
     var body: some View {
         // 过滤是两种形式共同的上游；渲染交给 `DanmakuCanvas`（Core Animation 引擎）。
-        if controller.danmakuEnabled, controller.flowingDanmaku, Self.usesDanmakuKit {
+        if controller.danmakuEnabled, controller.flowingDanmaku {
             FlowingDanmakuKitOverlay(
                 messages: filterCache.messages(from: messages, filter: settings.danmakuFilter),
                 controller: controller,
@@ -60,9 +56,8 @@ struct DanmakuOverlay: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         } else if controller.danmakuEnabled {
-            DanmakuCanvas(
+            SimpleDanmaku(
                 messages: filterCache.messages(from: messages, filter: settings.danmakuFilter),
-                style: controller.flowingDanmaku ? .scrolling : .simple,
                 controller: controller,
                 settings: settings
             )

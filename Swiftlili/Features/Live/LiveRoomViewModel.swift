@@ -3,12 +3,12 @@ import Foundation
 /// 直播间页面的数据与播放控制。
 ///
 /// 直播间是**独立的页面**，跟视频详情页（`VideoDetailView`）不共用视图和 view model。
-/// 唯一共用的是底层的 mpv 播放器 / 画面（`MPVPlaybackController.shared`）：
-/// 整个 App 只有一个 mpv 核心和一块画面，直播间只是把它切到"直播模式"。
+/// 唯一共用的是底层的播放器 / 画面（`PlaybackController.shared`）：
+/// 整个 App 只有一个播放核心和一块画面，直播间只是把它切到"直播模式"。
 @MainActor
 final class LiveRoomViewModel: ObservableObject {
     let roomID: Int64
-    let controller = MPVPlaybackController.shared
+    let controller = PlaybackController.shared
     /// 直播消息（弹幕 / 礼物 / 进场）。面板由 `RootView` 画在播放器上面，所以数据放在共享的 `LiveChatCenter` 里。
     let chatCenter = LiveChatCenter.shared
     /// 当前登录用户的 UID；未登录是 0。由页面传入。

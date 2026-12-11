@@ -127,7 +127,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refresh() }
             .store(in: &cancellables)
-        MPVPlaybackController.shared.$isVideoFullscreen
+        PlaybackController.shared.$isVideoFullscreen
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] on in self?.videoFullscreenChanged(on) }
@@ -330,7 +330,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     @objc private func goBack() { appState.goBack() }
 
     @objc private func closeContent() {
-        MPVPlaybackController.shared.stop()
+        PlaybackController.shared.stop()
         if appState.selection == .video { appState.closeVideoToOrigin() } else { appState.goBack() }
     }
 

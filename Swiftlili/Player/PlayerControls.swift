@@ -7,12 +7,12 @@ import SwiftUI
 /// 1. 进度条：已播时间 · 可拖动的进度条（悬停变粗、显示拖动时间气泡）· 总时长；
 /// 2. 按钮行：左边 播放 / 音量；中间 弹幕开关 + 发送框（弹幕开着时）+ 弹幕设置；右边 清晰度 · 倍速 · 全屏。
 /// 最常用的在两端（播放在左下、全屏在右下），与系统播放器的位置一致。
-struct MPVPlayerControls: View {
+struct PlayerControls: View {
     /// 控件栏从画面底部往上占用的高度（点）。手势层要把这一条让出去，否则控件点不到。
     /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。
     static let reservedHeight: CGFloat = 104
 
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
     var onInteractionChanged: (Bool) -> Void = { _ in }
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var appState: AppState
@@ -59,7 +59,7 @@ struct MPVPlayerControls: View {
         HStack(spacing: 12) {
             iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
                        help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
-            MPVVolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
+            VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
 
             if !controller.isLive {
                 Divider().frame(height: 18).opacity(0.5)
@@ -165,14 +165,14 @@ struct MPVPlayerControls: View {
 
     private var speedMenu: some View {
         Menu {
-            ForEach(MPVPlaybackController.speedChoices, id: \.self) { rate in
+            ForEach(PlaybackController.speedChoices, id: \.self) { rate in
                 Button { controller.setRate(rate) } label: {
-                    if rate == controller.speed { Label(MPVPlaybackController.rateLabel(rate), systemImage: "checkmark") }
-                    else { Text(MPVPlaybackController.rateLabel(rate)) }
+                    if rate == controller.speed { Label(PlaybackController.rateLabel(rate), systemImage: "checkmark") }
+                    else { Text(PlaybackController.rateLabel(rate)) }
                 }
             }
         } label: {
-            Text(MPVPlaybackController.rateLabel(controller.speed)).monospacedDigit()
+            Text(PlaybackController.rateLabel(controller.speed)).monospacedDigit()
         }
         .modifier(MontereyCompactPlayerMenu())
         .fixedSize()
@@ -197,14 +197,14 @@ struct MPVPlayerControls: View {
 /// 进度条：4pt 细条，悬停变 6pt 并显示拖动手柄；拖动时头顶显示目标时间。
 /// 点击任意位置直接跳转；拖动期间画面不 seek，松手时才跳（和旧行为一致）。
 struct PlayerScrubber: View {
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
     @ObservedObject private var clock: PlaybackClock
     var onInteractionChanged: (Bool) -> Void
     @State private var isHovering = false
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
 
-    init(controller: MPVPlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
+    init(controller: PlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
         self.controller = controller
         self.clock = controller.clock
         self.onInteractionChanged = onInteractionChanged
@@ -284,7 +284,7 @@ struct PlayerScrubber: View {
 /// 弹幕设置弹层：形式（正常 / 简洁）和外观（不透明度、显示区域、字号、速度）。
 /// 形式只改**本次**会话（和以前一样，全局默认在设置窗口里）；外观是全局的，调了立刻看到效果。
 struct DanmakuSettingsPopover: View {
-    @ObservedObject var controller: MPVPlaybackController
+    @ObservedObject var controller: PlaybackController
     @EnvironmentObject private var settings: SettingsStore
 
     var body: some View {

@@ -6,7 +6,7 @@ import SwiftUI
 /// 注意：和最初版本一致，不支持顶部 / 底部固定弹幕。
 struct FlowingDanmakuKitOverlay: NSViewRepresentable {
     let messages: [DanmakuMessage]
-    let controller: MPVPlaybackController
+    let controller: PlaybackController
     let isFullscreen: Bool
     /// 参与"是否需要重建"的签名判断：改了过滤条件必须立刻重排画面，
     /// 否则 count/firstID/lastID 都可能不变，覆层不会刷新。
@@ -67,7 +67,7 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
         }
 
         private weak var view: DanmakuView?
-        private weak var controller: MPVPlaybackController?
+        private weak var controller: PlaybackController?
         private var messages: [DanmakuMessage] = []
         private var signature = MessageSignature(count: 0, firstID: nil, lastID: nil, filter: DanmakuFilterSettings())
         private var timer: Timer?
@@ -84,7 +84,7 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
         func update(
             view: DanmakuView,
             messages: [DanmakuMessage],
-            controller: MPVPlaybackController,
+            controller: PlaybackController,
             isFullscreen: Bool,
             filter: DanmakuFilterSettings,
             fontScale: Double

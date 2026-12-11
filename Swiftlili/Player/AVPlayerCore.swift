@@ -9,7 +9,7 @@ enum PlayerState: Equatable {
 }
 
 /// 承载画面的视图接口。
-protocol MPVVideoSurface: NSView {
+protocol VideoSurface: NSView {
     var onFrameRendered: (() -> Void)? { get set }
     func renderTick()
 }
@@ -176,7 +176,7 @@ final class AVPlayerCore {
     private func finishLoad(_ gen: Int, success: Bool, message: String?) {
         guard gen == generation, loadResult == nil else { return }
         loadResult = success
-        if !success { MPVLogSink.write("[av] 装载失败: \(message ?? "-")"); NSLog("[AVPlayerCore] load failed: %@", message ?? "-") }
+        if !success { PlayerLog.write("[av] 装载失败: \(message ?? "-")"); NSLog("[AVPlayerCore] load failed: %@", message ?? "-") }
         if !success { state = .failed(message ?? "加载失败") }
         loadContinuation?.resume(returning: success)
         loadContinuation = nil
@@ -264,7 +264,7 @@ final class AVPlayerCore {
 // MARK: - 画面视图
 
 /// 由 `AVPlayerLayer` 承载的画面视图。
-final class AVPlayerSurfaceView: NSView, MPVVideoSurface {
+final class AVPlayerSurfaceView: NSView, VideoSurface {
     var onFrameRendered: (() -> Void)?
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 

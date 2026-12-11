@@ -1,17 +1,14 @@
 import Foundation
 
-/// 把 libmpv 自身的事件日志落到文件。
+/// 把播放器的调试日志落到文件。
 ///
-/// 为什么不用 `PlaybackTrace` / 统一日志：排查"媒体加载失败"时，
-/// mpv 的**详细日志是唯一的直接证据**，而统一日志管道对本 App 的
-/// `MPV_EVENT_LOG_MESSAGE` 输出实测会丢（`log show` 里一条都看不到）。
-/// 落盘是唯一可靠通道。
+/// 统一日志管道对本 App 的输出实测会丢，落盘是最可靠的通道。
 ///
-/// 默认关闭；设 `SWIFTLILI_MPV_LOG=1` 或 `defaults write life.vae.Swiftlili MPVLog -bool YES` 打开。
-enum MPVLogSink {
+/// 默认关闭；设 `SWIFTLILI_PLAYER_LOG=1` 或 `defaults write life.vae.Swiftlili PlayerLog -bool YES` 打开。
+enum PlayerLog {
     static let isEnabled: Bool = {
-        if ProcessInfo.processInfo.environment["SWIFTLILI_MPV_LOG"] != nil { return true }
-        return UserDefaults.standard.bool(forKey: "MPVLog")
+        if ProcessInfo.processInfo.environment["SWIFTLILI_PLAYER_LOG"] != nil { return true }
+        return UserDefaults.standard.bool(forKey: "PlayerLog")
     }()
 
     private static let lock = NSLock()
@@ -24,7 +21,7 @@ enum MPVLogSink {
         defer { lock.unlock() }
         if !didPrepare {
             didPrepare = true
-            let path = "/tmp/swiftlili-mpv.log"
+            let path = "/tmp/swiftlili-player.log"
             FileManager.default.createFile(atPath: path, contents: nil)
             handle = FileHandle(forWritingAtPath: path)
         }

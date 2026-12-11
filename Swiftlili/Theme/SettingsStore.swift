@@ -130,7 +130,7 @@ final class SettingsStore: ObservableObject {
         if savedQuality == 112 { defaults.set(116, forKey: "defaultQuality") }
         // 夹到当前上限：旧版本允许存 3.0，而现在上限是 2x（3x 会让 VLC 失声）。
         // 不夹的话，装过旧版的用户会带着一个"菜单里已不存在、却仍在生效"的倍速。
-        defaultSpeed = min(Double(MPVPlaybackController.maximumRate),
+        defaultSpeed = min(Double(PlaybackController.maximumRate),
                            max(0.1, defaults.double(forKey: "defaultSpeed")))
         defaultDanmakuEnabled = defaults.bool(forKey: "defaultDanmakuEnabled")
         danmakuSimpleMode = defaults.bool(forKey: "danmakuSimpleMode")

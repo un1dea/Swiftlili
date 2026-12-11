@@ -2,12 +2,12 @@ import SwiftUI
 
 /// 小窗播放器：离开视频页后在右下角继续播。画面是真正的播放舞台（可暂停），点击标题回到视频页。
 struct MiniPlayerView: View {
-    @ObservedObject private var session = MPVPlaybackController.shared
+    @ObservedObject private var session = PlaybackController.shared
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(spacing: 0) {
-            MPVPlayerStage(controller: session, isMini: true)
+            PlayerStage(controller: session, isMini: true)
                 .frame(width: 320, height: 180)
             Button {
                 if let bvid = session.bvid { appState.openVideo(bvid) }
