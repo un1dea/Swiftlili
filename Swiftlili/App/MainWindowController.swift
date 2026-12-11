@@ -7,6 +7,7 @@ extension NSToolbarItem.Identifier {
     static let close = NSToolbarItem.Identifier("swiftlili.close")
     static let search = NSToolbarItem.Identifier("swiftlili.search")
     static let account = NSToolbarItem.Identifier("swiftlili.account")
+    static let refresh = NSToolbarItem.Identifier("swiftlili.refresh")
 }
 
 /// 主窗口：`NSSplitViewController`（侧栏 + 内容）+ `NSToolbar`，两列内容是 SwiftUI。
@@ -130,6 +131,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if appState.selection == .video { appState.closeVideoToOrigin() } else { appState.goBack() }
     }
 
+    @objc private func refreshPage() { appState.requestRefresh() }
+
     @objc private func logIn() { appState.isShowingLogin = true }
 
     @objc private func logOut() { Task { await appState.logout() } }
@@ -154,6 +157,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         var ids = fixedHead
         ids.append(.back)
         if appState.selection == .video || appState.selection == .liveRoom { ids.append(.close) }
+        if appState.selection == .home || appState.selection == .popular { ids.append(.refresh) }
         ids.append(.flexibleSpace)
         ids.append(.search)
         ids.append(.account)
@@ -163,7 +167,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        fixedHead + [.back, .close, .flexibleSpace, .search, .account]
+        fixedHead + [.back, .close, .refresh, .flexibleSpace, .search, .account]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -189,6 +193,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         close.target = self; close.action = #selector(closeContent)
         close.isBordered = true; close.autovalidates = false
         items[.close] = close
+
+        let refresh = NSToolbarItem(itemIdentifier: .refresh)
+        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新")
+        refresh.label = "刷新"; refresh.paletteLabel = "刷新"; refresh.toolTip = "刷新 (⌘R)"
+        refresh.target = self; refresh.action = #selector(refreshPage)
+        refresh.isBordered = true; refresh.autovalidates = false
+        items[.refresh] = refresh
 
         searchField.placeholderString = "搜索视频 / UP 主"
         searchField.delegate = self

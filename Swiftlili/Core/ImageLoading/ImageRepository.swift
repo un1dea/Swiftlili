@@ -245,6 +245,25 @@ private actor ImageDecoder {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw APIError.invalidResponse
         }
-        return image
+        return Self.compositorReady(image)
+    }
+
+    /// 转成 Core Animation 的原生像素格式（BGRA、预乘 alpha、sRGB）。
+    ///
+    /// ImageIO 给出的 CGImage 常是 RGB 无 alpha 或别的字节序；图层首次提交时 Core Animation
+    /// 要在**主线程**用 `CGContextDrawImage` 把它重画一遍（实测滚动时占主线程提交耗时的一成）。
+    /// 在这个后台 actor 里一次转好，主线程只剩上传纹理。
+    private static func compositorReady(_ image: CGImage) -> CGImage {
+        let width = image.width, height = image.height
+        guard width > 0, height > 0,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return image }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
     }
 }

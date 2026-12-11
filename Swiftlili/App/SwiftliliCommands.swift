@@ -28,6 +28,7 @@ struct SwiftliliCommands: Commands {
             Button("后退") { appState.goBack() }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(appState.navigationHistory.isEmpty)
+            Button("刷新") { appState.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
             Button("搜索") { appState.focusSearch() }.keyboardShortcut("k", modifiers: .command)
         }
         CommandMenu("播放") {

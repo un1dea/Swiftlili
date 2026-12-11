@@ -1,0 +1,270 @@
+import AppKit
+import SwiftUI
+
+/// 视频网格（首页 / 热门 / 收藏 / 历史 / 搜索 / UP 主主页共用）。
+///
+/// 为什么不是 SwiftUI 的 `LazyVGrid`：
+/// - 窗口或侧栏动画期间，SwiftUI 网格每帧重排整个视图图，卡片文字会错位重叠；
+/// - 悬停要为每张卡片挂 `onHover`，滚动时每帧重做命中判断（旧实现为此写了整套"滚动时拿掉追踪"的补丁）。
+///
+/// 这里：`NSCollectionView` 复用卡片、纯 AppKit 卡片视图、**整个网格只有一个悬停追踪**。
+struct VideoGrid: NSViewRepresentable {
+    var videos: [Video]
+    var context: VideoCardLibraryContext = .standard
+    var onNearEnd: () -> Void = {}
+    var onRemoved: (Video) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let coordinator = context.coordinator
+        let container = NSView()
+        container.addSubview(coordinator.scrollView)
+        coordinator.scrollView.frame = container.bounds
+        coordinator.scrollView.autoresizingMask = [.width, .height]
+        coordinator.container = container
+        coordinator.update(self)
+        return container
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.update(self)
+    }
+
+    // MARK: -
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let scrollView = VideoGridScrollView()
+        let collectionView = VideoGridCollectionView()
+        weak var container: NSView?
+        private var dataSource: NSCollectionViewDiffableDataSource<Int, String>!
+        private var videosByID: [String: Video] = [:]
+        private var ids: [String] = []
+        private var parent = VideoGrid(videos: [])
+        private var hovered: IndexPath?
+        private var lastNearEndCount = -1
+        private let toast = ToastView()
+
+        override init() {
+            super.init()
+            collectionView.collectionViewLayout = VideoGridLayout()
+            collectionView.isSelectable = false
+            collectionView.backgroundColors = [.clear]
+            collectionView.register(VideoGridItem.self, forItemWithIdentifier: Self.itemID)
+            dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
+                let item = view.makeItem(withIdentifier: Self.itemID, for: indexPath) as! VideoGridItem
+                if let video = self?.videosByID[id] { item.card.configure(with: video) }
+                return item
+            }
+            collectionView.onHover = { [weak self] in self?.setHovered($0) }
+            collectionView.onClick = { [weak self] in self?.open($0) }
+            collectionView.menuProvider = { [weak self] in self?.menu(for: $0) }
+
+            scrollView.documentView = collectionView
+            scrollView.drawsBackground = false
+            scrollView.hasVerticalScroller = true
+            scrollView.autohidesScrollers = true
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(boundsChanged),
+                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        }
+
+        static let itemID = NSUserInterfaceItemIdentifier("VideoGridItem")
+
+        func update(_ new: VideoGrid) {
+            parent = new
+            var seen = Set<String>()
+            let unique = new.videos.filter { seen.insert($0.id).inserted }
+            videosByID = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0) })
+            let newIDs = unique.map(\.id)
+            guard newIDs != ids else { return }
+            let replaced = !newIDs.starts(with: ids)      // 刷新 / 切换数据源：回到顶部
+            ids = newIDs
+            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(newIDs)
+            dataSource.apply(snapshot, animatingDifferences: false)
+            if replaced { scrollView.scrollToTop() }
+            lastNearEndCount = -1
+            checkNearEnd()
+        }
+
+        // MARK: Scrolling
+
+        @objc private func boundsChanged() {
+            // 滚动时鼠标没动，但卡片在鼠标底下换了：按当前指针位置重算悬停。
+            collectionView.refreshHover()
+            checkNearEnd()
+        }
+
+        private func checkNearEnd() {
+            let visible = scrollView.contentView.bounds
+            let total = collectionView.collectionViewLayout?.collectionViewContentSize.height ?? 0
+            guard total > 0, visible.maxY > total - visible.height * 1.5,
+                  lastNearEndCount != ids.count else { return }
+            lastNearEndCount = ids.count
+            parent.onNearEnd()
+        }
+
+        // MARK: Hover / click
+
+        private func setHovered(_ indexPath: IndexPath?) {
+            guard indexPath != hovered else { return }
+            let settings = SettingsStore.shared
+            let allowed = !settings.disableCardHover && !settings.reduceAnimations && !settings.lowPowerMode
+            if let old = hovered, let item = collectionView.item(at: old) as? VideoGridItem {
+                item.card.setHovered(false)
+            }
+            hovered = indexPath
+            if allowed, let new = indexPath, let item = collectionView.item(at: new) as? VideoGridItem {
+                item.card.setHovered(true)
+            }
+        }
+
+        private func video(at indexPath: IndexPath) -> Video? {
+            guard let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
+            return videosByID[id]
+        }
+
+        private func open(_ indexPath: IndexPath) {
+            guard let video = video(at: indexPath) else { return }
+            AppState.shared.openVideo(video.bvid)
+        }
+
+        // MARK: Context menu
+
+        private func menu(for indexPath: IndexPath) -> NSMenu? {
+            guard let video = video(at: indexPath) else { return nil }
+            let menu = NSMenu()
+            func add(_ title: String, _ handler: @escaping @MainActor () -> Void) {
+                menu.addItem(ClosureMenuItem(title: title, handler: handler))
+            }
+            add("打开") { AppState.shared.openVideo(video.bvid) }
+            if parent.context == .watchLater {
+                add("移出稍后再看") { [self] in run(removing: video) { try await VideoActions.removeFromWatchLater(bvid: video.bvid) } }
+            } else {
+                add("添加到稍后再看") { [self] in run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
+            }
+            if case let .favorites(folderID) = parent.context {
+                add("取消收藏") { [self] in run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, folderID: folderID) } }
+            } else {
+                add("收藏") { [self] in run { try await VideoActions.addToFavorites(bvid: video.bvid) } }
+            }
+            menu.addItem(.separator())
+            add("复制视频链接") { [self] in show(VideoActions.copyLink(bvid: video.bvid)) }
+            if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }
+            return menu
+        }
+
+        private func run(removing video: Video? = nil, _ action: @escaping () async throws -> String) {
+            Task { [weak self] in
+                do {
+                    let message = try await action()
+                    self?.show(message)
+                    if let video { self?.parent.onRemoved(video) }
+                } catch {
+                    self?.show(error.localizedDescription)
+                }
+            }
+        }
+
+        private func show(_ text: String) {
+            guard let container else { return }
+            toast.show(text, in: container)
+        }
+    }
+}
+
+@MainActor
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+    init(title: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    @objc private func fire() { handler() }
+}
+
+// MARK: - AppKit pieces
+
+/// 内容区顶部要避开工具栏：把窗口给的安全区顶边设成滚动内容的上内边距，
+/// 内容仍可滚到工具栏下面（工具栏的材质会模糊它）。
+final class VideoGridScrollView: NSScrollView {
+    private var appliedTop: CGFloat = -1
+
+    override func layout() {
+        super.layout()
+        let top = safeAreaInsets.top
+        guard top != appliedTop else { return }
+        let first = appliedTop < 0
+        let atTop = first || contentView.bounds.origin.y <= -max(appliedTop, 0) + 1
+        appliedTop = top
+        contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        if atTop { scrollToTop() }
+    }
+
+    func scrollToTop() {
+        contentView.scroll(to: NSPoint(x: 0, y: -contentInsets.top))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+final class VideoGridCollectionView: NSCollectionView {
+    var onHover: ((IndexPath?) -> Void)?
+    var onClick: ((IndexPath) -> Void)?
+    var menuProvider: ((IndexPath) -> NSMenu?)?
+    private var pressed: IndexPath?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: nil))
+    }
+
+    private func indexPath(for event: NSEvent) -> IndexPath? {
+        indexPathForItem(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 滚动或布局变化后按指针当前位置重算悬停。
+    func refreshHover() {
+        guard let window else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let inside = visibleRect.contains(point)
+        let path = inside ? indexPathForItem(at: point) : nil
+        onHover?(path)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let path = indexPath(for: event)
+        onHover?(path)
+        (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+    }
+
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed = indexPath(for: event)
+        window?.makeFirstResponder(self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressed = nil }
+        if let pressed, pressed == indexPath(for: event) { onClick?(pressed) }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let path = indexPath(for: event) else { return nil }
+        return menuProvider?(path)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+}

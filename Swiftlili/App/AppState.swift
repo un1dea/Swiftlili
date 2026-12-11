@@ -71,6 +71,9 @@ final class AppState: ObservableObject {
     enum VideoSidePaneTab: Hashable { case comments, related }
     @Published var videoSidePaneTab: VideoSidePaneTab = .related
     @Published var searchText = ""
+    /// 工具栏 / ⌘R 的「刷新」。当前页面（首页、热门……）监听它。
+    @Published private(set) var refreshTick = 0
+    func requestRefresh() { refreshTick += 1 }
     @Published var searchKind: SearchKind = .video
     @Published var searchFocusRequest = 0
     @Published var isTextInputFocused = false

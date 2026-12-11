@@ -1,84 +1,42 @@
 import SwiftUI
 
+/// 首页（推荐）与热门。内容就是一块视频网格：没有页面大标题（窗口标题已经是页面名），
+/// 刷新在工具栏和「导航 → 刷新」(⌘R)，不再用悬浮按钮盖在内容上。
 struct HomeView: View {
-    private static let topAnchor = "home-scroll-top"
-
     @StateObject private var model: DiscoveryViewModel
-    let title: String
-    private let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: Metrics.cardSpacing)]
+    @EnvironmentObject private var appState: AppState
 
     init(mode: DiscoveryViewModel.Mode = .recommended, title: String = "推荐") {
         _model = StateObject(wrappedValue: mode == .recommended
             ? DiscoveryViewModel.recommendedStore
             : DiscoveryViewModel.popularStore)
-        self.title = title
     }
 
     var body: some View {
-        ScrollViewReader { scrollProxy in
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        Color.clear
-                            .frame(height: 0)
-                            .id(Self.topAnchor)
-
-                        VStack(alignment: .leading, spacing: 20) {
-                            Text(title).font(.system(size: 24, weight: .semibold))
-                            LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                                ForEach(model.videos) { video in
-                                    VideoCard(video: video).onAppear {
-                                        // 只有最后一张出现时才翻页；其余卡片不必为此各建一个 Task。
-                                        guard video.id == model.videos.last?.id else { return }
-                                        Task { await model.loadMoreIfNeeded(current: video) }
-                                    }
-                                }
-                            }
-                            if model.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
-                            if let error = model.errorMessage {
-                                Button("加载失败：\(error)；点击重试") { Task { await model.retry() } }.buttonStyle(.plain)
-                .pointerCursor().foregroundStyle(.red)
-                            }
-                        }
-                        // 顶部由全局工具栏预留高度控制，与侧边栏首项对齐；
-                        // 页面自身只保留横向和底部间距。
-                        .padding(.horizontal, Metrics.pagePadding)
-                        .padding(.bottom, Metrics.pagePadding)
-                    }
-                }
-                Button {
-                    Task {
-                        scrollToTop(using: scrollProxy, animated: true)
-                        await model.refresh()
-                        scrollToTop(using: scrollProxy, animated: false)
-                    }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 46, height: 46)
-                        .background(Color.accentColor, in: Circle())
-                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .disabled(model.isLoading)
-                .opacity(model.isLoading ? 0.6 : 1)
-                .help("刷新\(title)")
-                .padding(24)
-            }
-            .background(AppTheme.background)
-            .task { await model.loadInitialIfNeeded() }
+        ZStack {
+            VideoGrid(videos: model.videos, onNearEnd: { Task { await model.loadMoreIfNeeded() } })
+            status
         }
+        .background(AppTheme.background)
+        .task { await model.loadInitialIfNeeded() }
+        .onChange(of: appState.refreshTick) { _ in Task { await model.refresh() } }
     }
 
-    private func scrollToTop(using proxy: ScrollViewProxy, animated: Bool) {
-        if animated {
-            withAnimation(.easeOut(duration: 0.22)) {
-                proxy.scrollTo(Self.topAnchor, anchor: .top)
+    @ViewBuilder private var status: some View {
+        if model.videos.isEmpty {
+            if model.isLoading {
+                ProgressView()
+            } else if let error = model.errorMessage {
+                VStack(spacing: 10) {
+                    Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("加载失败").font(.headline)
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                    Button("重试") { Task { await model.retry() } }.buttonStyle(.borderedProminent)
+                }
             }
-        } else {
-            proxy.scrollTo(Self.topAnchor, anchor: .top)
+        } else if model.isLoading {
+            VStack { Spacer(); ProgressView().controlSize(.small).padding(10) }
+                .allowsHitTesting(false)
         }
     }
 }
