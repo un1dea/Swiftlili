@@ -44,6 +44,8 @@ final class MPVPlayerCore {
     /// mpv 最近一次写回的行步长（字节）。用于和视图侧的推算值对照。
     private(set) var lastStride = 0
     private var renderContext: OpaquePointer?
+    /// 线程无关的渲染句柄：画面在 Core Animation 的渲染线程里画（见 `MPVGLLayer`）。
+    nonisolated let renderBridge = MPVRenderBridge()
     private var eventTimer: Timer?
 
     // MARK: - 对外回调
@@ -157,6 +159,7 @@ final class MPVPlayerCore {
         ]
         let status = mpv_render_context_create(&renderContext, handle, &params)
         MPVLogSink.write("[gl] createOpenGLRenderContext -> \(status) (\(errorText(status))) ctx=\(renderContext != nil)")
+        if status >= 0, let renderContext { renderBridge.attach(renderContext) }
         return status >= 0
     }
 
@@ -423,6 +426,7 @@ final class MPVPlayerCore {
         NSLog("[swiftlili-mpv] shutdown() 被调用")
         eventTimer?.invalidate()
         eventTimer = nil
+        renderBridge.detach()
         if let renderContext { mpv_render_context_free(renderContext); self.renderContext = nil }
         if let handle { mpv_terminate_destroy(handle); self.handle = nil }
         state = .idle

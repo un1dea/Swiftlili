@@ -146,7 +146,7 @@ final class MPVPlaybackController: NSObject, ObservableObject {
         // **必须在 mpv 初始化之后、且 GL 上下文 current 的情况下创建渲染上下文。**
         // mpv 会立刻用这个上下文探测 GL 能力并初始化自己的 GL 状态。
         if let glView = videoSurface as? MPVOpenGLVideoView {
-            glView.openGLContext?.makeCurrentContext()
+            glView.makeRenderContextCurrent()
         }
         if !Self.core.createOpenGLRenderContext() {
             // 理论上不该发生（已单独验证过这份 libmpv 的 GL 后端可用）。
