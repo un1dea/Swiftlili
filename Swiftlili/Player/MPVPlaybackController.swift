@@ -514,12 +514,18 @@ final class MPVPlaybackController: NSObject, ObservableObject {
     // MARK: - 视频全屏
 
     /// 进入 / 退出视频全屏。全屏是一个专用窗口（见 `VideoFullscreenWindow`），主窗口不受影响。
+    ///
+    /// 这个方法常常是被"全屏按钮 / 双击画面 / F 键"的事件处理调起的，而切换状态会让视频页把整个播放舞台
+    /// （包括正在处理这次点击的那个按钮）拆掉 —— 不能在自己的事件处理里销毁自己，所以延后一个 runloop。
     func toggleFullScreen() {
-        if isVideoFullscreen {
-            VideoFullscreenWindow.shared.exit()
-        } else {
-            isVideoFullscreen = true          // 视频页先让出画面（黑底占位），全屏窗口随即认领
-            VideoFullscreenWindow.shared.enter()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.isVideoFullscreen {
+                VideoFullscreenWindow.shared.exit()
+            } else {
+                self.isVideoFullscreen = true      // 视频页先让出画面（黑底占位），全屏窗口随即认领
+                VideoFullscreenWindow.shared.enter()
+            }
         }
     }
 

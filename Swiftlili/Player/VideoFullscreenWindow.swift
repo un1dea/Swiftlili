@@ -42,7 +42,11 @@ final class VideoFullscreenWindow: NSObject, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // 下一个 runloop 再进全屏：窗口先完成首次布局，画面已经挂载上去。
-        DispatchQueue.main.async { [weak w] in w?.toggleFullScreen(nil) }
+        DispatchQueue.main.async { [weak w] in
+            w?.toggleFullScreen(nil)
+            // 全屏窗口刚建好时 SwiftUI 会把第一个输入框（弹幕发送框）设成焦点，键盘（空格 / F / 方向键）就进了输入框。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { w?.makeFirstResponder(nil) }
+        }
     }
 
     func exit() {

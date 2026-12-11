@@ -136,6 +136,16 @@ final class PlayerKeyMonitor: ObservableObject {
         }
 
         let session = MPVPlaybackController.shared
+        // Esc 退出视频全屏（全屏窗口里 SwiftUI 会吞掉 Esc，窗口的 cancelOperation 收不到）。
+        if event.type == .keyDown, event.keyCode == 53, session.isVideoFullscreen {
+            // 焦点在弹幕发送框里：第一下 Esc 只是取消输入（清掉文字 / 失去焦点），不退出全屏。
+            if let editor = window?.firstResponder as? NSTextView {
+                if editor.string.isEmpty { window?.makeFirstResponder(nil); return nil }
+                return event
+            }
+            session.toggleFullScreen()
+            return nil
+        }
         guard isInstalled, session.bvid != nil else { return event }
         // 图片浏览层打开时，方向键属于浏览层（切换图片），不能让视频跟着快进。
         if AppState.shared.lightbox != nil { return event }
