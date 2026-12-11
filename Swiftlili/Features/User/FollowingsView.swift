@@ -10,9 +10,8 @@ struct FollowingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("我的关注").font(.system(size: 24, weight: .semibold))
-                    if model.total > 0 { Text("\(model.total)").foregroundStyle(.secondary) }
+                if model.total > 0 {
+                    Text("共关注 \(model.total) 位 UP 主").font(.subheadline).foregroundStyle(.secondary)
                 }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     ForEach(model.users) { user in

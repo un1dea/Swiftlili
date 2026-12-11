@@ -24,6 +24,8 @@ final class VideoGridLayout: NSCollectionViewLayout {
     private var itemHeight: CGFloat = 1
     private var contentHeight: CGFloat = 0
     private var itemCount = 0
+    /// 网格上方的页头区域高度（页面自己的控件：搜索框、分区切换、UP 主资料等），跟网格一起滚动。
+    var headerHeight: CGFloat = 0 { didSet { if headerHeight != oldValue { invalidateLayout() } } }
 
     /// 以外层 clip view 的宽度为准：集合视图自己的 bounds 在窗口 / 侧栏动画里总是慢一步。
     private var currentWidth: CGFloat {
@@ -44,7 +46,7 @@ final class VideoGridLayout: NSCollectionViewLayout {
         itemHeight = ceil(itemWidth * 9 / 16) + VideoGridMetrics.textBlockHeight
 
         let rows = (itemCount + columns - 1) / columns
-        contentHeight = VideoGridMetrics.topInset + VideoGridMetrics.bottomInset
+        contentHeight = headerHeight + VideoGridMetrics.topInset + VideoGridMetrics.bottomInset
             + (rows > 0 ? CGFloat(rows) * itemHeight + CGFloat(rows - 1) * VideoGridMetrics.lineSpacing : 0)
     }
 
@@ -56,7 +58,7 @@ final class VideoGridLayout: NSCollectionViewLayout {
         let row = index / columns, column = index % columns
         return CGRect(
             x: VideoGridMetrics.horizontalInset + CGFloat(column) * (itemWidth + VideoGridMetrics.spacing),
-            y: VideoGridMetrics.topInset + CGFloat(row) * (itemHeight + VideoGridMetrics.lineSpacing),
+            y: headerHeight + VideoGridMetrics.topInset + CGFloat(row) * (itemHeight + VideoGridMetrics.lineSpacing),
             width: itemWidth, height: itemHeight)
     }
 
@@ -69,8 +71,9 @@ final class VideoGridLayout: NSCollectionViewLayout {
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         guard itemCount > 0 else { return [] }
         let stride = itemHeight + VideoGridMetrics.lineSpacing
-        let firstRow = max(0, Int(floor((rect.minY - VideoGridMetrics.topInset) / stride)))
-        let lastRow = Int(floor((rect.maxY - VideoGridMetrics.topInset) / stride))
+        let origin = headerHeight + VideoGridMetrics.topInset
+        let firstRow = max(0, Int(floor((rect.minY - origin) / stride)))
+        let lastRow = Int(floor((rect.maxY - origin) / stride))
         guard lastRow >= firstRow else { return [] }
         let first = firstRow * columns
         let last = min(itemCount - 1, (lastRow + 1) * columns - 1)

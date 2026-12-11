@@ -8,9 +8,20 @@ import SwiftUI
 /// - 悬停要为每张卡片挂 `onHover`，滚动时每帧重做命中判断（旧实现为此写了整套"滚动时拿掉追踪"的补丁）。
 ///
 /// 这里：`NSCollectionView` 复用卡片、纯 AppKit 卡片视图、**整个网格只有一个悬停追踪**。
+struct GridAction {
+    let title: String
+    let handler: @MainActor () -> Void
+}
+
 struct VideoGrid: NSViewRepresentable {
     var videos: [Video]
     var context: VideoCardLibraryContext = .standard
+    /// 网格上方、跟着一起滚动的页头（页面自己的控件）。高度由内容决定。
+    var header: AnyView?
+    /// 默认打开视频；直播列表等传入自己的打开方式。
+    var onOpen: ((Video) -> Void)?
+    /// 默认是视频的右键菜单；传入则完全替换。
+    var menu: ((Video) -> [GridAction])?
     var onNearEnd: () -> Void = {}
     var onRemoved: (Video) -> Void = { _ in }
 
@@ -45,6 +56,8 @@ struct VideoGrid: NSViewRepresentable {
         private var hovered: IndexPath?
         private var lastNearEndCount = -1
         private let toast = ToastView()
+        private var headerHost: NSHostingView<AnyView>?
+        private var headerHeight: CGFloat = 0
 
         override init() {
             super.init()
@@ -84,6 +97,7 @@ struct VideoGrid: NSViewRepresentable {
 
         func update(_ new: VideoGrid) {
             parent = new
+            updateHeader(new.header)
             var seen = Set<String>()
             let unique = new.videos.filter { seen.insert($0.id).inserted }
             videosByID = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0) })
@@ -100,9 +114,44 @@ struct VideoGrid: NSViewRepresentable {
             checkNearEnd()
         }
 
+        // MARK: Header
+
+        private func updateHeader(_ header: AnyView?) {
+            guard let header else {
+                headerHost?.removeFromSuperview(); headerHost = nil
+                setHeaderHeight(0)
+                return
+            }
+            // 页头在独立的 NSHostingView 里，拿不到外层的 environment，这里显式注入。
+            let wrapped = AnyView(header.environmentObject(AppState.shared).environmentObject(SettingsStore.shared))
+            if let host = headerHost { host.rootView = wrapped } else {
+                let host = NSHostingView(rootView: wrapped)
+                collectionView.addSubview(host)
+                headerHost = host
+            }
+            measureHeader()
+        }
+
+        func measureHeader() {
+            guard let host = headerHost else { return }
+            let width = scrollView.contentView.bounds.width
+            guard width > 0 else { return }
+            host.frame = NSRect(x: 0, y: 0, width: width, height: max(headerHeight, 1))
+            let height = ceil(host.fittingSize.height)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            setHeaderHeight(height)
+        }
+
+        private func setHeaderHeight(_ height: CGFloat) {
+            guard height != headerHeight else { return }
+            headerHeight = height
+            (collectionView.collectionViewLayout as? VideoGridLayout)?.headerHeight = height
+        }
+
         // MARK: Scrolling
 
         @objc private func clipFrameChanged() {
+            measureHeader()
             (collectionView.collectionViewLayout as? VideoGridLayout)?.invalidateIfWidthChanged()
         }
 
@@ -143,7 +192,7 @@ struct VideoGrid: NSViewRepresentable {
 
         private func open(_ indexPath: IndexPath) {
             guard let video = video(at: indexPath) else { return }
-            AppState.shared.openVideo(video.bvid)
+            if let onOpen = parent.onOpen { onOpen(video) } else { AppState.shared.openVideo(video.bvid) }
         }
 
         // MARK: Context menu
@@ -153,6 +202,10 @@ struct VideoGrid: NSViewRepresentable {
             let menu = NSMenu()
             func add(_ title: String, _ handler: @escaping @MainActor () -> Void) {
                 menu.addItem(ClosureMenuItem(title: title, handler: handler))
+            }
+            if let custom = parent.menu {
+                for action in custom(video) { add(action.title, action.handler) }
+                return menu
             }
             add("打开") { AppState.shared.openVideo(video.bvid) }
             if parent.context == .watchLater {

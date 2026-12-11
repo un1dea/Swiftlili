@@ -142,7 +142,6 @@ struct DetailRoot: View {
             videoIsFullscreen = isFullscreen
         }
         .installsPlayerKeyMonitor()
-        .tint(.biliPink)
     }
 
     private var applicationShell: some View {

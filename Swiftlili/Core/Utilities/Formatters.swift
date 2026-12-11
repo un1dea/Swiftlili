@@ -12,6 +12,16 @@ enum Formatters {
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, remaining) : String(format: "%02d:%02d", minutes, remaining)
     }
 
+    /// 搜索接口返回的时长不补零（"7:6"、"33:1"），统一成 "07:06"、"33:01"。
+    static func normalizedDuration(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let parts = raw.split(separator: ":").map(String.init)
+        guard parts.allSatisfy({ Int($0) != nil }) else { return raw }
+        return parts.enumerated().map { index, part in
+            part.count < 2 && (index > 0 || parts.count == 2) ? String(repeating: "0", count: 2 - part.count) + part : part
+        }.joined(separator: ":")
+    }
+
     static func relativeDate(_ timestamp: Int?) -> String {
         guard let timestamp else { return "" }
         let formatter = RelativeDateTimeFormatter()

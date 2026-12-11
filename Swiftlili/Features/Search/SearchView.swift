@@ -3,7 +3,6 @@ import SwiftUI
 struct SearchView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model = SearchViewModel()
-    private let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: Metrics.cardSpacing)]
 
     var body: some View {
         Group {
@@ -70,6 +69,8 @@ struct SearchView: View {
                         .multilineTextAlignment(.center)
                 }
 
+                kindPicker.frame(width: 180)
+
                 Button {
                     appState.focusSearch()
                 } label: {
@@ -92,56 +93,100 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var searchResults: some View {
+    /// 搜索范围：视频 / UP 主。旧版放在顶部搜索框里；现在搜索框是系统的搜索工具栏项，范围放在页面里。
+    private var kindPicker: some View {
+        Picker("搜索范围", selection: Binding(
+            get: { appState.searchKind },
+            set: { kind in
+                guard kind != appState.searchKind else { return }
+                appState.searchKind = kind
+                // 已有关键词就按新的范围重新搜一次。
+                if !appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    appState.submitSearch()
+                }
+            }
+        )) {
+            ForEach(SearchKind.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private var resultsHeader: some View {
+        HStack(spacing: 12) {
+            Text("“\(appState.submittedSearchText)” 的\(appState.submittedSearchKind.title)搜索结果")
+                .font(.headline)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            kindPicker.frame(width: 160)
+        }
+        .padding(.horizontal, VideoGridMetrics.horizontalInset)
+        .padding(.top, 6)
+        .frame(height: 44)
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        if appState.submittedSearchKind == .video {
+            ZStack {
+                VideoGrid(
+                    videos: model.videos,
+                    header: AnyView(resultsHeader),
+                    onNearEnd: { Task { await model.loadNextPage() } }
+                )
+                .ignoresSafeArea(.container, edges: .top)
+                GridStatus(
+                    isEmpty: model.videos.isEmpty,
+                    isLoading: model.isLoading,
+                    errorMessage: model.errorMessage,
+                    emptySymbol: "magnifyingglass",
+                    emptyText: "没有找到相关视频",
+                    retry: { Task { await model.search(appState.submittedSearchText, kind: .video, reset: true) } }
+                )
+            }
+        } else {
+            userResults
+        }
+    }
+
+    private var userResults: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("“\(appState.submittedSearchText)” 的\(appState.submittedSearchKind.title)搜索结果").font(.system(size: 24, weight: .semibold))
-                if appState.submittedSearchKind == .video {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                        ForEach(model.videos) { video in
-                            VideoCard(video: video).task {
-                                if video.id == model.videos.last?.id {
-                                    await model.loadNextPage()
+            VStack(alignment: .leading, spacing: 12) {
+                resultsHeader.padding(.horizontal, -VideoGridMetrics.horizontalInset)
+                LazyVStack(spacing: 8) {
+                    ForEach(model.users) { user in
+                        Button { appState.openUser(user.mid) } label: {
+                            HStack(spacing: 14) {
+                                CachedAsyncImage.avatar(url: secureURL(user.upic), pointSize: 52)
+                                    .frame(width: 52, height: 52)
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(user.uname).font(.headline)
+                                    Text(user.usign?.isEmpty == false ? user.usign! : "暂无简介")
+                                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                    Text("\(user.fans ?? 0) 粉丝 · \(user.videos ?? 0) 视频")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                             }
+                            .padding(12)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .contentShape(Rectangle())
                         }
-                    }
-                } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(model.users) { user in
-                            Button { appState.openUser(user.mid) } label: {
-                                HStack(spacing: 14) {
-                                    CachedAsyncImage(url: secureURL(user.upic))
-                                        .frame(width: 52, height: 52)
-                                        .clipShape(Circle())
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(user.uname).font(.headline)
-                                        Text(user.usign?.isEmpty == false ? user.usign! : "暂无简介")
-                                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                                        Text("\(user.fans ?? 0) 粉丝 · \(user.videos ?? 0) 视频")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                                }
-                                .padding(12)
-                                .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                .pointerCursor()
-                            .task {
-                                if user.id == model.users.last?.id {
-                                    await model.loadNextPage()
-                                }
-                            }
+                        .buttonStyle(.plain)
+                        .task {
+                            if user.id == model.users.last?.id { await model.loadNextPage() }
                         }
                     }
                 }
                 if model.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
-                if model.videos.isEmpty && model.users.isEmpty && !model.isLoading {
-                    Text(model.errorMessage ?? "没有找到相关\(appState.submittedSearchKind.title)").foregroundStyle(.secondary)
+                if model.users.isEmpty && !model.isLoading {
+                    Text(model.errorMessage ?? "没有找到相关UP主").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(40)
                 }
-            }.padding(Metrics.pagePadding)
+            }
+            .padding(.horizontal, VideoGridMetrics.horizontalInset)
+            .padding(.bottom, VideoGridMetrics.bottomInset)
         }
     }
 

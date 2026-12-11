@@ -17,28 +17,11 @@ struct HomeView: View {
             VideoGrid(videos: model.videos, onNearEnd: { Task { await model.loadMoreIfNeeded() } })
                 // 滚动内容要延伸到工具栏下面，工具栏的材质 / 边缘效果才有东西可模糊、淡出。
                 .ignoresSafeArea(.container, edges: .top)
-            status
+            GridStatus(isEmpty: model.videos.isEmpty, isLoading: model.isLoading,
+                       errorMessage: model.errorMessage, retry: { Task { await model.retry() } })
         }
         .background(AppTheme.background)
         .task { await model.loadInitialIfNeeded() }
         .onChange(of: appState.refreshTick) { _ in Task { await model.refresh() } }
-    }
-
-    @ViewBuilder private var status: some View {
-        if model.videos.isEmpty {
-            if model.isLoading {
-                ProgressView()
-            } else if let error = model.errorMessage {
-                VStack(spacing: 10) {
-                    Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("加载失败").font(.headline)
-                    Text(error).font(.callout).foregroundStyle(.secondary)
-                    Button("重试") { Task { await model.retry() } }.buttonStyle(.borderedProminent)
-                }
-            }
-        } else if model.isLoading {
-            VStack { Spacer(); ProgressView().controlSize(.small).padding(10) }
-                .allowsHitTesting(false)
-        }
     }
 }

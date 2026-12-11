@@ -9,8 +9,6 @@ struct DynamicView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                pageHeader
-
                 ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                     DynamicCard(
                         item: item,
@@ -63,6 +61,7 @@ struct DynamicView: View {
         }
         .background(AppTheme.background)
         .task { await model.load() }
+        .onChange(of: appState.refreshTick) { _ in Task { await model.load() } }
         .sheet(item: $commentTarget) { item in
             DynamicCommentsSheet(item: item)
         }
@@ -74,30 +73,5 @@ struct DynamicView: View {
         } message: {
             Text(model.actionMessage ?? "")
         }
-    }
-
-    private var pageHeader: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("动态")
-                    .font(.system(size: 26, weight: .semibold))
-                Text("来自你关注的 UP 主")
-                    .font(.system(size: 13))
-                    .foregroundStyle(AppTheme.secondaryText)
-            }
-            Spacer()
-            Button { Task { await model.load() } } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .frame(width: 34, height: 34)
-                    .background(AppTheme.hover, in: Circle())
-            }
-            .buttonStyle(.plain)
-                .pointerCursor()
-            .disabled(model.isLoading)
-            .help("刷新动态")
-        }
-        .padding(.bottom, 12)
     }
 }

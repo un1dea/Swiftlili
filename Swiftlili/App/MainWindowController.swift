@@ -156,11 +156,14 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     /// 开头的弹性空白把开关推到侧栏右缘、分割线旁，与「照片」一致。
     private let fixedHead: [NSToolbarItem.Identifier] = [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator]
 
+    /// 有「刷新」的页面（工具栏按钮与 ⌘R）。
+    private static let refreshablePages: Set<AppDestination> = [.home, .popular, .dynamic, .live, .history, .watchLater, .favorites]
+
     private func desiredIdentifiers() -> [NSToolbarItem.Identifier] {
         var ids = fixedHead
         ids.append(.back)
         if appState.selection == .video || appState.selection == .liveRoom { ids.append(.close) }
-        if appState.selection == .home || appState.selection == .popular { ids.append(.refresh) }
+        if Self.refreshablePages.contains(appState.selection) { ids.append(.refresh) }
         ids.append(.flexibleSpace)
         ids.append(.search)
         ids.append(.account)

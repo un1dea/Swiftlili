@@ -26,7 +26,7 @@ struct Video: Identifiable, Hashable {
     init(_ api: SearchVideo) {
         id = api.bvid; title = Formatters.plainTitle(api.title); creator = api.author
         views = "\(Formatters.count(api.play ?? 0))播放"; published = Formatters.relativeDate(api.pubdate)
-        duration = api.duration ?? ""; thumbnailURL = URL(string: api.pic.hasPrefix("//") ? "https:\(api.pic)" : api.pic)
+        duration = Formatters.normalizedDuration(api.duration); thumbnailURL = URL(string: api.pic.hasPrefix("//") ? "https:\(api.pic)" : api.pic)
         ownerID = nil
     }
 

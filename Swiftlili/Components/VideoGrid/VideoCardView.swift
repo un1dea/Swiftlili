@@ -66,7 +66,7 @@ final class VideoCardView: NSView {
     func configure(with video: Video) {
         videoID = video.id
         title = video.title; creator = video.creator
-        stats = "\(video.views) · \(video.published)"; duration = video.duration
+        stats = [video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · "); duration = video.duration
         measuredWidth = -1
         setImage(nil, animated: false)
         CATransaction.begin()

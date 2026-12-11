@@ -1,110 +1,88 @@
 import SwiftUI
 
+/// 历史记录 / 稍后再看 / 收藏。窗口标题已经是页面名，页面里不再重复大标题；
+/// 只有真正有控件的页面（历史的搜索框、收藏的收藏夹选择）才有一条页头，跟着网格一起滚动。
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model: LibraryViewModel
-    let title: String
-    private let columns = [GridItem(.adaptive(minimum: 240, maximum: 360), spacing: Metrics.cardSpacing)]
 
     init(mode: LibraryViewModel.Mode, title: String) {
-        _model = StateObject(wrappedValue: LibraryViewModel(mode: mode)); self.title = title
+        _model = StateObject(wrappedValue: LibraryViewModel(mode: mode))
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Text(title).font(.system(size: 24, weight: .semibold))
-                    Spacer()
-                    if model.mode == .history {
-                        historySearchField
-                    }
-                    if !model.folders.isEmpty {
-                        Picker("收藏夹", selection: $model.selectedFolderID) {
-                            ForEach(model.folders) { Text("\($0.title)（\($0.mediaCount)）").tag(Optional($0.id)) }
-                        }.frame(width: 240).onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }
-                    }
+        ZStack {
+            VideoGrid(
+                videos: model.filteredVideos,
+                context: cardContext,
+                header: hasHeader ? AnyView(header) : nil,
+                onNearEnd: {
+                    // 搜索没命中时继续翻页 —— 想找的记录可能还在后面的页里。
+                    Task { await model.loadMoreIfNeeded(user: appState.user) }
+                },
+                onRemoved: { model.remove($0) }
+            )
+            .ignoresSafeArea(.container, edges: .top)
+            GridStatus(
+                isEmpty: model.filteredVideos.isEmpty,
+                isLoading: model.isLoading,
+                errorMessage: model.errorMessage,
+                emptySymbol: model.hasNoMatches ? "magnifyingglass" : "tray",
+                emptyText: model.hasNoMatches ? "没有匹配「\(model.searchText)」的记录" : "这里暂时没有视频",
+                retry: { Task { await model.load(user: appState.user) } }
+            )
+        }
+        .background(AppTheme.background)
+        .task { await model.load(user: appState.user) }
+        .onChange(of: appState.refreshTick) { _ in Task { await model.load(user: appState.user) } }
+        .onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }
+    }
+
+    private var hasHeader: Bool { model.mode == .history || !model.folders.isEmpty }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            if model.mode == .history { historySearchField }
+            if !model.folders.isEmpty {
+                Picker("收藏夹", selection: $model.selectedFolderID) {
+                    ForEach(model.folders) { Text("\($0.title)（\($0.mediaCount)）").tag(Optional($0.id)) }
                 }
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                    ForEach(model.filteredVideos) { video in
-                        VideoCard(
-                            video: video,
-                            libraryContext: cardContext,
-                            onRemoved: { model.remove(video) }
-                        )
-                            .onAppear {
-                                // 搜索没命中时继续翻页 —— 想找的记录可能还在后面的页里。
-                                let isLast = video.id == model.filteredVideos.last?.id
-                                guard isLast || model.hasNoMatches else { return }
-                                Task { await model.loadMoreIfNeeded(current: video, user: appState.user) }
-                            }
-                    }
-                }
-                if model.isLoading {
-                    ProgressView().frame(maxWidth: .infinity).padding()
-                }
-                if let error = model.errorMessage, !model.videos.isEmpty {
-                    Button("加载失败：\(error)；点击重试") {
-                        Task { await model.loadMoreIfNeeded(user: appState.user) }
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity)
-                }
-                if model.filteredVideos.isEmpty && !model.isLoading {
-                    VStack(spacing: 10) {
-                        Image(systemName: model.hasNoMatches ? "magnifyingglass" : "tray").font(.largeTitle)
-                        Text(model.hasNoMatches
-                             ? "没有匹配「\(model.searchText)」的记录"
-                             : (model.errorMessage ?? "这里暂时没有视频"))
-                        if model.errorMessage != nil {
-                            Button("重试") { Task { await model.load(user: appState.user) } }
-                                .buttonStyle(.bordered)
-                        }
-                    }
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(60)
-                }
-            }.padding(Metrics.pagePadding)
-        }.task { await model.load(user: appState.user) }
+                .labelsHidden()
+                .fixedSize()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, VideoGridMetrics.horizontalInset)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .frame(height: 40)
     }
 
     private var historySearchField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.secondaryText)
-            TextField("搜索浏览记录", text: $model.searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .frame(width: 170)
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索浏览记录", text: $model.searchText).textFieldStyle(.plain)
             if !model.searchText.isEmpty {
-                Button {
-                    model.searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.secondaryText)
+                Button { model.searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .pointerCursor()
                 .help("清空搜索")
+                .accessibilityLabel("清空搜索")
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(AppTheme.cardBackground, in: Capsule())
+        .frame(width: 240, height: 28)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private var cardContext: VideoCardLibraryContext {
         switch model.mode {
-        case .watchLater:
-            return .watchLater
+        case .watchLater: return .watchLater
         case .favorites:
             guard let folderID = model.selectedFolderID else { return .standard }
             return .favorites(folderID: folderID)
-        case .history:
-            return .standard
+        case .history: return .standard
         }
     }
 }
