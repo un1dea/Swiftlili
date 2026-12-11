@@ -113,13 +113,25 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     func showSettings() {
         if settingsWindow == nil {
-            let host = NSHostingController(rootView:
-                SettingsView().environmentObject(appState).environmentObject(settings))
-            let w = NSWindow(contentViewController: host)
+            // 工具栏式标签（图标在标题栏里），与系统设置、Safari 设置同一种窗口。
+            let tabs = NSTabViewController()
+            tabs.tabStyle = .toolbar
+            for pane in SettingsPane.allCases {
+                let host = NSHostingController(rootView:
+                    SettingsView(pane: pane).environmentObject(appState).environmentObject(settings))
+                if #available(macOS 13.0, *) { host.sizingOptions = [] }
+                // 不超过屏幕可用高度（留出标题栏和工具栏）；超出时表单自己滚动。
+                let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 160
+                host.preferredContentSize = NSSize(width: 520, height: min(pane.height, maxHeight))
+                host.title = pane.title
+                let item = NSTabViewItem(viewController: host)
+                item.label = pane.title
+                item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+                tabs.addTabViewItem(item)
+            }
+            let w = NSWindow(contentViewController: tabs)
             w.styleMask = [.titled, .closable]
-            w.title = "设置"
             w.isReleasedWhenClosed = false
-            w.setContentSize(NSSize(width: 520, height: 560))
             w.center()
             settingsWindow = w
         }

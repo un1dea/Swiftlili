@@ -2,19 +2,58 @@ import SwiftUI
 
 /// 设置窗口（⌘,）。标准的分组表单：一组相关的选项一个分区，说明文字放在分区脚注里，
 /// 开关就是开关，不再有"启用"按钮。按主题分成几页，窗口不用滚很长。
+/// 设置窗口里的四个页面。窗口本身是 AppKit 的工具栏式标签（`SettingsWindowController`），
+/// 每个标签是一个独立的表单；这样没有 SwiftUI `TabView` 那种灰色标签盒子，
+/// 窗口也能按每页的内容高度调整。
+enum SettingsPane: CaseIterable {
+    case general, playback, danmaku, account
+
+    var title: String {
+        switch self {
+        case .general: "通用"
+        case .playback: "播放"
+        case .danmaku: "弹幕"
+        case .account: "账号与缓存"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .playback: "play.rectangle"
+        case .danmaku: "text.bubble"
+        case .account: "person.crop.circle"
+        }
+    }
+
+    /// 窗口内容高度。宽度固定 520。
+    var height: CGFloat {
+        switch self {
+        case .general: 250
+        case .playback: 340
+        case .danmaku: 660
+        case .account: 440
+        }
+    }
+}
+
 struct SettingsView: View {
+    let pane: SettingsPane
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var appState: AppState
     @State private var cacheBytes: Int64 = 0
 
     var body: some View {
-        TabView {
-            general.tabItem { Label("通用", systemImage: "gearshape") }
-            playback.tabItem { Label("播放", systemImage: "play.rectangle") }
-            danmaku.tabItem { Label("弹幕", systemImage: "text.bubble") }
-            account.tabItem { Label("账号与缓存", systemImage: "person.crop.circle") }
+        Group {
+            switch pane {
+            case .general: general
+            case .playback: playback
+            case .danmaku: danmaku
+            case .account: account
+            }
         }
-        .frame(width: 520, height: 520)
+        .frame(width: 520)
+        .frame(minHeight: 200)
         .task { cacheBytes = ImageRepository.shared.diskCacheSize() }
     }
 
@@ -87,18 +126,14 @@ struct SettingsView: View {
                 Toggle("屏蔽底部弹幕", isOn: inverted($settings.danmakuAllowsBottom))
                 Toggle("屏蔽高级弹幕", isOn: inverted($settings.danmakuAllowsAdvanced))
                 Toggle("只显示高赞弹幕", isOn: $settings.danmakuHighLikedOnly)
-            } header: {
-                Text("过滤")
-            } footer: {
-                Text("密度按时间均匀抽稀，不是只砍后半段。高级弹幕指代码 / BAS / 特效弹幕。只显示高赞弹幕过滤很强，实测只剩约 1%。")
-            }
-            Section {
                 Picker("智能过滤等级", selection: $settings.danmakuSmartLevel) {
                     ForEach(0...10, id: \.self) { Text($0 == 0 ? "关闭" : "\($0)").tag($0) }
                 }
                 Toggle("保留受保护的弹幕", isOn: $settings.danmakuProtectsShielded)
+            } header: {
+                Text("过滤")
             } footer: {
-                Text("按 B 站权重屏蔽。实测权重集中在 8–11，因此只有 9 和 10 两档有实际效果。带保护属性的弹幕不参与任何过滤。")
+                Text("密度按时间均匀抽稀。高级弹幕指代码 / BAS / 特效弹幕；只显示高赞会过滤掉约 99%。智能过滤按 B 站权重屏蔽，实测只有 9 和 10 两档有效。受保护的弹幕不参与任何过滤。")
             }
             Section {
                 TextEditor(text: $settings.danmakuBlockedKeywordsText)
