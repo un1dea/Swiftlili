@@ -69,6 +69,12 @@ struct VideoGrid: NSViewRepresentable {
             // 更早的系统由 `VideoGridScrollView` 手动避开工具栏。
             if #unavailable(macOS 26.0) { scrollView.automaticallyAdjustsContentInsets = false }
             scrollView.contentView.postsBoundsChangedNotifications = true
+            // 窗口 / 侧栏动画里 clip view 的宽度逐帧变化：每次都核对布局用的宽度，不一致就重排，
+            // 避免布局停在比最终宽度窄一点的某一帧上。
+            scrollView.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clipFrameChanged),
+                name: NSView.frameDidChangeNotification, object: scrollView.contentView)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(boundsChanged),
                 name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
@@ -95,6 +101,10 @@ struct VideoGrid: NSViewRepresentable {
         }
 
         // MARK: Scrolling
+
+        @objc private func clipFrameChanged() {
+            (collectionView.collectionViewLayout as? VideoGridLayout)?.invalidateIfWidthChanged()
+        }
 
         @objc private func boundsChanged() {
             // 滚动时鼠标没动，但卡片在鼠标底下换了：按当前指针位置重算悬停。
