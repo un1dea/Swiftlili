@@ -172,20 +172,49 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         let wantsOpen = inspectorAvailable && appState.isInspectorOpen
         guard inspectorItem.isCollapsed == wantsOpen else { return }
         if wantsOpen {
+            // 展开的瞬间分栏是默认宽度，不能把它当成用户拖出来的宽度记下来：等恢复完再开始记。
+            isApplyingWidth = true
             ensureWindowFitsInspector()
             if animated { inspectorItem.animator().isCollapsed = false } else { inspectorItem.isCollapsed = false }
-            // 展开后恢复上次的宽度（分隔线在检查器左边，位置 = 总宽 - 检查器宽 - 分隔线厚度）。
-            DispatchQueue.main.async { [weak self] in self?.applyInspectorWidth() }
+            // 展开动画结束后恢复上次的宽度（分隔线在检查器左边，位置 = 总宽 - 检查器宽 - 分隔线厚度）。
+            applyInspectorWidthWhenExpanded(attempt: 0)
         } else {
             if animated { inspectorItem.animator().isCollapsed = true } else { inspectorItem.isCollapsed = true }
         }
     }
 
-    private func applyInspectorWidth() {
+    private var isApplyingWidth = false
+
+    /// 展开动画 / 页面首次排版期间分栏可能还没到位：每 0.1 秒看一次，展开且有宽度了再设（最多等 2 秒）。
+    private func applyInspectorWidthWhenExpanded(attempt: Int) {
+        let ready = !inspectorItem.isCollapsed && inspectorItem.viewController.view.frame.width > 1
+        if ready, attempt >= 2 {            // 至少等 0.2 秒，让展开动画走完
+            applyInspectorWidth()
+        } else if attempt < 20 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.applyInspectorWidthWhenExpanded(attempt: attempt + 1)
+            }
+        } else {
+            isApplyingWidth = false
+        }
+    }
+
+    /// 把右侧栏设成记住的宽度，并**验证**：分栏刚展开时 `setPosition` 会被忽略（动画 / 首次排版还没结束），
+    /// 所以每 0.1 秒试一次，直到实际宽度到位（最多 2 秒）。
+    private func applyInspectorWidth(attempt: Int = 0) {
+        isApplyingWidth = true
+        guard !inspectorItem.isCollapsed else { isApplyingWidth = false; return }
+        let target = inspectorWidth
         let split = splitViewController.splitView
-        guard !inspectorItem.isCollapsed, split.subviews.count == 3 else { return }
-        let position = split.bounds.width - inspectorWidth - split.dividerThickness
-        split.setPosition(position, ofDividerAt: 1)
+        let actual = inspectorItem.viewController.view.frame.width
+        if abs(actual - target) <= 1 || attempt >= 20 {
+            DispatchQueue.main.async { [weak self] in self?.isApplyingWidth = false }
+            return
+        }
+        split.setPosition(split.bounds.width - target - split.dividerThickness, ofDividerAt: 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.applyInspectorWidth(attempt: attempt + 1)
+        }
     }
 
     /// 打开右侧栏时窗口不够宽就向右长出来，别把内容区挤到比最小宽度还窄。
@@ -202,7 +231,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     /// 用户拖分隔线、折叠 / 展开分栏之后：把状态记下来。
     private func splitViewDidResize() {
-        guard !isRestoringLayout else { return }
+        guard !isRestoringLayout, !isApplyingWidth else { return }
         let defaults = UserDefaults.standard
         defaults.set(sidebarItem.isCollapsed, forKey: "sidebarCollapsed")
         if !sidebarItem.isCollapsed { defaults.set(Double(sidebarItem.viewController.view.frame.width), forKey: "sidebarWidth") }
@@ -216,6 +245,19 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             if width >= Self.inspectorMinWidth { defaults.set(Double(width), forKey: "inspectorWidth") }
         }
     }
+
+    #if DEBUG
+    func debugSetInspectorWidth(_ width: CGFloat) {
+        let split = splitViewController.splitView
+        split.setPosition(split.bounds.width - width - split.dividerThickness, ofDividerAt: 1)
+    }
+    func debugReport() {
+        let split = splitViewController.splitView
+        let widths = splitViewController.splitViewItems.map { Int($0.viewController.view.frame.width) }
+        let text = "widths=\(widths) sidebarCollapsed=\(sidebarItem.isCollapsed) inspectorCollapsed=\(inspectorItem.isCollapsed) saved=\(UserDefaults.standard.double(forKey: "inspectorWidth")) open=\(appState.isInspectorOpen) window=\(Int(window.frame.width))"
+        try? text.write(toFile: "/tmp/swiftlili-layout.txt", atomically: true, encoding: .utf8)
+    }
+    #endif
 
     func toggleInspector() {
         guard inspectorAvailable else { return }

@@ -80,6 +80,10 @@ enum DebugCommands {
             }
         case "live":        // arg: 房间号
             if let id = Int64(arg) { state.openLiveRoom(id) }
+        case "inspectorwidth":   // arg: 像素。模拟用户拖分隔线
+            controller.debugSetInspectorWidth(CGFloat(Double(arg) ?? 360))
+        case "report":      // 把分栏状态写到 /tmp/swiftlili-layout.txt
+            controller.debugReport()
         case "settings":
             controller.showSettings()
         case "refresh":
