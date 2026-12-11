@@ -6,7 +6,7 @@ struct CommentRowActions {
     var like: (Comment) -> Void = { _ in }
     var reply: (Comment) -> Void = { _ in }
     var delete: (Comment) -> Void = { _ in }
-    var picture: (URL) -> Void = { _ in }
+    var picture: ([URL], Int) -> Void = { _, _ in }
     var note: (String, String) -> Void = { _, _ in }
     var more: (Comment) -> Void = { _ in }
 }
@@ -204,7 +204,7 @@ final class CommentRowView: NSView {
         case .like(let c): actions.like(c)
         case .reply(let c): actions.reply(c)
         case .delete(let c): actions.delete(c)
-        case .picture(let url): actions.picture(url)
+        case .picture(let urls, let index): actions.picture(urls, index)
         case .note(let cvid, let fallback): actions.note(cvid, fallback)
         case .more(let c): actions.more(c)
         }

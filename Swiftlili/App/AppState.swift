@@ -73,6 +73,8 @@ final class AppState: ObservableObject {
     enum VideoSidePaneTab: Hashable { case comments, related, episodes }
     @Published var videoSidePaneTab: VideoSidePaneTab = .related
     @Published var searchText = ""
+    /// 评论配图等的窗口内浏览层（`ImageLightbox`）。非 nil 时显示。
+    @Published var lightbox: LightboxState?
     /// 页面想用的窗口标题（例如 UP 主主页显示 TA 的名字）。离开页面时由页面清掉。
     @Published var titleOverride: String?
     /// 工具栏 / ⌘R 的「刷新」。当前页面（首页、热门……）监听它。

@@ -453,6 +453,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
         refreshAccount()
         refreshLoginSheet()
+        refreshLightbox()
     }
     private var lastSearchFocusRequest = 0
 
@@ -518,6 +519,51 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             image.draw(in: rect)
             return true
         }
+    }
+
+    // MARK: 图片浏览层
+
+    private var lightboxContainer: LightboxContainerView?
+    private var lightboxHost: NSHostingView<AnyView>?
+
+    /// 浏览层是盖在整个窗口内容上的一个视图（不是新窗口 / sheet）。
+    private func refreshLightbox() {
+        guard let state = appState.lightbox else {
+            if let container = lightboxContainer {
+                container.removeFromSuperview()
+                lightboxContainer = nil; lightboxHost = nil
+                appState.isTextInputFocused = false
+                window.makeFirstResponder(nil)
+            }
+            return
+        }
+        let root = AnyView(ImageLightbox(state: state).environmentObject(appState))
+        if let host = lightboxHost { host.rootView = root; return }
+        // 盖住整个窗口（含标题栏 / 工具栏），所以挂在内容视图的父视图（窗口的 frame view）上。
+        guard let content = window.contentView?.superview ?? window.contentView else { return }
+        let container = LightboxContainerView(frame: content.bounds)
+        container.autoresizingMask = [.width, .height]
+        let host = NSHostingView(rootView: root)
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        container.onKey = { [weak self] event in
+            guard let self, let state = self.appState.lightbox else { return false }
+            switch event.keyCode {
+            case 53: self.appState.lightbox = nil; return true                      // Esc
+            case 123 where state.index > 0:                                          // ←
+                self.appState.lightbox = LightboxState(urls: state.urls, index: state.index - 1); return true
+            case 124 where state.index < state.urls.count - 1:                       // →
+                self.appState.lightbox = LightboxState(urls: state.urls, index: state.index + 1); return true
+            default: return event.keyCode == 123 || event.keyCode == 124            // 到头了也吞掉，不让视频跟着快进
+            }
+        }
+        content.addSubview(container, positioned: .above, relativeTo: nil)
+        lightboxContainer = container
+        lightboxHost = host
+        // 浏览层打开期间：键盘归它；视频页的空格 / 方向键快捷键让开。
+        appState.isTextInputFocused = true
+        window.makeFirstResponder(container)
     }
 
     // MARK: Login sheet

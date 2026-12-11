@@ -89,6 +89,11 @@ enum DebugCommands {
                     _ = host
                 }
             }
+        case "lightbox":    // 打开图片浏览层（用几张公开图片）；arg 可写起始序号
+            let urls = ["https://i0.hdslb.com/bfs/archive/23da0e03bac7adeeeb7f30e1d5857c7665bfe713.jpg", "https://i2.hdslb.com/bfs/archive/9a06744ebe0a8444ec019b81570e65eceada4c7d.jpg", "https://i2.hdslb.com/bfs/archive/e20b5b70190d5045d754eb5e15f18c242e76dc2e.jpg"].compactMap(URL.init(string:))
+            state.lightbox = LightboxState(urls: urls, index: Int(arg) ?? 0)
+        case "lightboxclose":
+            state.lightbox = nil
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()

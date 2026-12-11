@@ -31,7 +31,8 @@ enum CommentHit {
     case like(Comment)
     case reply(Comment)
     case delete(Comment)
-    case picture(URL)
+    /// 点击配图：这条评论的全部图片 + 点的是第几张（浏览层里可以左右切换）。
+    case picture(urls: [URL], index: Int)
     case note(cvid: String, fallback: String)
     case more(Comment)
 }
@@ -222,7 +223,7 @@ final class CommentRowLayout {
                 let h: CGFloat = (p.width > 0 && p.height > 0) ? min(200, max(110, aw * CGFloat(p.height) / CGFloat(p.width))) : 170
                 let rect = CGRect(x: x, y: y, width: aw, height: h)
                 images.append(ImageItem(url: url, rect: rect, radius: 8, pixelSize: Int(max(aw, h) * 2)))
-                hits.append((rect, .picture(url)))
+                hits.append((rect, .picture(urls: [url], index: 0)))
                 y += h + 8
             } else {
                 let gap: CGFloat = 4
@@ -231,7 +232,7 @@ final class CommentRowLayout {
                 for (i, (_, url)) in urls.enumerated() {
                     let r = CGRect(x: x + CGFloat(i % cols) * (cw + gap), y: y + CGFloat(i / cols) * (ch + gap), width: cw, height: ch)
                     images.append(ImageItem(url: url, rect: r, radius: 6, pixelSize: Int(cw * 2)))
-                    hits.append((r, .picture(url)))
+                    hits.append((r, .picture(urls: urls.map(\.1), index: i)))
                 }
                 let rows = (urls.count + cols - 1) / cols
                 y += CGFloat(rows) * ch + CGFloat(rows - 1) * gap + 8

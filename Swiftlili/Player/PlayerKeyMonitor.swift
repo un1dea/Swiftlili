@@ -137,6 +137,8 @@ final class PlayerKeyMonitor: ObservableObject {
 
         let session = MPVPlaybackController.shared
         guard isInstalled, session.bvid != nil else { return event }
+        // 图片浏览层打开时，方向键属于浏览层（切换图片），不能让视频跟着快进。
+        if AppState.shared.lightbox != nil { return event }
         // 正在文本框里打字（搜索框、弹幕输入框、屏蔽词编辑器）：方向键属于光标。
         if window?.firstResponder is NSTextView { return event }
         // **只接管方向键。其余按键必须原样放行**，否则菜单里的快捷键收不到。

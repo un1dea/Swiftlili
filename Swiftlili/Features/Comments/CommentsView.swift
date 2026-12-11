@@ -9,7 +9,6 @@ private struct CommentFeedback: Identifiable {
 
 private struct CommentMediaPreview: Identifiable {
     enum Content {
-        case image(URL)
         case note(title: String, body: String, images: [URL])
     }
     let id = UUID()
@@ -134,7 +133,7 @@ struct CommentsView: View {
             },
             reply: { comment in replyTarget = (replyTarget?.rpid == comment.rpid) ? nil : comment },
             delete: { comment in pendingDeletion = comment },
-            picture: { url in mediaPreview = CommentMediaPreview(content: .image(url)) },
+            picture: { urls, index in appState.lightbox = LightboxState(urls: urls, index: index) },
             note: { cvid, fallback in openNote(cvid: cvid, fallback: fallback) },
             more: { comment in Task { await model.loadMoreReplies(subject: subject, root: comment) } }
         )
@@ -333,9 +332,6 @@ private struct CommentMediaPreviewView: View {
             Divider()
 
             switch preview.content {
-            case let .image(url):
-                CommentPreviewImage(url: url)
-                    .padding(18)
             case let .note(_, body, images):
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 16) {
@@ -361,47 +357,8 @@ private struct CommentMediaPreviewView: View {
 
     private var title: String {
         switch preview.content {
-        case .image: "查看图片"
         case let .note(title, _, _): title
         }
-    }
-}
-
-private struct CommentPreviewImage: View {
-    let url: URL
-    @State private var image: NSImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                ProgressView()
-                    .controlSize(.large)
-            }
-        }
-        .frame(width: fittedSize.width, height: fittedSize.height)
-        .task(id: url) {
-            image = try? await ImageRepository.shared.image(for: url)
-        }
-    }
-
-    private var fittedSize: CGSize {
-        guard let image, image.size.width > 0, image.size.height > 0 else {
-            return CGSize(width: 520, height: 360)
-        }
-        let visibleSize = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
-        let maximum = CGSize(
-            width: min(960, visibleSize.width * 0.72),
-            height: min(680, visibleSize.height * 0.68)
-        )
-        let scale = min(1, maximum.width / image.size.width, maximum.height / image.size.height)
-        return CGSize(
-            width: max(360, image.size.width * scale),
-            height: max(240, image.size.height * scale)
-        )
     }
 }
 
