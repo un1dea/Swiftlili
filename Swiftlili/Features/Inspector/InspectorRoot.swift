@@ -68,18 +68,17 @@ private struct VideoInspector: View {
     }
 
     private var header: some View {
-        Picker("右侧栏内容", selection: Binding(
+        var options: [(title: String, value: Tab)] = [(commentsTitle, .comments), ("相关推荐", .related)]
+        if hasEpisodes { options.append(("选集", .episodes)) }
+        // 撑满宽度，左右边距与下面的内容（评论 14pt）对齐。
+        return FullWidthSegmented(options: options, selection: Binding(
             get: { tab }, set: { appState.videoSidePaneTab = $0 }
-        )) {
-            Text(commentsTitle).tag(Tab.comments)
-            Text("相关推荐").tag(Tab.related)
-            if hasEpisodes { Text("选集").tag(Tab.episodes) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(.horizontal, 12)
+        ))
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 8)
+        .accessibilityLabel("右侧栏内容")
     }
 
     private var commentsTitle: String {
