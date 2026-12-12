@@ -225,34 +225,40 @@ struct VideoDetailView: View {
         Button {
             perform { user in try await model.tripleAction(user: user).summary }
         } label: {
-            HStack(spacing: 6) {
-                HStack(spacing: 2) {
-                    svgIcon("IconActionLike", 13); svgIcon("IconActionCoin", 13); svgIcon("IconActionFavorite", 13)
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    svgIcon("IconActionLike", Self.actionIconSize)
+                    svgIcon("IconActionCoin", Self.actionIconSize)
+                    svgIcon("IconActionFavorite", Self.actionIconSize)
                 }
                 Text("一键三连").font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 16)
+            .frame(height: Self.actionHeight)
             .fixedSize()
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+        .buttonStyle(ActionPillStyle(prominent: true))
         .disabled(isPerformingInteraction)
         .help("点赞 + 投币 + 收藏")
     }
 
+    /// 互动图标统一的视觉尺寸（各 SVG 自带留白不同，统一放进同一个方框里按比例缩放）。
+    private static let actionIconSize: CGFloat = 18
+    private static let actionHeight: CGFloat = 36
+
     private func actionButton(_ icon: String, _ value: String, _ label: String, active: Bool,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                svgIcon(icon, 16)
+            HStack(spacing: 7) {
+                svgIcon(icon, Self.actionIconSize)
                 Text(value).font(.system(size: 13, weight: .medium)).monospacedDigit().lineLimit(1)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 14)
+            .frame(height: Self.actionHeight)
             .fixedSize()
             .foregroundStyle(active ? Color.accentColor : Color.primary)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(ActionPillStyle(prominent: false, active: active))
         .disabled(isPerformingInteraction)
         .help(label)
         .accessibilityLabel("\(label)，\(value)")
@@ -376,5 +382,25 @@ struct VideoDetailView: View {
 
     private func secureURL(_ value: String) -> URL? {
         URL(string: value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://"))
+    }
+}
+
+
+/// 互动栏的胶囊按钮：统一高度，普通态淡灰底，激活态淡强调色底，主按钮为实心强调色。
+private struct ActionPillStyle: ButtonStyle {
+    var prominent: Bool
+    var active: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = prominent
+            ? Color.accentColor
+            : (active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07))
+        configuration.label
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().fill(Color.black.opacity(configuration.isPressed ? 0.12 : 0)))
+            .opacity(isEnabled ? 1 : 0.55)
+            .contentShape(Capsule())
     }
 }
