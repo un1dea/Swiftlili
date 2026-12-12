@@ -254,9 +254,27 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             let visible = scrollView.contentView.bounds
             let total = layout.collectionViewContentSize.height
             guard total > 0, visible.maxY > total - visible.height * 1.5, lastNearEndCount != ids.count else { return }
+            // 快速滚动：上一页刚追加完就又在底部附近，会连着触发好几页。两次分页之间至少隔 `nearEndCooldown`，
+            // 冷却结束后再复查一次（还在底部就继续加载）。
+            let wait = Self.nearEndCooldown - Date().timeIntervalSince(lastNearEndAt)
+            if wait > 0 {
+                if !nearEndRecheckPending {
+                    nearEndRecheckPending = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                        self?.nearEndRecheckPending = false
+                        self?.checkNearEnd()
+                    }
+                }
+                return
+            }
             lastNearEndCount = ids.count
+            lastNearEndAt = Date()
             parent.onNearEnd()
         }
+
+        private static var nearEndCooldown: TimeInterval { 0.9 }
+        private var lastNearEndAt = Date.distantPast
+        private var nearEndRecheckPending = false
     }
 }
 
