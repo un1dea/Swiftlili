@@ -48,6 +48,11 @@ final class SpecialDanmakuView: NSView {
     var messages: [DanmakuMessage] = [] { didSet { if messages.count != oldValue.count || messages.first?.id != oldValue.first?.id { needsRebuild = true } } }
     var currentTime: () -> Double = { 0 }
     var seekGeneration: () -> Int = { 0 }
+    var isPlaying: () -> Bool = { false }
+    /// 拖动进度条后，等视频恢复播放再过这么久才重新渲染高级弹幕。
+    private static let resumeDelay: TimeInterval = 0.5
+    private var suppressed = false
+    private var resumeAt: Date?
 
     private struct Live { let message: DanmakuMessage; let spec: SpecialDanmakuSpec; let layer: CATextLayer }
     private var live: [UInt64: Live] = [:]
@@ -86,8 +91,20 @@ final class SpecialDanmakuView: NSView {
         guard bounds.width > 10, bounds.height > 10 else { return }
         let now = currentTime()
         let seek = seekGeneration()
-        if seek != lastSeek { lastSeek = seek; needsRebuild = true }
+        if seek != lastSeek {
+            if lastSeek != -1 { suppressed = true }
+            lastSeek = seek; needsRebuild = true; resumeAt = nil
+        }
+        if suppressed {
+            // 拖动后：先清空；视频真正恢复播放（缓冲结束）后再等 500ms 才重新显示。中途又暂停 / 缓冲就重新计时。
+            if isPlaying() {
+                if resumeAt == nil { resumeAt = Date().addingTimeInterval(Self.resumeDelay) }
+                if let at = resumeAt, Date() >= at { suppressed = false; resumeAt = nil }
+            } else { resumeAt = nil }
+        }
         if needsRebuild { needsRebuild = false; live.values.forEach { $0.layer.removeFromSuperlayer() }; live.removeAll() }
+
+        if suppressed { live.values.forEach { $0.layer.removeFromSuperlayer() }; live.removeAll(); return }
 
         // 当前时刻应该在屏幕上的（二分定位 + 向前回溯最长 60 秒的存活期）。
         var active: [(DanmakuMessage, SpecialDanmakuSpec)] = []
@@ -167,6 +184,7 @@ struct SpecialDanmaku: NSViewRepresentable {
     private func configure(_ view: SpecialDanmakuView) -> SpecialDanmakuView {
         view.currentTime = { [weak controller] in controller?.timeSeconds ?? 0 }
         view.seekGeneration = { [weak controller] in controller?.playbackSeekGeneration ?? 0 }
+        view.isPlaying = { [weak controller] in controller?.isPlaying ?? false }
         view.messages = messages
         return view
     }

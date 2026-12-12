@@ -50,8 +50,8 @@ struct DanmakuOverlay: View {
     var body: some View {
         ZStack {
             regularLayer(filtered)
-            // 高级弹幕（mode 7）：定位 / 渐隐 / 旋转，独立于滚动弹幕。原生全屏下不渲染（自定义 CA 图层在全屏下有死机前科）。
-            if controller.danmakuEnabled, !(controller.isVideoFullscreen && PlaybackController.usesNativeFullscreen) {
+            // 高级弹幕（mode 7）：定位 / 渐隐 / 旋转，独立于滚动弹幕；拖动进度条后的延迟重现策略见 `SpecialDanmakuView`。
+            if controller.danmakuEnabled {
                 SpecialDanmaku(messages: filterCache.special, controller: controller)
                     .opacity(settings.danmakuOpacity)
                     .allowsHitTesting(false)
