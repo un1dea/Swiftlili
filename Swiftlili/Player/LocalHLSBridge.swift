@@ -70,6 +70,55 @@ final class LocalHLSBridge: @unchecked Sendable {
         return URL(string: "http://127.0.0.1:\(port)/\(id)/master.m3u8")!
     }
 
+    // MARK: - 直播 HLS（给分片补上签名参数）
+
+    private struct LiveSource { let url: URL; let headers: [String: String] }
+    private var liveSources: [String: LiveSource] = [:]
+
+    /// B 站直播的 HLS 播放列表里分片是**相对路径、不带签名参数**（`...-123.ts`），
+    /// 而 CDN 要求分片请求带着播放列表地址上的整串查询参数，否则 404。AVPlayer 按相对路径解析时会把查询参数丢掉，于是整个直播流一直卡在"加载中"。
+    /// 这里把直播播放列表放到本机转一道：每次请求都回源取最新列表，把所有分片 / 子列表改写成带参数的绝对地址。
+    func registerLive(url: URL, headers: [String: String]) async throws -> URL {
+        let port = try await ensureStarted()
+        let id = UUID().uuidString.prefix(8).lowercased()
+        queue.sync {
+            liveSources[String(id)] = LiveSource(url: url, headers: headers)
+            if liveSources.count > 6, let first = liveSources.keys.first { liveSources[first] = nil }
+        }
+        return URL(string: "http://127.0.0.1:\(port)/live/\(id)/index.m3u8")!
+    }
+
+    private func serveLive(_ source: LiveSource, on connection: NWConnection) {
+        var request = URLRequest(url: source.url)
+        for (k, v) in source.headers { request.setValue(v, forHTTPHeaderField: k) }
+        urlSession.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self else { return }
+            guard let data, (response as? HTTPURLResponse)?.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8) else { return self.respond(connection, 502, Data()) }
+            self.respond(connection, 200, Data(Self.rewriteLive(text, base: source.url).utf8), type: "application/vnd.apple.mpegurl")
+        }.resume()
+    }
+
+    static func rewriteLive(_ text: String, base: URL) -> String {
+        let query = base.query
+        func absolute(_ ref: String) -> String {
+            guard let resolved = URL(string: ref, relativeTo: base)?.absoluteURL else { return ref }
+            guard let query, resolved.query == nil else { return resolved.absoluteString }
+            return resolved.absoluteString + "?" + query
+        }
+        return text.components(separatedBy: "\n").map { line -> String in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { return line }
+            if t.hasPrefix("#") {
+                // `#EXT-X-MAP:URI="init.mp4"` 之类带 URI 的标签
+                guard let r = t.range(of: "URI=\""), let end = t[r.upperBound...].firstIndex(of: "\"") else { return line }
+                let uri = String(t[r.upperBound..<end])
+                return t.replacingCharacters(in: r.upperBound..<end, with: absolute(uri))
+            }
+            return absolute(t)
+        }.joined(separator: "\n")
+    }
+
     // MARK: - sidx 解析
 
     struct StreamIndex {
@@ -235,6 +284,10 @@ final class LocalHLSBridge: @unchecked Sendable {
         let parts = (lines.first ?? "").split(separator: " ")
         guard parts.count >= 2 else { return respond(connection, 400, Data()) }
         let comps = parts[1].split(separator: "/").map(String.init)
+        if comps.count == 3, comps[0] == "live" {
+            guard let source = liveSources[comps[1]] else { return respond(connection, 404, Data()) }
+            return serveLive(source, on: connection)
+        }
         guard comps.count == 2, let session = sessions[comps[0]] else { return respond(connection, 404, Data()) }
         let name = comps[1]
         if let text = session.files[name] {

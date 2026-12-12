@@ -115,7 +115,12 @@ final class AVPlayerCore {
     private static func makeAsset(video: URL, audio: URL?, headers: [String: String]) async throws -> AVAsset {
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         guard let audio else {
-            return AVURLAsset(url: video, options: options)       // 直播 HLS：不覆盖 MIME
+            // 直播 HLS：播放列表经本机转一道，给分片补上签名参数（见 `LocalHLSBridge.registerLive`）。
+            if video.pathExtension == "m3u8", video.query != nil {
+                let local = try await LocalHLSBridge.shared.registerLive(url: video, headers: headers)
+                return AVURLAsset(url: local, options: options)
+            }
+            return AVURLAsset(url: video, options: options)
         }
         // 点播：本机 HLS 桥（见 LocalHLSBridge）。分片请求由桥带着 Referer/Cookie 转发，所以资源本身不需要请求头。
         let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: headers)
