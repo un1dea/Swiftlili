@@ -38,6 +38,8 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: DanmakuView, context: Context) {
+        // 显示区域只在 makeNSView 里设过一次，之后改设置不生效；这里随设置更新（DanmakuKit 会重算轨道）。
+        if nsView.displayArea != CGFloat(area) { nsView.displayArea = CGFloat(area) }
         context.coordinator.update(
             view: nsView,
             messages: messages,
