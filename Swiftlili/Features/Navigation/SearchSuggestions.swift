@@ -185,14 +185,32 @@ private struct SearchSuggestionsView: View {
     }
 
     private func row<T: View>(_ title: String, symbol: String, @ViewBuilder trailing: () -> T) -> some View {
+        SuggestionRow(title: title, symbol: symbol, trailing: trailing(), choose: { choose(title) })
+    }
+}
+
+/// 一行建议 / 历史：鼠标悬停时整行高亮（强调色底 + 白字）。
+private struct SuggestionRow<T: View>: View {
+    let title: String
+    let symbol: String
+    let trailing: T
+    let choose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
+            Image(systemName: symbol).foregroundStyle(hovering ? Color.white : Color.secondary).frame(width: 16)
             Text(title).lineLimit(1)
             Spacer(minLength: 8)
-            trailing()
+            trailing.foregroundStyle(hovering ? Color.white.opacity(0.85) : Color.secondary)
         }
-        .padding(.horizontal, 12).frame(height: 28)
+        .foregroundStyle(hovering ? Color.white : Color.primary)
+        .padding(.horizontal, 8).frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(hovering ? Color.accentColor : Color.clear))
+        .padding(.horizontal, 6)
         .contentShape(Rectangle())
-        .onTapGesture { choose(title) }
+        .onHover { hovering = $0 }
+        .onTapGesture(perform: choose)
     }
 }
