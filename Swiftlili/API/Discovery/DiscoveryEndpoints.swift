@@ -133,13 +133,16 @@ struct SearchVideo: Decodable, Sendable {
     let pic: String
     let author: String
     let play: Int?
+    let danmaku: Int?
+    /// 评论数
+    let review: Int?
     let duration: String?
     let pubdate: Int?
 }
 
 struct APIVideo: Decodable, Sendable {
     struct Owner: Decodable, Sendable { let mid: Int64; let name: String }
-    struct Stat: Decodable, Sendable { let view: Int? }
+    struct Stat: Decodable, Sendable { let view: Int?; let danmaku: Int?; let reply: Int? }
     let bvid: String
     let title: String
     let pic: String

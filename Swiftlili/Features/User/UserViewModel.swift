@@ -172,7 +172,7 @@ final class UserViewModel: ObservableObject {
                       published: Formatters.relativeDate($0.created),
                       duration: $0.length,
                       thumbnailURL: URL(string: $0.pic.replacingOccurrences(of: "http://", with: "https://")),
-                      ownerID: mid)
+                      ownerID: mid, danmaku: $0.videoReview, comments: $0.comment)
             }
             if reset { videos = [] }
             var known = Set(videos.map(\.id))

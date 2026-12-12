@@ -249,6 +249,12 @@ struct UserVideosPayload: Decodable, Sendable {
 
 struct UserVideo: Decodable, Sendable {
     let bvid: String; let title: String; let pic: String; let length: String; let play: Int; let created: Int
+    /// 评论数 / 弹幕数（空间接口字段名就是 comment / video_review）
+    let comment: Int?; let videoReview: Int?
+    private enum CodingKeys: String, CodingKey {
+        case bvid, title, pic, length, play, created, comment
+        case videoReview = "video_review"
+    }
 }
 
 struct FollowingsPayload: Decodable, Sendable {

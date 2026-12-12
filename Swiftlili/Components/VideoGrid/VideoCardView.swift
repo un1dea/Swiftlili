@@ -66,7 +66,7 @@ final class VideoCardView: NSView {
     func configure(with video: Video) {
         videoID = video.id
         title = video.title; creator = video.creator
-        stats = [video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · "); duration = video.duration
+        stats = video.statsLine; duration = video.duration
         measuredWidth = -1
         setImage(nil, animated: false)
         CATransaction.begin()
@@ -279,7 +279,7 @@ final class VideoRowView: NSView {
     func configure(with video: Video) {
         videoID = video.id
         title = video.title; creator = video.creator
-        stats = [video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · ")
+        stats = video.statsLine
         duration = video.duration
         CATransaction.begin(); CATransaction.setDisableActions(true)
         titleLayer.string = title; creatorLayer.string = creator; statsLayer.string = stats

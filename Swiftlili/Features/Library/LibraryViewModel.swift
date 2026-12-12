@@ -111,7 +111,7 @@ final class LibraryViewModel: ObservableObject {
                 Video(id: item.bvid, title: item.title, creator: item.owner.name,
                       views: "\(Formatters.count(item.stat.view))播放", published: "",
                       duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.pic),
-                      ownerID: item.owner.mid)
+                      ownerID: item.owner.mid, danmaku: item.stat.danmaku, comments: item.stat.reply)
             })
             page = 1
             hasMore = false
@@ -132,7 +132,7 @@ final class LibraryViewModel: ObservableObject {
                 Video(id: item.bvid, title: item.title, creator: item.upper.name,
                       views: "\(Formatters.count(item.cntInfo.play))播放", published: "",
                       duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.cover),
-                      ownerID: item.upper.mid)
+                      ownerID: item.upper.mid, danmaku: item.cntInfo.danmaku)
             })
             page = nextPage
             hasMore = data.hasMore && !medias.isEmpty

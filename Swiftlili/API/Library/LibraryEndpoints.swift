@@ -172,7 +172,7 @@ struct HistoryItem: Decodable, Sendable {
 struct WatchLaterPayload: Decodable, Sendable { let count: Int; let list: [WatchLaterItem] }
 struct WatchLaterItem: Decodable, Sendable {
     struct Owner: Decodable, Sendable { let mid: Int64; let name: String }
-    struct Stat: Decodable, Sendable { let view: Int }
+    struct Stat: Decodable, Sendable { let view: Int; let danmaku: Int?; let reply: Int? }
     let bvid: String; let title: String; let pic: String; let duration: Int; let owner: Owner; let stat: Stat
 }
 
@@ -191,7 +191,7 @@ struct FavoriteFolder: Decodable, Sendable, Identifiable {
 struct FavoriteResourcesPayload: Decodable, Sendable { let medias: [FavoriteMedia]?; let hasMore: Bool; enum CodingKeys: String, CodingKey { case medias; case hasMore = "has_more" } }
 struct FavoriteMedia: Decodable, Sendable {
     struct Upper: Decodable, Sendable { let mid: Int64; let name: String }
-    struct Count: Decodable, Sendable { let play: Int }
+    struct Count: Decodable, Sendable { let play: Int; let danmaku: Int? }
     let bvid: String; let title: String; let cover: String; let upper: Upper; let duration: Int; let cntInfo: Count
     enum CodingKeys: String, CodingKey { case bvid, title, cover, upper, duration; case cntInfo = "cnt_info" }
 }
