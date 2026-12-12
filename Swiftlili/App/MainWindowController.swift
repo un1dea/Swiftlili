@@ -438,11 +438,18 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         inspector.isBordered = true; inspector.autovalidates = false
         items[.inspectorToggle] = inspector
 
-        let account = NSMenuToolbarItem(itemIdentifier: .account)
+        let account = NSToolbarItem(itemIdentifier: .account)
         account.label = "账号"; account.paletteLabel = "账号"
-        account.showsIndicator = false
-        account.isBordered = false
-        account.menu = NSMenu()
+        accountButton.isBordered = false
+        accountButton.imageScaling = .scaleProportionallyUpOrDown
+        accountButton.target = self
+        accountButton.action = #selector(accountAction)
+        accountButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            accountButton.widthAnchor.constraint(equalToConstant: 30),
+            accountButton.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        account.view = accountButton
         items[.account] = account
     }
 
@@ -507,44 +514,45 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         }
     }
 
-    private func refreshAccount() {
-        guard let account = items[.account] as? NSMenuToolbarItem else { return }
-        let menu = NSMenu()
-        if let user = appState.user {
-            account.toolTip = user.name
-            let head = NSMenuItem(title: user.name, action: nil, keyEquivalent: "")
-            head.isEnabled = false
-            menu.addItem(head)
-            let sub = NSMenuItem(title: "UID \(user.id) · \(user.vipTitle)", action: nil, keyEquivalent: "")
-            sub.isEnabled = false
-            menu.addItem(sub)
-            menu.addItem(.separator())
-            let out = NSMenuItem(title: "退出登录", action: #selector(logOut), keyEquivalent: "")
-            out.target = self
-            menu.addItem(out)
-            if avatarURL != user.avatarURL {
-                avatarURL = user.avatarURL
-                loadAvatar(user.avatarURL, into: account)
-            }
-        } else {
-            account.toolTip = "扫码登录"
-            let login = NSMenuItem(title: "扫码登录…", action: #selector(logIn), keyEquivalent: "")
-            login.target = self
-            menu.addItem(login)
-            avatarURL = nil
-            avatarTask?.cancel()
-            account.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: "账号")
-        }
-        account.menu = menu
+    private let accountButton = NSButton()
+    private let accountPopover = NSPopover()
+
+    @objc private func accountAction() {
+        guard let user = appState.user else { logIn(); return }
+        if accountPopover.isShown { accountPopover.performClose(nil); return }
+        accountPopover.behavior = .transient
+        accountPopover.contentViewController = NSHostingController(rootView: AccountPopoverView(
+            user: user,
+            logOut: { [weak self] in
+                self?.accountPopover.performClose(nil)
+                self?.logOut()
+            }))
+        accountPopover.show(relativeTo: accountButton.bounds, of: accountButton, preferredEdge: .minY)
     }
 
-    private func loadAvatar(_ url: URL?, into item: NSToolbarItem) {
+    private func refreshAccount() {
+        if let user = appState.user {
+            accountButton.toolTip = user.name
+            if avatarURL != user.avatarURL {
+                avatarURL = user.avatarURL
+                loadAvatar(user.avatarURL)
+            }
+        } else {
+            accountButton.toolTip = "扫码登录"
+            avatarURL = nil
+            avatarTask?.cancel()
+            accountButton.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: "账号")
+            if accountPopover.isShown { accountPopover.performClose(nil) }
+        }
+    }
+
+    private func loadAvatar(_ url: URL?) {
         avatarTask?.cancel()
-        item.image = NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: "账号")
+        accountButton.image = NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: "账号")
         guard let url else { return }
-        avatarTask = Task { [weak item] in
+        avatarTask = Task { [weak self] in
             guard let image = try? await ImageRepository.shared.image(for: url), !Task.isCancelled else { return }
-            item?.image = Self.circular(image, side: 24)
+            self?.accountButton.image = Self.circular(image, side: 28)
         }
     }
 
