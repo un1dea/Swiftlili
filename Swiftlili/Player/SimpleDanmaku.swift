@@ -9,7 +9,16 @@ import SwiftUI
 final class SimpleDanmakuView: NSView {
     // MARK: 外部输入
 
-    var messages: [DanmakuMessage] = [] { didSet { needsReset = true } }
+    var messages: [DanmakuMessage] = [] {
+        didSet {
+            // 追加 / 插入（自己发的、新分段）：只重算发射下标，不清屏；清空或变短（换视频）才重建。
+            if !messages.isEmpty, messages.count >= oldValue.count, !needsReset {
+                var lo = 0, hi = messages.count
+                while lo < hi { let mid = (lo + hi) / 2; if messages[mid].time <= lastTime + 0.05 { lo = mid + 1 } else { hi = mid } }
+                nextIndex = lo
+            } else { needsReset = true }
+        }
+    }
     var opacity: Double = 0.9 { didSet { layer?.opacity = Float(opacity) } }
     var fontScale: Double = 1 { didSet { if fontScale != oldValue { needsReset = true } } }
     var isFullscreen = false { didSet { if isFullscreen != oldValue { needsReset = true } } }

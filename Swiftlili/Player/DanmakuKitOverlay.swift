@@ -99,9 +99,17 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 filter: filter
             )
             if newSignature != signature {
+                // 只是追加 / 插入了弹幕（自己刚发的、新加载的分段）：换数组、重算发射下标，屏幕上正在飘的不动；
+                // 过滤条件变了、列表被清空或变短（换了视频）才整页重建。
+                let softUpdate = signature.filter == filter
+                    && !messages.isEmpty && messages.count >= self.messages.count
                 signature = newSignature
                 self.messages = messages
-                needsReset = true
+                if softUpdate && !needsReset {
+                    nextMessageIndex = upperBound(for: lastPlaybackTime + 0.05)
+                } else {
+                    needsReset = true
+                }
             }
 
             let requestedFontSize: CGFloat = (isFullscreen ? 28 : 20) * CGFloat(fontScale)
