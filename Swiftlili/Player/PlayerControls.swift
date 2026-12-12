@@ -164,7 +164,10 @@ struct PlayerControls: View {
                 .disabled(controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess)
             }
         } label: {
-            Text(selectedQualityName).lineLimit(1)
+            HStack(spacing: 5) {
+                Image(systemName: "tv")
+                Text(selectedQualityName).lineLimit(1)
+            }
         }
         .modifier(MontereyCompactPlayerMenu())
         .fixedSize()
@@ -180,7 +183,10 @@ struct PlayerControls: View {
                 }
             }
         } label: {
-            Text(PlaybackController.rateLabel(controller.speed)).monospacedDigit()
+            HStack(spacing: 5) {
+                Image(systemName: "speedometer")
+                Text(PlaybackController.rateLabel(controller.speed)).monospacedDigit()
+            }
         }
         .modifier(MontereyCompactPlayerMenu())
         .fixedSize()
