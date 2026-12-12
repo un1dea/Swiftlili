@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 侧栏：系统 `List(.sidebar)`。选中态、悬停、折叠动画、玻璃材质（macOS 26+）都由系统提供，
-/// 这里只描述有哪些页面。设置不在侧栏里 —— 它在 App 菜单（⌘,）。
+/// 这里只描述有哪些页面。底部固定一个设置入口（同 App 菜单里的 ⌘,）。
 struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
 
@@ -33,5 +33,30 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarSettingsButton() }
+    }
+}
+
+/// 侧栏底部的设置入口：不参与选中（打开的是独立的设置窗口），悬停时有淡底。
+private struct SidebarSettingsButton: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Button { MainWindowController.shared?.showSettings() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "gearshape").frame(width: 20)
+                Text("设置")
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.08 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .help("设置（⌘,）")
     }
 }
