@@ -203,7 +203,7 @@ struct VideoGrid: NSViewRepresentable {
             parent.onNearEnd()
         }
 
-        private static var nearEndCooldown: TimeInterval { 0.9 }
+        private static var nearEndCooldown: TimeInterval { 3 }
         private var lastNearEndAt = Date.distantPast
         private var nearEndRecheckPending = false
 
