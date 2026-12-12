@@ -318,14 +318,22 @@ struct VolumeControl: View {
             .help(controller.isMuted ? "取消静音" : "静音")
             .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
 
+            // Layout width is constant so neighbours never shift; the slider
+            // is only revealed (wipe + fade) inside its reserved slot.
             slider
-                .frame(width: expanded ? 78 : 0, height: 26)
+                .frame(width: 78, height: 26)
+                .mask(
+                    HStack(spacing: 0) {
+                        Rectangle().frame(width: expanded ? 78 : 0)
+                        Spacer(minLength: 0)
+                    }
+                )
                 .opacity(expanded ? 1 : 0)
-                .clipped()
+                .allowsHitTesting(expanded)
         }
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.16), value: expanded)
+        .animation(.easeInOut(duration: 0.22), value: expanded)
         .onChange(of: expanded) { onPresentationChanged($0) }
         .onDisappear { onPresentationChanged(false) }
     }
