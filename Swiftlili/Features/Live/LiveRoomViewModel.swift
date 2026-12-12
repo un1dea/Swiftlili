@@ -122,13 +122,9 @@ final class LiveRoomViewModel: ObservableObject {
         await load()
     }
 
-    /// 离开直播间：停掉直播流，清掉直播专用的回调。
+    /// 离开直播间：只断开弹幕连接；直播流留给小窗继续播（与点播视频一致）。
+    /// 真正关闭（工具栏的关闭按钮、小窗的关闭按钮）由调用方先停掉播放器。
     func stop() {
-        if controller.isLive {
-            controller.stop()
-        }
-        controller.qualityChangeHandler = nil
-        controller.liveReconnectHandler = nil
         chatCenter.chat.onRoomStatusChange = nil
         chatCenter.chat.stop()
     }

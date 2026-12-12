@@ -10,7 +10,9 @@ struct MiniPlayerView: View {
             PlayerStage(controller: session, isMini: true)
                 .frame(width: 320, height: 180)
             Button {
-                if let bvid = session.bvid { appState.openVideo(bvid) }
+                guard let bvid = session.bvid else { return }
+                if bvid.hasPrefix("live:"), let room = Int64(bvid.dropFirst(5)) { appState.openLiveRoom(room) }
+                else { appState.openVideo(bvid) }
             } label: {
                 Text(session.title)
                     .font(.system(size: 12, weight: .medium))
@@ -20,7 +22,7 @@ struct MiniPlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("回到视频页")
+            .help(session.isLive ? "回到直播间" : "回到视频页")
         }
         .frame(width: 320)
         .background(.regularMaterial)
