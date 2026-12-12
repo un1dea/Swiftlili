@@ -62,6 +62,8 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(danmakuBlockedColors.map(Int.init), forKey: "danmakuBlockedColors") }
     }
     @Published var danmakuAllowsScroll: Bool { didSet { defaults.set(danmakuAllowsScroll, forKey: "danmakuAllowsScroll") } }
+    @Published var danmakuAllowsTop: Bool { didSet { defaults.set(danmakuAllowsTop, forKey: "danmakuAllowsTop") } }
+    @Published var danmakuAllowsBottom: Bool { didSet { defaults.set(danmakuAllowsBottom, forKey: "danmakuAllowsBottom") } }
     @Published var danmakuAllowsSubtitle: Bool { didSet { defaults.set(danmakuAllowsSubtitle, forKey: "danmakuAllowsSubtitle") } }
     @Published var danmakuAllowsSpecial: Bool { didSet { defaults.set(danmakuAllowsSpecial, forKey: "danmakuAllowsSpecial") } }
     /// 高级/代码/BAS 弹幕
@@ -82,6 +84,8 @@ final class SettingsStore: ObservableObject {
                 .filter { !$0.isEmpty },
             blockedColors: Set(danmakuBlockedColors),
             allowsScroll: danmakuAllowsScroll,
+            allowsTop: danmakuAllowsTop,
+            allowsBottom: danmakuAllowsBottom,
             allowsAdvanced: danmakuAllowsAdvanced,
             allowsSubtitle: danmakuAllowsSubtitle,
             allowsSpecial: danmakuAllowsSpecial,
@@ -97,8 +101,8 @@ final class SettingsStore: ObservableObject {
                                      "defaultSpeed": 1.0, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
                                      "limitImageCache": true,
                                      // 弹幕过滤：默认全开、不过滤，保持既有观感不变
-                                     "danmakuAllowsScroll": true,
-                                     "danmakuAllowsSubtitle": true,
+                                     "danmakuAllowsScroll": true, "danmakuAllowsTop": true,
+                                     "danmakuAllowsBottom": true, "danmakuAllowsSubtitle": true,
                                      "danmakuAllowsSpecial": true, "danmakuAllowsAdvanced": true,
                                      "danmakuProtectsShielded": true,
                                      "danmakuSmartLevel": 0,
@@ -133,12 +137,14 @@ final class SettingsStore: ObservableObject {
         danmakuBlockedColors = (defaults.array(forKey: "danmakuBlockedColors") as? [Int] ?? [])
             .map { UInt32(truncatingIfNeeded: $0) }
         danmakuAllowsScroll = defaults.bool(forKey: "danmakuAllowsScroll")
+        danmakuAllowsTop = defaults.bool(forKey: "danmakuAllowsTop")
+        danmakuAllowsBottom = defaults.bool(forKey: "danmakuAllowsBottom")
         danmakuAllowsSubtitle = defaults.bool(forKey: "danmakuAllowsSubtitle")
         danmakuAllowsSpecial = defaults.bool(forKey: "danmakuAllowsSpecial")
         danmakuAllowsAdvanced = defaults.bool(forKey: "danmakuAllowsAdvanced")
         danmakuHighLikedOnly = defaults.bool(forKey: "danmakuHighLikedOnly")
         danmakuProtectsShielded = defaults.bool(forKey: "danmakuProtectsShielded")
-        danmakuSmartLevel = [9, 10].contains(defaults.integer(forKey: "danmakuSmartLevel")) ? defaults.integer(forKey: "danmakuSmartLevel") : 0
+        danmakuSmartLevel = min(10, max(0, defaults.integer(forKey: "danmakuSmartLevel")))
         danmakuOpacity = min(1, max(0.2, defaults.double(forKey: "danmakuOpacity")))
         danmakuArea = [0.25, 0.5, 0.75, 1.0].contains(defaults.double(forKey: "danmakuArea")) ? defaults.double(forKey: "danmakuArea") : 0.75
         danmakuFontScale = min(1.5, max(0.7, defaults.double(forKey: "danmakuFontScale")))

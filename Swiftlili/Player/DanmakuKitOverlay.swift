@@ -24,8 +24,8 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
         view.trackHeight = 35
         view.displayArea = CGFloat(area)
         view.isOverlap = false
-        view.enableTopDanmaku = false
-        view.enableBottomDanmaku = false
+        view.enableTopDanmaku = true
+        view.enableBottomDanmaku = true
         context.coordinator.update(
             view: view,
             messages: messages,
@@ -253,6 +253,7 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             if visibleStart < end {
                 for index in visibleStart..<end {
                     let message = messages[index]
+                    guard message.mode != 4, message.mode != 5 else { continue }   // 固定弹幕不做拖动后的补画
                     let progress = Float(min(1, max(0, (playbackTime - message.time) / travelTime)))
                     view.sync(
                         danmaku: SwiftliliDanmakuCellModel(
@@ -291,11 +292,13 @@ private final class SwiftliliDanmakuCellModel: DanmakuCellModel {
     var track: UInt?
     let displayTime: Double
     let isOwn: Bool
-    let type: DanmakuCellType = .floating
+    let type: DanmakuCellType
     var cellClass: DanmakuCell.Type { SwiftliliDanmakuCell.self }
 
     init(message: DanmakuMessage, displayTime: Double, fontSize: CGFloat, isOwn: Bool = false) {
         self.isOwn = isOwn
+        // 4 = 底部、5 = 顶部（固定停留 4 秒），其余（1/2/3 滚动、6 逆向）都按滚动处理。
+        type = message.mode == 5 ? .top : (message.mode == 4 ? .bottom : .floating)
         identifier = String(message.id)
         text = message.text
         font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -305,7 +308,7 @@ private final class SwiftliliDanmakuCellModel: DanmakuCellModel {
             blue: CGFloat(message.color & 255) / 255,
             alpha: 1
         )
-        self.displayTime = displayTime
+        self.displayTime = (type == .floating) ? displayTime : 4
         let bounds = (message.text as NSString).boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: font.pointSize + 16),
             options: [.usesLineFragmentOrigin, .usesFontLeading],

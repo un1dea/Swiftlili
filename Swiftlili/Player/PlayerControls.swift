@@ -310,7 +310,7 @@ struct DanmakuSettingsPopover: View {
                     Text("简洁").tag(false)
                 }
                 .pickerStyle(.segmented).labelsHidden()
-                Text(controller.flowingDanmaku ? "弹幕从右向左滚动。"
+                Text(controller.flowingDanmaku ? "弹幕从右向左滚动，顶部和底部有固定弹幕。"
                                                : "只在画面右侧显示最近几条，安静不遮挡。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }

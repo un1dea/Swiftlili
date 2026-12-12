@@ -105,7 +105,7 @@ struct DanmakuFilterSettings: Equatable, Sendable {
 }
 
 enum DanmakuFilter {
-    /// 应用过滤。弹幕多不多由「显示区域」控制（轨道数），这里不再做密度抽稀。
+    /// 应用过滤。弹幕多不多由「显示区域」控制（轨道数），这里不做密度抽稀。
     static func apply(_ settings: DanmakuFilterSettings, to messages: [DanmakuMessage]) -> [DanmakuMessage] {
         messages.filter(settings.allows)
     }
