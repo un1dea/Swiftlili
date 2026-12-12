@@ -117,23 +117,18 @@ struct SettingsView: View {
                 Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时切换。")
             }
             Section {
-                Picker("密度", selection: $settings.danmakuDensityPercent) {
-                    ForEach(DanmakuFilterSettings.densityChoices, id: \.self) { choice in
-                        Text(choice == 100 ? "全部" : "\(choice)%").tag(choice)
-                    }
-                }
-                Toggle("屏蔽顶部弹幕", isOn: inverted($settings.danmakuAllowsTop))
-                Toggle("屏蔽底部弹幕", isOn: inverted($settings.danmakuAllowsBottom))
                 Toggle("屏蔽高级弹幕", isOn: inverted($settings.danmakuAllowsAdvanced))
                 Toggle("只显示高赞弹幕", isOn: $settings.danmakuHighLikedOnly)
-                Picker("智能过滤等级", selection: $settings.danmakuSmartLevel) {
-                    ForEach(0...10, id: \.self) { Text($0 == 0 ? "关闭" : "\($0)").tag($0) }
+                Picker("智能过滤", selection: $settings.danmakuSmartLevel) {
+                    Text("关闭").tag(0)
+                    Text("宽松").tag(9)
+                    Text("严格").tag(10)
                 }
                 Toggle("保留受保护的弹幕", isOn: $settings.danmakuProtectsShielded)
             } header: {
                 Text("过滤")
             } footer: {
-                Text("密度按时间均匀抽稀。高级弹幕指代码 / BAS / 特效弹幕；只显示高赞会过滤掉约 99%。智能过滤按 B 站权重屏蔽，实测只有 9 和 10 两档有效。受保护的弹幕不参与任何过滤。")
+                Text("弹幕疏密由“显示区域”控制（视频页弹幕设置里）。高级弹幕指定位、渐隐、旋转的特效弹幕；只显示高赞会过滤掉约 99%。智能过滤按 B 站权重屏蔽，严格比宽松多屏蔽一档。受保护的弹幕不参与任何过滤。")
             }
             Section {
                 TextEditor(text: $settings.danmakuBlockedKeywordsText)

@@ -61,14 +61,9 @@ struct DanmakuFilterSettings: Equatable, Sendable {
     var highLikedOnly = false
     /// 保留 `attr` bit0 的"保护"弹幕，不参与任何过滤（B 站播放器同样如此）。
     var protectsShielded = true
-    /// 密度：按顺序保留前 N% 的弹幕（100 = 全显示）。
-    /// 这是"精选/精简"在客户端的可行近似。
-    var densityPercent = 100
     /// 智能过滤等级（0 = 关闭）。语义与 B 站播放器一致：`abs(weight) < level` 即屏蔽。
     /// 实测数据里 weight 集中在 8~11，所以有效档位基本只有 9 和 10。
     var smartLevel = 0
-
-    static let densityChoices = [100, 75, 50, 25]
 
     /// 过滤一条弹幕。顺序对齐 B 站播放器的管线：
     /// 保护位 → 关键词 → 智能等级 → 类型 → 池 → 颜色。
@@ -110,20 +105,8 @@ struct DanmakuFilterSettings: Equatable, Sendable {
 }
 
 enum DanmakuFilter {
-    /// 应用过滤，并按密度档位抽样。
-    ///
-    /// 密度是"按时间顺序等间隔取样"，而不是"取前 N%"：后者会让弹幕只出现在
-    /// 视频前半段，观感上像是后半段没弹幕了。
+    /// 应用过滤。弹幕多不多由「显示区域」控制（轨道数），这里不再做密度抽稀。
     static func apply(_ settings: DanmakuFilterSettings, to messages: [DanmakuMessage]) -> [DanmakuMessage] {
-        let kept = messages.filter(settings.allows)
-        let percent = max(1, min(100, settings.densityPercent))
-        guard percent < 100, kept.count > 1 else { return kept }
-
-        let target = max(1, kept.count * percent / 100)
-        guard target < kept.count else { return kept }
-        // 均匀抽稀：按比例取整，保证恰好 target 条且时间上铺开。
-        return (0..<target).map { index in
-            kept[min(kept.count - 1, index * kept.count / target)]
-        }
+        messages.filter(settings.allows)
     }
 }

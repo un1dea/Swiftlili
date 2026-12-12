@@ -62,8 +62,6 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(danmakuBlockedColors.map(Int.init), forKey: "danmakuBlockedColors") }
     }
     @Published var danmakuAllowsScroll: Bool { didSet { defaults.set(danmakuAllowsScroll, forKey: "danmakuAllowsScroll") } }
-    @Published var danmakuAllowsTop: Bool { didSet { defaults.set(danmakuAllowsTop, forKey: "danmakuAllowsTop") } }
-    @Published var danmakuAllowsBottom: Bool { didSet { defaults.set(danmakuAllowsBottom, forKey: "danmakuAllowsBottom") } }
     @Published var danmakuAllowsSubtitle: Bool { didSet { defaults.set(danmakuAllowsSubtitle, forKey: "danmakuAllowsSubtitle") } }
     @Published var danmakuAllowsSpecial: Bool { didSet { defaults.set(danmakuAllowsSpecial, forKey: "danmakuAllowsSpecial") } }
     /// 高级/代码/BAS 弹幕
@@ -72,8 +70,6 @@ final class SettingsStore: ObservableObject {
     @Published var danmakuHighLikedOnly: Bool { didSet { defaults.set(danmakuHighLikedOnly, forKey: "danmakuHighLikedOnly") } }
     /// 保留"保护"位弹幕，不参与过滤
     @Published var danmakuProtectsShielded: Bool { didSet { defaults.set(danmakuProtectsShielded, forKey: "danmakuProtectsShielded") } }
-    /// 密度档位：按顺序抽稀到 N%
-    @Published var danmakuDensityPercent: Int { didSet { defaults.set(danmakuDensityPercent, forKey: "danmakuDensityPercent") } }
     /// 智能过滤等级（0 = 关闭，语义 abs(weight) < level）
     @Published var danmakuSmartLevel: Int { didSet { defaults.set(danmakuSmartLevel, forKey: "danmakuSmartLevel") } }
 
@@ -86,14 +82,11 @@ final class SettingsStore: ObservableObject {
                 .filter { !$0.isEmpty },
             blockedColors: Set(danmakuBlockedColors),
             allowsScroll: danmakuAllowsScroll,
-            allowsTop: danmakuAllowsTop,
-            allowsBottom: danmakuAllowsBottom,
             allowsAdvanced: danmakuAllowsAdvanced,
             allowsSubtitle: danmakuAllowsSubtitle,
             allowsSpecial: danmakuAllowsSpecial,
             highLikedOnly: danmakuHighLikedOnly,
             protectsShielded: danmakuProtectsShielded,
-            densityPercent: danmakuDensityPercent,
             smartLevel: danmakuSmartLevel
         )
     }
@@ -104,11 +97,11 @@ final class SettingsStore: ObservableObject {
                                      "defaultSpeed": 1.0, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
                                      "limitImageCache": true,
                                      // 弹幕过滤：默认全开、不过滤，保持既有观感不变
-                                     "danmakuAllowsScroll": true, "danmakuAllowsTop": true,
-                                     "danmakuAllowsBottom": true, "danmakuAllowsSubtitle": true,
+                                     "danmakuAllowsScroll": true,
+                                     "danmakuAllowsSubtitle": true,
                                      "danmakuAllowsSpecial": true, "danmakuAllowsAdvanced": true,
                                      "danmakuProtectsShielded": true,
-                                     "danmakuDensityPercent": 100, "danmakuSmartLevel": 0,
+                                     "danmakuSmartLevel": 0,
                                      "danmakuHighLikedOnly": false,
                                      "danmakuOpacity": 0.9, "danmakuArea": 0.75, "danmakuFontScale": 1.0, "danmakuSpeed": 1.0])
         appearance = AppearanceMode(rawValue: defaults.string(forKey: "appearance") ?? "system") ?? .system
@@ -140,16 +133,12 @@ final class SettingsStore: ObservableObject {
         danmakuBlockedColors = (defaults.array(forKey: "danmakuBlockedColors") as? [Int] ?? [])
             .map { UInt32(truncatingIfNeeded: $0) }
         danmakuAllowsScroll = defaults.bool(forKey: "danmakuAllowsScroll")
-        danmakuAllowsTop = defaults.bool(forKey: "danmakuAllowsTop")
-        danmakuAllowsBottom = defaults.bool(forKey: "danmakuAllowsBottom")
         danmakuAllowsSubtitle = defaults.bool(forKey: "danmakuAllowsSubtitle")
         danmakuAllowsSpecial = defaults.bool(forKey: "danmakuAllowsSpecial")
         danmakuAllowsAdvanced = defaults.bool(forKey: "danmakuAllowsAdvanced")
         danmakuHighLikedOnly = defaults.bool(forKey: "danmakuHighLikedOnly")
         danmakuProtectsShielded = defaults.bool(forKey: "danmakuProtectsShielded")
-        let density = defaults.integer(forKey: "danmakuDensityPercent")
-        danmakuDensityPercent = DanmakuFilterSettings.densityChoices.contains(density) ? density : 100
-        danmakuSmartLevel = min(10, max(0, defaults.integer(forKey: "danmakuSmartLevel")))
+        danmakuSmartLevel = [9, 10].contains(defaults.integer(forKey: "danmakuSmartLevel")) ? defaults.integer(forKey: "danmakuSmartLevel") : 0
         danmakuOpacity = min(1, max(0.2, defaults.double(forKey: "danmakuOpacity")))
         danmakuArea = [0.25, 0.5, 0.75, 1.0].contains(defaults.double(forKey: "danmakuArea")) ? defaults.double(forKey: "danmakuArea") : 0.75
         danmakuFontScale = min(1.5, max(0.7, defaults.double(forKey: "danmakuFontScale")))
