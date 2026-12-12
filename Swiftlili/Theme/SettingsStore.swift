@@ -144,7 +144,7 @@ final class SettingsStore: ObservableObject {
         danmakuAllowsAdvanced = defaults.bool(forKey: "danmakuAllowsAdvanced")
         danmakuHighLikedOnly = defaults.bool(forKey: "danmakuHighLikedOnly")
         danmakuProtectsShielded = defaults.bool(forKey: "danmakuProtectsShielded")
-        danmakuSmartLevel = min(10, max(0, defaults.integer(forKey: "danmakuSmartLevel")))
+        danmakuSmartLevel = [9, 10].contains(defaults.integer(forKey: "danmakuSmartLevel")) ? defaults.integer(forKey: "danmakuSmartLevel") : 0
         danmakuOpacity = min(1, max(0.2, defaults.double(forKey: "danmakuOpacity")))
         danmakuArea = [0.25, 0.5, 0.75, 1.0].contains(defaults.double(forKey: "danmakuArea")) ? defaults.double(forKey: "danmakuArea") : 0.75
         danmakuFontScale = min(1.5, max(0.7, defaults.double(forKey: "danmakuFontScale")))
