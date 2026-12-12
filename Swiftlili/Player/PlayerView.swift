@@ -614,7 +614,9 @@ struct PlayerStage: View, Equatable {
 
     private func openPlayingVideo() {
         guard isMini, let bvid = controller.bvid else { return }
-        appState.openVideo(bvid)
+        // 直播的 bvid 是 "live:房间号"，要回直播间，不能当视频打开（会报“请求错误”）。
+        if bvid.hasPrefix("live:"), let room = Int64(bvid.dropFirst(5)) { appState.openLiveRoom(room) }
+        else { appState.openVideo(bvid) }
     }
 
     private func scheduleControlsHide() {
