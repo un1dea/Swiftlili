@@ -114,6 +114,12 @@ enum DebugCommands {
             state.lightbox = nil
         case "danmakustyle": // arg: scrolling | simple
             PlaybackController.shared.flowingDanmaku = (arg != "simple")
+        case "special":     // 在当前播放时间注入一条高级弹幕（arg 为 JSON，缺省用示例）
+            let c = PlaybackController.shared
+            let json = arg.isEmpty ? "[0.3,0.4,\"1-1\",60,\"高级弹幕测试 SPECIAL\",3,0,0.3,0.4,500,0,1,\"SimSun\",1]" : arg
+            let m = DanmakuMessage(id: UInt64(Date().timeIntervalSince1970 * 1000), time: max(0, c.timeSeconds), text: json,
+                                   color: 0xFFFF00, mode: 7, pool: 0, weight: 10, attr: 0)
+            c.danmakuMessages = (c.danmakuMessages + [m]).sorted { $0.time < $1.time }
         case "seekto":      // arg: 秒
             if let t = Double(arg) { PlaybackController.shared.seek(to: t) }
         case "rate":        // arg: 倍速
