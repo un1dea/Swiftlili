@@ -424,6 +424,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         searchField.target = self
         searchField.action = #selector(searchFieldAction)
         searchField.sendsSearchStringImmediately = false
+        searchField.sendsWholeSearchString = true  // 只在按下回车时触发搜索，输入过程中不触发
         searchField.onFocus = { [weak self] in self?.suggestions.present() }
         searchItem.searchField = searchField
         searchItem.label = "搜索"; searchItem.paletteLabel = "搜索"
