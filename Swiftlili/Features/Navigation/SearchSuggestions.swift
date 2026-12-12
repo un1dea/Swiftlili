@@ -30,6 +30,24 @@ final class SuggestingSearchField: NSSearchField {
         userInitiated = false
     }
 
+    private var clickMonitor: Any?
+
+    /// 已在编辑时，点击会被字段编辑器（NSTextView）接走，`mouseDown` 收不到；
+    /// 用本地事件监视器兜底，保证再点一下搜索框总能重新弹出历史 / 联想。
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+        guard window != nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, event.window === self.window, self.window != nil else { return event }
+            let point = self.convert(event.locationInWindow, from: nil)
+            if self.bounds.contains(point) {
+                DispatchQueue.main.async { [weak self] in self?.onFocus?() }
+            }
+            return event
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         userInitiated = true
         super.mouseDown(with: event)
@@ -96,7 +114,12 @@ final class SearchSuggestionsPresenter {
     }
 
     func present() {
-        guard let field, field.window != nil, !popover.isShown else { return }
+        guard let field, field.window != nil else { return }
+        // 输入框里已有内容（如搜索提交后再点回搜索框）：重新取联想，否则会显示"没有建议"。
+        if !appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.update(keyword: appState.searchText)
+        }
+        guard !popover.isShown else { return }
         popover.show(relativeTo: field.bounds, of: field, preferredEdge: .minY)
     }
 
