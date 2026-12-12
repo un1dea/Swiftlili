@@ -23,12 +23,21 @@ final class SimpleDanmakuView: NSView {
     var fontScale: Double = 1 { didSet { if fontScale != oldValue { needsReset = true } } }
     var isFullscreen = false { didSet { if isFullscreen != oldValue { needsReset = true } } }
     var currentTime: () -> Double = { 0 }
+    private var lastOwnID: UInt64?
+    var ownDanmaku: DanmakuMessage? {
+        didSet {
+            guard let own = ownDanmaku, own.id != lastOwnID else { return }
+            lastOwnID = own.id
+            guard abs(currentTime() - own.time) < 3 else { return }
+            spawn(own, now: currentTime(), own: true)
+        }
+    }
     var isPlaying: () -> Bool = { false }
     var seekGeneration: () -> Int = { 0 }
 
     // MARK: 内部状态
 
-    private struct Live { let layer: CALayer; let endTime: Double }
+    private struct Live { let layer: CALayer; let endTime: Double; var isOwn = false }
     private var items: [Live] = []             // 从新到旧（下标 0 在最上面）
     private var recentTimes: [Double] = []     // 限流用：最近显示过的视频时间
     private var timer: Timer?
@@ -117,13 +126,16 @@ final class SimpleDanmakuView: NSView {
 
     // MARK: 生成与排布
 
-    private func spawn(_ m: DanmakuMessage, now: Double) {
-        guard m.mode >= 1, m.mode <= 6 else { return }
-        recentTimes.removeAll { $0 < m.time - 1 }
-        guard recentTimes.count < 3 else { return }
-        recentTimes.append(m.time)
+    /// `own`：自己发的弹幕，不受限流 / 上限约束，白色描边，停留更久。
+    private func spawn(_ m: DanmakuMessage, now: Double, own: Bool = false) {
+        if !own {
+            guard m.mode >= 1, m.mode <= 6 else { return }
+            recentTimes.removeAll { $0 < m.time - 1 }
+            guard recentTimes.count < 3 else { return }
+            recentTimes.append(m.time)
+        }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        guard let image = Self.render(m.text, color: m.color, fontSize: max(13, fontSize * 0.72), scale: scale) else { return }
+        guard let image = Self.render(m.text, color: m.color, fontSize: max(13, fontSize * 0.72), scale: scale, own: own) else { return }
         let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let layer = CALayer()
         layer.contents = image
@@ -135,8 +147,8 @@ final class SimpleDanmakuView: NSView {
         layer.position = CGPoint(x: bounds.width - 12, y: 12)
         layer.opacity = 0
         self.layer?.addSublayer(layer)
-        items.insert(Live(layer: layer, endTime: now + 5), at: 0)
-        while items.count > 5 { fade(items.removeLast().layer, remove: true) }
+        items.insert(Live(layer: layer, endTime: now + (own ? 7 : 5), isOwn: own), at: 0)
+        while items.count > 5, let i = items.lastIndex(where: { !$0.isOwn }) { fade(items.remove(at: i).layer, remove: true) }
         layoutRows(step: size.height + 6)
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.25)
@@ -163,8 +175,8 @@ final class SimpleDanmakuView: NSView {
 
     // MARK: 渲染（胶囊底的位图，按 文字+颜色+字号 缓存）
 
-    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, scale: CGFloat) -> CGImage? {
-        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))" as NSString
+    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, scale: CGFloat, own: Bool = false) -> CGImage? {
+        let key = "\(own)|\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let fill = NSColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
@@ -184,6 +196,11 @@ final class SimpleDanmakuView: NSView {
         defer { NSGraphicsContext.current = previous }
         NSColor.black.withAlphaComponent(0.42).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: w, height: h), xRadius: h / 2, yRadius: h / 2).fill()
+        if own {
+            NSColor.white.setStroke()
+            let ring = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: w - 2, height: h - 2), xRadius: (h - 2) / 2, yRadius: (h - 2) / 2)
+            ring.lineWidth = 1.5; ring.stroke()
+        }
         (text as NSString).draw(at: CGPoint(x: padX, y: padY), withAttributes: [.font: font, .foregroundColor: fill])
         guard let image = ctx.makeImage() else { return nil }
         imageCache.setObject(image, forKey: key)
@@ -212,6 +229,7 @@ struct SimpleDanmaku: NSViewRepresentable {
         view.seekGeneration = { [weak controller] in controller?.playbackSeekGeneration ?? 0 }
         view.opacity = settings.danmakuOpacity
         view.fontScale = settings.danmakuFontScale
+        view.ownDanmaku = controller.ownDanmaku
         view.isFullscreen = controller.isVideoFullscreen
         if view.messages.count != messages.count || view.messages.first?.id != messages.first?.id
             || view.messages.last?.id != messages.last?.id { view.messages = messages }

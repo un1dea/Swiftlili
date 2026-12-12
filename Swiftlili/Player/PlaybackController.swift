@@ -53,6 +53,8 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var danmakuEnabled = true
     @Published var flowingDanmaku = true
     @Published var danmakuMessages: [DanmakuMessage] = []
+    /// 自己刚发出的弹幕：不进普通弹幕列表（不受过滤 / 密度 / 轨道占满限制），由弹幕层直接优先显示并加框。
+    @Published private(set) var ownDanmaku: DanmakuMessage?
     @Published var isVideoFullscreen = false
     @Published private(set) var volume = 100
     /// 键盘调音量时短暂显示的音量提示。
@@ -439,19 +441,16 @@ final class PlaybackController: NSObject, ObservableObject {
             throw APIError.server(code: response.code, message: response.message)
         }
 
-        let localMessage = DanmakuMessage(
+        ownDanmaku = DanmakuMessage(
             id: UInt64(Date().timeIntervalSince1970 * 1_000_000),
-            time: playbackTime + 0.12,
+            time: playbackTime,
             text: message,
             color: 0xFFFFFF,
-            // 自己刚发的弹幕按普通滚动池处理，避免被自己的过滤器吃掉。
             mode: 1,
             pool: 0,
             weight: 0,
             attr: 1
         )
-        danmakuMessages.append(localMessage)
-        danmakuMessages.sort { $0.time < $1.time }
         danmakuEnabled = true
         await DanmakuService.shared.invalidate(cid: cid, at: playbackTime)
     }

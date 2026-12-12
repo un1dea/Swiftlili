@@ -75,6 +75,8 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
         private var lastPlaybackTime = 0.0
         private var lastSeekGeneration = -1
         private var lastPlaying = false
+        private var lastOwnID: UInt64?
+        private var pendingOwn: DanmakuMessage?
         private var lastSpeed: Float = 1
         private var danmakuFontSize: CGFloat = 0
         private var needsReset = true
@@ -150,7 +152,24 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 needsReset = true
             }
 
+            if let own = controller.ownDanmaku, own.id != lastOwnID {
+                lastOwnID = own.id
+                // 视图重建（进出全屏）时不要把很早以前发的再放一遍。
+                if abs(controller.timeSeconds - own.time) < 3 { pendingOwn = own }
+            }
+            shootPendingOwn()
             performResetIfPossible()
+        }
+
+        /// 自己发的弹幕：临时打开"允许重叠"，轨道满了也一定显示（挑最空的轨道）；暂停中则等恢复播放。
+        private func shootPendingOwn() {
+            guard let own = pendingOwn, let view, view.status == .play, view.bounds.width > 0 else { return }
+            pendingOwn = nil
+            let wasOverlap = view.isOverlap
+            view.isOverlap = true
+            view.shoot(danmaku: SwiftliliDanmakuCellModel(
+                message: own, displayTime: travelTime, fontSize: danmakuFontSize, isOwn: true))
+            view.isOverlap = wasOverlap
         }
 
         func stop() {
@@ -191,6 +210,7 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
             }
 
             guard isActive else { return }
+            shootPendingOwn()
             performResetIfPossible()
             guard !needsReset else { return }
 
@@ -268,10 +288,12 @@ private final class SwiftliliDanmakuCellModel: DanmakuCellModel {
     let size: CGSize
     var track: UInt?
     let displayTime: Double
+    let isOwn: Bool
     let type: DanmakuCellType = .floating
     var cellClass: DanmakuCell.Type { SwiftliliDanmakuCell.self }
 
-    init(message: DanmakuMessage, displayTime: Double, fontSize: CGFloat) {
+    init(message: DanmakuMessage, displayTime: Double, fontSize: CGFloat, isOwn: Bool = false) {
+        self.isOwn = isOwn
         identifier = String(message.id)
         text = message.text
         font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -287,7 +309,7 @@ private final class SwiftliliDanmakuCellModel: DanmakuCellModel {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         )
-        size = CGSize(width: ceil(bounds.width) + 6, height: ceil(bounds.height) + 6)
+        size = CGSize(width: ceil(bounds.width) + 6 + (isOwn ? 16 : 0), height: ceil(bounds.height) + 6 + (isOwn ? 4 : 0))
     }
 
     func isEqual(to cellModel: DanmakuCellModel) -> Bool {
@@ -312,7 +334,15 @@ private final class SwiftliliDanmakuCell: DanmakuCell {
         defer { NSGraphicsContext.restoreGraphicsState() }
 
         let text = model.text as NSString
-        let origin = CGPoint(x: 3, y: 3)
+        var origin = CGPoint(x: 3, y: 3)
+        if model.isOwn {
+            // 自己发的：半透明黑底 + 白色圆角描边，一眼能看到。
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
+            let path = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+            NSColor.black.withAlphaComponent(0.45).setFill(); path.fill()
+            NSColor.white.setStroke(); path.lineWidth = 1.5; path.stroke()
+            origin = CGPoint(x: 11, y: 5)
+        }
         text.draw(at: origin, withAttributes: [
             .font: model.font,
             .foregroundColor: model.textColor,
