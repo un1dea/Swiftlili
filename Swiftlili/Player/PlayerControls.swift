@@ -63,22 +63,21 @@ struct PlayerControls: View {
     // MARK: 按钮行
 
     private var buttonRow: some View {
-        HStack(spacing: 12) {
-            iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
-                       help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
-            VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
-
-            if !controller.isLive {
-                Divider().frame(height: 18).opacity(0.5)
-                danmakuGroup
+        ZStack {
+            HStack(spacing: 12) {
+                iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
+                           help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
+                VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
+                Spacer(minLength: 0)
+                qualityMenu
+                if !controller.isLive { speedMenu }
+                iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                           help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
             }
-
-            Spacer(minLength: 4)
-
-            qualityMenu
-            if !controller.isLive { speedMenu }
-            iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                       help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
+            // 弹幕组直接居中于整条控制栏。
+            if !controller.isLive {
+                HStack(spacing: 12) { danmakuGroup }
+            }
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
