@@ -272,7 +272,7 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             parent.onNearEnd()
         }
 
-        private static var nearEndCooldown: TimeInterval { 3 }
+        private static var nearEndCooldown: TimeInterval { 1.5 }
         private var lastNearEndAt = Date.distantPast
         private var nearEndRecheckPending = false
     }
