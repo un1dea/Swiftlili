@@ -24,14 +24,7 @@ final class SimpleDanmakuView: NSView {
     var isFullscreen = false { didSet { if isFullscreen != oldValue { needsReset = true } } }
     var currentTime: () -> Double = { 0 }
     private var lastOwnID: UInt64?
-    var ownDanmaku: DanmakuMessage? {
-        didSet {
-            guard let own = ownDanmaku, own.id != lastOwnID else { return }
-            lastOwnID = own.id
-            guard abs(currentTime() - own.time) < 3 else { return }
-            spawn(own, now: currentTime(), own: true)
-        }
-    }
+    var ownDanmaku: () -> DanmakuMessage? = { nil }
     var isPlaying: () -> Bool = { false }
     var seekGeneration: () -> Int = { 0 }
 
@@ -86,6 +79,10 @@ final class SimpleDanmakuView: NSView {
     private func tick() {
         guard bounds.width > 10, bounds.height > 10 else { return }
         let now = currentTime()
+        if let own = ownDanmaku(), own.id != lastOwnID {
+            lastOwnID = own.id
+            if abs(now - own.time) < 3 { spawn(own, now: now, own: true) }
+        }
         let seek = seekGeneration()
         if seek != lastSeek { lastSeek = seek; needsReset = true }
         if now < lastTime - 0.3 || now > lastTime + 3 { needsReset = true }
@@ -229,7 +226,7 @@ struct SimpleDanmaku: NSViewRepresentable {
         view.seekGeneration = { [weak controller] in controller?.playbackSeekGeneration ?? 0 }
         view.opacity = settings.danmakuOpacity
         view.fontScale = settings.danmakuFontScale
-        view.ownDanmaku = controller.ownDanmaku
+        view.ownDanmaku = { [weak controller] in controller?.ownDanmaku }
         view.isFullscreen = controller.isVideoFullscreen
         if view.messages.count != messages.count || view.messages.first?.id != messages.first?.id
             || view.messages.last?.id != messages.last?.id { view.messages = messages }

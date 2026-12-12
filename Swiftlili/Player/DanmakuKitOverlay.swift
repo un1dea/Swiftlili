@@ -152,17 +152,17 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 needsReset = true
             }
 
-            if let own = controller.ownDanmaku, own.id != lastOwnID {
-                lastOwnID = own.id
-                // 视图重建（进出全屏）时不要把很早以前发的再放一遍。
-                if abs(controller.timeSeconds - own.time) < 3 { pendingOwn = own }
-            }
             shootPendingOwn()
             performResetIfPossible()
         }
 
         /// 自己发的弹幕：临时打开"允许重叠"，轨道满了也一定显示（挑最空的轨道）；暂停中则等恢复播放。
         private func shootPendingOwn() {
+            if let controller, let own = controller.ownDanmaku, own.id != lastOwnID {
+                lastOwnID = own.id
+                // 视图重建（进出全屏）时不要把很早以前发的再放一遍。
+                if abs(controller.timeSeconds - own.time) < 3 { pendingOwn = own }
+            }
             guard let own = pendingOwn, let view, view.status == .play, view.bounds.width > 0 else { return }
             pendingOwn = nil
             let wasOverlap = view.isOverlap
@@ -209,8 +209,8 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 view.pause()
             }
 
-            guard isActive else { return }
             shootPendingOwn()
+            guard isActive else { return }
             performResetIfPossible()
             guard !needsReset else { return }
 
