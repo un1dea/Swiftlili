@@ -153,7 +153,7 @@ private struct SearchSuggestionsView: View {
                             Button { appState.removeSearchHistory(query) } label: {
                                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                             }
-                            .buttonStyle(.plain).foregroundStyle(.tertiary)
+                            .buttonStyle(.plain)
                             .help("删除这条历史")
                         })
                     }
@@ -202,7 +202,7 @@ private struct SuggestionRow<T: View>: View {
             Image(systemName: symbol).foregroundStyle(hovering ? Color.white : Color.secondary).frame(width: 16)
             Text(title).lineLimit(1)
             Spacer(minLength: 8)
-            trailing.foregroundStyle(hovering ? Color.white.opacity(0.85) : Color.secondary)
+            trailing.foregroundStyle(hovering ? Color.white : Color.secondary.opacity(0.7))
         }
         .foregroundStyle(hovering ? Color.white : Color.primary)
         .padding(.horizontal, 8).frame(height: 28)
