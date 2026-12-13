@@ -23,6 +23,18 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        if #available(macOS 13.0, *) {
+            list
+        } else {
+            // macOS 12：侧栏的 SwiftUI 列表在窗口刚打开时拿不到标题栏的安全区（要进出一次全屏才正常），
+            // 第一行会和红绿灯叠在一起。安全区没生效（顶部为 0）时自己留出标题栏的高度；生效后就不再加。
+            GeometryReader { proxy in
+                list.padding(.top, proxy.safeAreaInsets.top < 8 ? 40 : 0)
+            }
+        }
+    }
+
+    private var list: some View {
         List(selection: selection) {
             ForEach(sections, id: \.title) { section in
                 Section(section.title) {

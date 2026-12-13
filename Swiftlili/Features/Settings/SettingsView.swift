@@ -60,8 +60,8 @@ struct SettingsView: View {
     // MARK: 通用
 
     private var general: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 Picker("外观", selection: $settings.appearance) {
                     ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
                 }
@@ -69,20 +69,19 @@ struct SettingsView: View {
             } footer: {
                 Text("默认跟随系统的浅色 / 深色。")
             }
-            Section {
+            SettingsGroup {
                 Toggle("关闭视频卡片悬停效果", isOn: $settings.disableCardHover)
             } footer: {
                 Text("鼠标经过视频卡片时不再放大封面、不再高亮标题。")
             }
         }
-        .groupedForm()
     }
 
     // MARK: 播放
 
     private var playback: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 Picker("默认清晰度", selection: $settings.defaultQuality) {
                     Text("自动").tag(0); Text("4K").tag(120)
                     Text("1080P+ / 60帧").tag(116); Text("1080P").tag(80)
@@ -95,7 +94,7 @@ struct SettingsView: View {
             } footer: {
                 Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。")
             }
-            Section {
+            SettingsGroup {
                 Toggle("打开视频后自动播放", isOn: $settings.autoplay)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
@@ -103,20 +102,19 @@ struct SettingsView: View {
                 Text("“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
             }
         }
-        .groupedForm()
     }
 
     // MARK: 弹幕
 
     private var danmaku: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)
                 Toggle("简洁模式", isOn: $settings.danmakuSimpleMode)
             } footer: {
                 Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时切换。")
             }
-            Section {
+            SettingsGroup {
                 Picker("显示区域", selection: $settings.danmakuArea) {
                     Text("1/4").tag(0.25)
                     Text("半屏").tag(0.5)
@@ -138,7 +136,7 @@ struct SettingsView: View {
             } footer: {
                 Text("“显示区域”与视频里的弹幕设置是同一项，两边互相同步，决定弹幕的疏密。高级弹幕指定位、渐隐、旋转的特效弹幕；只显示高赞会过滤掉约 99%。智能过滤按 B 站权重屏蔽，严格比宽松多屏蔽一档。受保护的弹幕不参与任何过滤。")
             }
-            Section {
+            SettingsGroup {
                 TextEditor(text: $settings.danmakuBlockedKeywordsText)
                     .font(.system(size: 12, design: .monospaced))
                     .frame(height: 76)
@@ -148,14 +146,13 @@ struct SettingsView: View {
                 Text("一行一个，不区分大小写，命中即整条不显示。")
             }
         }
-        .groupedForm()
     }
 
     // MARK: 账号与缓存
 
     private var account: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 if let user = appState.user {
                     HStack(spacing: 12) {
                         CachedAsyncImage.avatar(url: user.avatarURL, pointSize: 44)
@@ -175,7 +172,7 @@ struct SettingsView: View {
             } footer: {
                 Text("登录凭据只保存在这台 Mac 上，通过哔哩哔哩的二维码流程登录，不会要求输入密码。")
             }
-            Section {
+            SettingsGroup {
                 HStack {
                     Text("图片缓存")
                     Spacer()
@@ -193,7 +190,6 @@ struct SettingsView: View {
                 Text("缓存的封面和头像可以随时清除，之后会按需重新下载。")
             }
         }
-        .groupedForm()
     }
 
     /// "屏蔽某类弹幕"与存储的"允许某类弹幕"语义相反，直接绑会让界面与行为反着来。
@@ -202,9 +198,52 @@ struct SettingsView: View {
     }
 }
 
-private extension View {
-    /// macOS 13+ 用系统的 grouped 表单样式；macOS 12 没有这个样式，保持默认表单。
-    @ViewBuilder func groupedForm() -> some View {
-        if #available(macOS 13.0, *) { self.formStyle(.grouped) } else { self.padding(20) }
+/// 设置页的表单容器。macOS 13+ 用系统的 grouped 表单；macOS 12 没有这个样式，
+/// 默认 `Form` 会把内容在窗口里垂直居中、分区挤在一起，所以改成自己排：顶对齐、分区之间留间距、每组一张圆角卡片。
+private struct SettingsForm<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if #available(macOS 13.0, *) {
+            Form { content }.formStyle(.grouped)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) { content }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+}
+
+/// 设置页里的一个分区：标题（可选）+ 一组控件 + 脚注。用法与 `Section` 相同。
+private struct SettingsGroup<Content: View, Header: View, Footer: View>: View {
+    let content: Content
+    let header: Header
+    let footer: Footer
+
+    init(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header, @ViewBuilder footer: () -> Footer) {
+        self.content = content(); self.header = header(); self.footer = footer()
+    }
+
+    var body: some View {
+        if #available(macOS 13.0, *) {
+            Section { content } header: { header } footer: { footer }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                header.font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4)
+                VStack(alignment: .leading, spacing: 12) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                footer.font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+            }
+        }
+    }
+}
+
+extension SettingsGroup where Header == EmptyView {
+    init(@ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.init(content: content, header: { EmptyView() }, footer: footer)
     }
 }
