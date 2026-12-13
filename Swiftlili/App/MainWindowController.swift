@@ -171,6 +171,24 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         apply()
         DispatchQueue.main.async(execute: apply)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: apply)
+        nudgeLegacyLayoutOnce()
+    }
+
+    private var didNudgeLegacyLayout = false
+
+    /// 实测：在 macOS 12 上，窗口第一次出现后只要有一次真实的尺寸变化（拖动窗口边缘、进出全屏），
+    /// 系统就会把侧栏的安全区算对。所以首次显示后主动做一次 1pt 的尺寸变化再还原，复现这个"触发"。
+    private func nudgeLegacyLayoutOnce() {
+        guard !didNudgeLegacyLayout, !window.styleMask.contains(.fullScreen) else { return }
+        didNudgeLegacyLayout = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, !self.window.styleMask.contains(.fullScreen) else { return }
+            let frame = self.window.frame
+            var bigger = frame
+            bigger.size.height += 1; bigger.origin.y -= 1
+            self.window.setFrame(bigger, display: true, animate: false)
+            self.window.setFrame(frame, display: true, animate: false)
+        }
     }
 
     func windowDidResize(_ notification: Notification) { fixLegacySidebarInset() }
