@@ -59,6 +59,7 @@ final class LiveRoomViewModel: ObservableObject {
                 guard isLive, let self, self.isOffline else { return }
                 Task { await self.reconnect() }
             }
+            chatCenter.chat.onDanmakuTexts = { [weak self] texts in self?.controller.appendLiveDanmaku(texts) }
             chatCenter.chat.start(roomID: info.roomID, uid: viewerUID)
             await startStream(title: info.title)
         } catch is CancellationError {
@@ -94,7 +95,7 @@ final class LiveRoomViewModel: ObservableObject {
                 guard let self else { return }
                 Task { await self.reconnect() }
             }
-            // 直播不使用弹幕叠加层（第一步只做画面）。
+            // 直播弹幕 = 同步滚动的直播间评论：每次进入 / 重连先清空，之后由聊天连接实时追加。
             controller.danmakuMessages = []
 
             let ok = await controller.loadLive(
@@ -126,6 +127,7 @@ final class LiveRoomViewModel: ObservableObject {
     /// 真正关闭（工具栏的关闭按钮、小窗的关闭按钮）由调用方先停掉播放器。
     func stop() {
         chatCenter.chat.onRoomStatusChange = nil
+        chatCenter.chat.onDanmakuTexts = nil
         chatCenter.chat.stop()
     }
 }

@@ -32,6 +32,8 @@ final class LiveChatModel: ObservableObject {
     @Published private(set) var giftIcons: [Int: URL] = [:]
     /// 服务端通知"开播 / 下播"时回调。
     var onRoomStatusChange: ((Bool) -> Void)?
+    /// 每个刷新周期里到达的弹幕文字（纯文字弹幕），用来在画面上滚动显示。
+    var onDanmakuTexts: (([String]) -> Void)?
 
     private static let maximumItems = 200
     /// 一次刷新里最多保留多少条进场 / 关注，超出的丢掉。
@@ -188,9 +190,12 @@ final class LiveChatModel: ObservableObject {
 
         var appended: [Item] = []
         var lowPriority = 0
+        var overlayTexts: [String] = []
         for event in events {
             switch event {
-            case .danmaku(let message): appended.append(make(.danmaku(message)))
+            case .danmaku(let message):
+                appended.append(make(.danmaku(message)))
+                if message.stickerURL == nil, !message.text.isEmpty { overlayTexts.append(message.text) }
             case .gift(let gift): appended.append(make(.gift(gift)))
             case .superChat(let sc): appended.append(make(.superChat(sc)))
             case .guardBuy(let name, let gift): appended.append(make(.guardBuy(name, gift)))
@@ -210,6 +215,7 @@ final class LiveChatModel: ObservableObject {
                 onRoomStatusChange?(false)
             }
         }
+        if !overlayTexts.isEmpty { onDanmakuTexts?(overlayTexts) }
         guard !appended.isEmpty else { return }
         var next = items + appended
         if next.count > Self.maximumItems { next.removeFirst(next.count - Self.maximumItems) }

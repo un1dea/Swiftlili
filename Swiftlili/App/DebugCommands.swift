@@ -130,7 +130,7 @@ enum DebugCommands {
             PlaybackController.shared.togglePlayback()
         case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
             let c = PlaybackController.shared
-            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
+            try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) msgs=\(c.danmakuMessages.count) chat=\(LiveChatCenter.shared.chat.items.count) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             state.searchText = arg
             state.submitSearch()

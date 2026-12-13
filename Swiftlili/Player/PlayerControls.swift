@@ -71,7 +71,7 @@ struct PlayerControls: View {
                     iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
                                help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
                     VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
-                    if roomy || controller.isLive {
+                    if roomy {
                         Spacer(minLength: 0)
                     } else {
                         HStack(spacing: 8) { danmakuGroup(compact: true) }
@@ -82,7 +82,7 @@ struct PlayerControls: View {
                     iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                                help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
                 }
-                if roomy && !controller.isLive {
+                if roomy {
                     HStack(spacing: 12) { danmakuGroup(compact: false) }
                 }
             }
@@ -101,7 +101,7 @@ struct PlayerControls: View {
                    help: controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）") { controller.danmakuEnabled.toggle() }
 
         if controller.danmakuEnabled {
-            sendField(compact: compact)
+            if !controller.isLive { sendField(compact: compact) }
             iconButton("slider.horizontal.3", help: "弹幕设置") { isShowingDanmakuSettings.toggle() }
                 .popover(isPresented: $isShowingDanmakuSettings, arrowEdge: .top) { DanmakuSettingsPopover(controller: controller) }
         }

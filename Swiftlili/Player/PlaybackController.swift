@@ -53,6 +53,22 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var danmakuEnabled = true
     @Published var flowingDanmaku = true
     @Published var danmakuMessages: [DanmakuMessage] = []
+    private var liveDanmakuSeq: UInt64 = 0
+
+    /// 直播间收到的弹幕：按当前播放时间打上时间戳追加到弹幕列表，由弹幕层按"到达即显示"滚动出来。
+    func appendLiveDanmaku(_ texts: [String]) {
+        guard isLive, !texts.isEmpty else { return }
+        let now = max(0, timeSeconds)
+        var list = danmakuMessages
+        // 列表只增不减，设个上限；超过时丢掉旧的（弹幕层会据此重新同步一次）。
+        if list.count > 3000 { list.removeFirst(list.count - 1500) }
+        for text in texts {
+            liveDanmakuSeq += 1
+            list.append(DanmakuMessage(id: liveDanmakuSeq, time: now, text: text, color: 0xFFFFFF,
+                                       mode: 1, pool: 0, weight: 10, attr: 0))
+        }
+        danmakuMessages = list
+    }
     /// 自己刚发出的弹幕：不进普通弹幕列表（不受过滤 / 密度 / 轨道占满限制），由弹幕层直接优先显示并加框。
     @Published private(set) var ownDanmaku: DanmakuMessage?
     @Published var isVideoFullscreen = false
