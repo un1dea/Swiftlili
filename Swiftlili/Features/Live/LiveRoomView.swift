@@ -10,8 +10,8 @@ struct LiveRoomView: View {
     @ObservedObject private var controller = PlaybackController.shared
 
     private let pagePadding: CGFloat = 24
-    /// 左右边距：与右侧栏内容的边距一致。
-    private let sideInset: CGFloat = 16
+    /// 左右边距：与工具栏按钮（返回 / 头像）的外缘对齐。
+    private let sideInset: CGFloat = 8
     private let maxColumnWidth: CGFloat = 1280
 
     init(roomID: Int64) {
