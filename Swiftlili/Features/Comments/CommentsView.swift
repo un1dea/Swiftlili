@@ -146,18 +146,14 @@ struct CommentsView: View {
             Text("共 \(Formatters.count(model.totalCount)) 条")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Picker("排序", selection: Binding(
+            FullWidthSegmented(options: CommentSort.allCases.map { ($0.title, $0) }, selection: Binding(
                 get: { model.sort },
                 set: { sort in
                     guard model.sort != sort else { return }
                     Task { await model.reload(subject: subject, sort: sort) }
                 }
-            )) {
-                ForEach(CommentSort.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 110)
+            ), height: 24, fontSize: 12)
+            .frame(width: 120)
         }
     }
 

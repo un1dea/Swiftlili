@@ -131,16 +131,6 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
 
             if timer == nil { startTimer() }
 
-            if lastSpeed != controller.speed {
-                lastSpeed = controller.speed
-                view.playingSpeed = max(0.1, controller.speed)
-                if !controller.isPlaying {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak view] in
-                        view?.pause()
-                    }
-                }
-            }
-
             if view.status == .stop {
                 view.play()
                 if !controller.isPlaying { view.pause() }
@@ -211,6 +201,7 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 view.pause()
             }
 
+            applySpeedIfNeeded()
             shootPendingOwn()
             guard isActive else { return }
             performResetIfPossible()
@@ -238,6 +229,16 @@ struct FlowingDanmakuKitOverlay: NSViewRepresentable {
                 nextMessageIndex += 1
             }
             lastPlaybackTime = playbackTime
+        }
+
+        /// 倍速变化同步到弹幕（在 tick 中轮询：SwiftUI 在属性不变时会跳过 updateNSView）。
+        private func applySpeedIfNeeded() {
+            guard let view, let controller, lastSpeed != controller.speed else { return }
+            lastSpeed = controller.speed
+            view.playingSpeed = max(0.1, controller.speed)
+            if !controller.isPlaying {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak view] in view?.pause() }
+            }
         }
 
         private func performResetIfPossible() {
