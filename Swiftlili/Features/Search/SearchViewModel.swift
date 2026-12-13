@@ -65,9 +65,9 @@ final class SearchViewModel: ObservableObject {
             return URL(string: s.hasPrefix("//") ? "https:\(s)" : s.replacingOccurrences(of: "http://", with: "https://"))
         }
         var video = Video(
-            id: "live:\(room.roomid)", title: Formatters.plainTitle(room.title), creator: room.uname,
+            id: "live:\(room.roomid)", title: Formatters.plainTitle(room.title), creator: Formatters.plainTitle(room.uname),
             views: room.liveStatus == 0 ? "未开播" : "\(Formatters.count(room.online ?? 0))人气",
-            published: room.areaName ?? "", duration: "直播",
+            published: Formatters.plainTitle(room.areaName ?? ""), duration: "直播",
             thumbnailURL: url(room.cover) ?? url(room.userCover), ownerID: room.uid
         )
         video.liveRoomID = room.roomid
