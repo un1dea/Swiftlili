@@ -25,6 +25,8 @@ struct VideoDetailView: View {
     private let initialContinuesPlayback: Bool
 
     private let pagePadding: CGFloat = 24
+    /// 左右边距：与工具栏按钮（返回 / 头像）的外缘对齐。
+    private let sideInset: CGFloat = 8
     private let maxColumnWidth: CGFloat = 1280
 
     init(bvid: String, initialCID: Int64? = nil, initialContinuesPlayback: Bool = false) {
@@ -35,7 +37,7 @@ struct VideoDetailView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = PlayerLayout(available: proxy.size, padding: pagePadding, maxWidth: maxColumnWidth)
+            let layout = PlayerLayout(available: proxy.size, padding: sideInset, maxWidth: maxColumnWidth)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     player(layout)
@@ -89,7 +91,7 @@ struct VideoDetailView: View {
 
     // MARK: - 播放器
 
-    /// 播放区尺寸：占满页面内容宽度，但高度不超过视口的 74%（窗口矮时宽度跟着缩，保持 16:9）。
+    /// 播放区尺寸：占满页面内容宽度（与工具栏对齐），高度不超过视口的 74%。
     private struct PlayerLayout {
         let width: CGFloat
         let height: CGFloat
@@ -97,7 +99,8 @@ struct VideoDetailView: View {
             let columnWidth = max(min(available.width - padding * 2, maxWidth), 320)
             let maxHeight = max(available.height * 0.74, 200)
             height = min(columnWidth * 9 / 16, maxHeight)
-            width = height * 16 / 9
+            // 宽度始终占满内容列，与工具栏对齐；窗口矮时只限制高度（画面在黑底里等比居中）。
+            width = columnWidth
         }
     }
 

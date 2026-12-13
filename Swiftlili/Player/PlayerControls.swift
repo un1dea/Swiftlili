@@ -65,7 +65,7 @@ struct PlayerControls: View {
     private var buttonRow: some View {
         GeometryReader { geo in
             // 宽度够：弹幕组居中于整条控制栏；不够：改为夹在左右按钮之间，输入框随剩余空间收缩，避免与右侧按钮重叠。
-            let roomy = geo.size.width >= 680
+            let roomy = geo.size.width >= 780
             ZStack {
                 HStack(spacing: 12) {
                     iconButton(controller.isPlaying ? "pause.fill" : "play.fill",

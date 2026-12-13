@@ -10,6 +10,8 @@ struct LiveRoomView: View {
     @ObservedObject private var controller = PlaybackController.shared
 
     private let pagePadding: CGFloat = 24
+    /// 左右边距：与工具栏按钮（返回 / 头像）的外缘对齐。
+    private let sideInset: CGFloat = 8
     private let maxColumnWidth: CGFloat = 1280
 
     init(roomID: Int64) {
@@ -18,9 +20,9 @@ struct LiveRoomView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let columnWidth = max(min(proxy.size.width - pagePadding * 2, maxColumnWidth), 320)
+            let columnWidth = max(min(proxy.size.width - sideInset * 2, maxColumnWidth), 320)
             let height = min(columnWidth * 9 / 16, max(proxy.size.height * 0.74, 200))
-            let width = height * 16 / 9
+            let width = columnWidth
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     playerArea(width: width, height: height)

@@ -96,7 +96,7 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 请求风暴），所以上限就是 2x。
     static let maximumRate: Float = 2
     /// 视频页 / 直播间播放区的圆角。页面里的黑色占位和浮动的播放器都用它，必须是同一个值。
-    static let playerCornerRadius: CGFloat = 18
+    static let playerCornerRadius: CGFloat = 10
     static let speedChoices: [Float] = [0.5, 1, 1.25, 1.5, 2]
     /// "按住加速"用的倍速。
     static let boostRate: Float = maximumRate
