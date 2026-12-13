@@ -4,7 +4,7 @@
 
 ### 为 macOS 打造的第三方哔哩哔哩客户端
 
-**原生 SwiftUI · Apple 液态玻璃风格 · Apple Silicon / Intel 双架构**
+**原生 AppKit + SwiftUI · Apple 液态玻璃风格 · Apple Silicon / Intel 双架构**
 
 一个更贴近 macOS 原生体验的哔哩哔哩客户端：简洁、轻量，并针对桌面端浏览与播放体验进行设计。
 
@@ -18,28 +18,24 @@
 
 ### 首页
 
-响应式视频卡片、原生侧边栏与沉浸式窗口布局，保持一致的 macOS 桌面体验。
-
-![Swiftlili 首页](https://resource.datagoer.com/res/swiftlili/%E9%A6%96%E9%A1%B5.png)
-
-### Apple 液态玻璃风格
-
-适配 Apple 最新液态玻璃设计语言。
-
-同时兼顾浅色、深色模式，以及较早版本 macOS 的视觉表现。
-
-![Swiftlili 液态玻璃首页](https://resource.datagoer.com/res/swiftlili/%E9%A6%96%E9%A1%B5%E6%B6%B2%E6%80%81%E7%8E%BB%E7%92%83.png)
-
-### 原生搜索体验
-
-支持搜索历史、即时联想，以及视频与 UP 主分类搜索，让搜索行为更接近原生桌面应用。
+响应式视频卡片、原生侧栏与沉浸式窗口布局；卡片上直接显示播放、弹幕、评论数量。深色与浅色外观都做了适配。
 
 <p align="center">
-  <img src="https://resource.datagoer.com/res/swiftlili/%E5%8E%86%E5%8F%B2%E6%90%9C%E7%B4%A2%E8%AE%B0%E5%BD%95.png" alt="历史搜索记录" width="49%" />
-  <img src="https://resource.datagoer.com/res/swiftlili/%E6%90%9C%E7%B4%A2UP.png" alt="搜索 UP 主" width="49%" />
+  <img src="https://resource.datagoer.com/res/swiftlili/home-dark.png" alt="首页（深色）" width="49%" />
+  <img src="https://resource.datagoer.com/res/swiftlili/home-light.png" alt="首页（浅色）" width="49%" />
 </p>
 
-![Swiftlili 搜索联想](https://resource.datagoer.com/res/swiftlili/%E6%90%9C%E7%B4%A2%E8%81%94%E6%83%B3.png)
+### 视频播放
+
+AVFoundation 硬件解码播放；滚动弹幕、顶部 / 底部固定弹幕与高级弹幕同屏渲染，右侧栏是评论、相关推荐与选集。
+
+![Swiftlili 视频播放](https://resource.datagoer.com/res/swiftlili/video.png)
+
+### 直播
+
+直播间的实时消息既出现在右侧栏，也会作为弹幕在画面上滚动；离开直播间后画面可继续在小窗里播放。
+
+![Swiftlili 直播间](https://resource.datagoer.com/res/swiftlili/live.png)
 
 ## 功能
 
@@ -47,36 +43,35 @@
 
 - 首页推荐与热门视频
 - 动态、关注、收藏、历史记录与稍后再看
+- 历史记录可按 **全部 / 视频 / 直播** 筛选
+- 视频、UP 主、直播间三类搜索，带搜索联想与本地搜索历史（回车才触发搜索）
+- UP 主主页：投稿、动态；正在直播时头像带“直播中”标识，点击直接进入直播间
 - 直播：分区列表、直播间播放、实时弹幕 / 礼物 / SC 消息
 - 右侧栏：评论、相关推荐、选集（分 P / 合集），可调整宽度、可折叠
-- 视频与 UP 主搜索
-- 搜索联想与本地搜索历史
+- 视频列表显示播放量、弹幕数与评论数（接口提供时）
 
 ### 视频播放
 
 - 基于系统 AVFoundation 的视频播放（硬件解码，点播经本机 HLS 桥实现边下边播）
-- 清晰度切换
-- 倍速播放（0.5x–2x）
-- 音量控制
-- 全屏播放
+- 清晰度切换、倍速播放（0.5x–2x），弹幕速度随倍速同步
+- 音量控制（悬停展开的横向音量条）
+- 原生全屏、小窗播放（Mini Player，直播也可挂小窗）
 - 播放进度记录
 
 ### 弹幕与评论
 
-- 弹幕显示与开关
-- 发送弹幕
-- 独立可折叠评论区
-- 评论分页与楼中楼
-- 评论图片、点赞、回复与删除
+- 滚动弹幕（DanmakuKit）、顶部 / 底部固定弹幕，以及高级弹幕（定位、渐隐、旋转）
+- 发送弹幕；自己发的弹幕一定显示，并带白色描边便于辨认
+- 显示区域、字号、透明度、屏蔽词与按类型 / 权重的过滤
+- 直播间聊天消息同步以弹幕形式滚动
+- 评论分页与楼中楼，评论图片、表情、点赞、回复与删除
 
 ### macOS 原生体验
 
-- SwiftUI 原生界面
+- AppKit 窗口外壳（`NSSplitViewController` + `NSToolbar`）加 SwiftUI 内容，侧栏 / 内容 / 右侧栏三栏布局
 - 支持浅色、深色与跟随系统外观
 - 二维码登录与登录状态恢复
 - 图片缓存
-- 低功耗模式
-- 减少动画
 - 可关闭卡片悬停效果
 - Universal Binary，同时支持 Apple Silicon 与 Intel Mac
 
@@ -153,11 +148,11 @@ xcodebuild \
 
 | 类别 | 技术 |
 | --- | --- |
-| UI | SwiftUI / AppKit |
+| UI | AppKit 窗口外壳 + SwiftUI 内容；列表使用 AppKit |
 | 语言 | Swift |
 | 并发 | Swift Concurrency |
 | 视频播放 | AVFoundation（`AVPlayer` + 本机 HLS 桥 `LocalHLSBridge`） |
-| 弹幕 | DanmakuKit（滚动弹幕）、Core Animation（简洁弹幕，`Player/SimpleDanmaku.swift`） |
+| 弹幕 | DanmakuKit（滚动 / 顶部 / 底部弹幕）、Core Animation（简洁弹幕 `Player/SimpleDanmaku.swift`、高级弹幕 `Player/SpecialDanmaku.swift`） |
 | 数据来源 | 哔哩哔哩 Web API |
 
 ## 隐私与账号安全
