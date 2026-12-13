@@ -38,6 +38,40 @@ struct UserSearchEndpoint: BiliEndpoint {
     var queryItems: [URLQueryItem] { signedItems.items }
 }
 
+struct LiveSearchEndpoint: BiliEndpoint {
+    typealias Response = BiliEnvelope<LiveSearchPayload>
+    let signedItems: WBISigner.SignedQuery
+    let host = "api.bilibili.com"
+    let path = "/x/web-interface/wbi/search/type"
+    var queryItems: [URLQueryItem] { signedItems.items }
+}
+
+/// `search_type=live_room` 的结果：直接是直播间数组。
+struct LiveSearchPayload: Decodable, Sendable {
+    let rooms: [SearchLiveRoom]
+    private enum CodingKeys: String, CodingKey { case result }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rooms = (try? c.decode([Lossy<SearchLiveRoom>].self, forKey: .result).compactMap(\.value)) ?? []
+    }
+}
+
+struct SearchLiveRoom: Decodable, Sendable {
+    let roomid: Int64
+    let title: String
+    let uname: String
+    let uid: Int64?
+    let cover: String?
+    let userCover: String?
+    let online: Int?
+    let areaName: String?
+    let liveStatus: Int?
+    enum CodingKeys: String, CodingKey {
+        case roomid, title, uname, uid, cover, online
+        case userCover = "user_cover"; case areaName = "cate_name"; case liveStatus = "live_status"
+    }
+}
+
 struct SearchSuggestionEndpoint: BiliEndpoint {
     typealias Response = SearchSuggestionResponse
     let keyword: String

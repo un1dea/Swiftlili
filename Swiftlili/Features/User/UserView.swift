@@ -178,10 +178,7 @@ struct UserView: View {
     @ViewBuilder private var profileBlock: some View {
         if let profile = model.profile {
             HStack(alignment: .center, spacing: 16) {
-                CachedAsyncImage.avatar(url: secureURL(profile.face), pointSize: 60)
-                    .frame(width: 60, height: 60)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                avatar(profile)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -213,6 +210,36 @@ struct UserView: View {
             ProgressView().frame(maxWidth: .infinity, minHeight: 60)
         } else if let error = model.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 头像；正在直播时加一圈强调色环和底部的"直播中"胶囊，点击进直播间。
+    @ViewBuilder private func avatar(_ profile: UserProfile) -> some View {
+        let image = CachedAsyncImage.avatar(url: secureURL(profile.face), pointSize: 60)
+            .frame(width: 60, height: 60)
+            .clipShape(Circle())
+        if let room = profile.liveRoomID {
+            Button { appState.openLiveRoom(room) } label: {
+                image
+                    .overlay(Circle().stroke(Color.accentColor, lineWidth: 2.5).padding(-4))
+                    .overlay(alignment: .bottom) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chart.bar.fill").font(.system(size: 8, weight: .bold))
+                            Text("直播中").font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .frame(height: 17)
+                        .background(Color.accentColor, in: Capsule())
+                        .offset(y: 8)
+                    }
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .pointerCursor()
+            .help("正在直播，点击进入直播间")
+        } else {
+            image.overlay(Circle().stroke(Color.primary.opacity(0.1), lineWidth: 1))
         }
     }
 

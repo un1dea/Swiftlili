@@ -63,13 +63,13 @@ struct SearchView: View {
                     Text("搜索你感兴趣的内容")
                         .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(AppTheme.primaryText)
-                    Text("在顶部搜索框输入关键词，可搜索视频或 UP 主")
+                    Text("在顶部搜索框输入关键词，可搜索视频、UP 主或直播间")
                         .font(.system(size: 13.5))
                         .foregroundStyle(AppTheme.secondaryText)
                         .multilineTextAlignment(.center)
                 }
 
-                kindPicker.frame(width: 180)
+                kindPicker.frame(width: 240)
 
                 Button {
                     appState.focusSearch()
@@ -118,7 +118,7 @@ struct SearchView: View {
                 .font(.headline)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            kindPicker.frame(width: 160)
+            kindPicker.frame(width: 220)
         }
         .padding(.horizontal, VideoGridMetrics.horizontalInset)
         .padding(.top, 6)
@@ -126,7 +126,7 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        if appState.submittedSearchKind == .video {
+        if appState.submittedSearchKind != .user {
             ZStack {
                 VideoGrid(
                     videos: model.videos,
@@ -139,8 +139,8 @@ struct SearchView: View {
                     isLoading: model.isLoading,
                     errorMessage: model.errorMessage,
                     emptySymbol: "magnifyingglass",
-                    emptyText: "没有找到相关视频",
-                    retry: { Task { await model.search(appState.submittedSearchText, kind: .video, reset: true) } }
+                    emptyText: appState.submittedSearchKind == .live ? "没有找到相关直播间" : "没有找到相关视频",
+                    retry: { Task { await model.search(appState.submittedSearchText, kind: appState.submittedSearchKind, reset: true) } }
                 )
             }
         } else {

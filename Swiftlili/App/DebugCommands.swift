@@ -132,7 +132,8 @@ enum DebugCommands {
             let c = PlaybackController.shared
             try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) msgs=\(c.danmakuMessages.count) chat=\(LiveChatCenter.shared.chat.items.count) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
-            state.searchText = arg
+            if arg.hasPrefix("live:") { state.searchKind = .live; state.searchText = String(arg.dropFirst(5)) }
+            else { state.searchText = arg }
             state.submitSearch()
         case "user":        // arg: mid
             if let mid = Int64(arg) { state.openUser(mid) }

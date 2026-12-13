@@ -59,6 +59,21 @@ final class SearchViewModel: ObservableObject {
         await performSearch(searchKey, page: 1)
     }
 
+    private static func liveVideo(_ room: SearchLiveRoom) -> Video {
+        func url(_ s: String?) -> URL? {
+            guard let s, !s.isEmpty else { return nil }
+            return URL(string: s.hasPrefix("//") ? "https:\(s)" : s.replacingOccurrences(of: "http://", with: "https://"))
+        }
+        var video = Video(
+            id: "live:\(room.roomid)", title: Formatters.plainTitle(room.title), creator: room.uname,
+            views: room.liveStatus == 0 ? "未开播" : "\(Formatters.count(room.online ?? 0))人气",
+            published: room.areaName ?? "", duration: "直播",
+            thumbnailURL: url(room.cover) ?? url(room.userCover), ownerID: room.uid
+        )
+        video.liveRoomID = room.roomid
+        return video
+    }
+
     private func beginNewSearch(searchKey: String, keyword: String) {
         generation += 1
         activeSearch = searchKey
@@ -94,6 +109,23 @@ final class SearchViewModel: ObservableObject {
                 guard requestGeneration == generation else { return }
                 let known = Set(videos.map(\.id))
                 videos.append(contentsOf: data.videos.map(Video.init).filter { !known.contains($0.id) })
+            case .live:
+                let signedItems = try await WBISigner.shared.sign([
+                    "search_type": "live_room",
+                    "keyword": keyword,
+                    "page": String(page),
+                    "order": "online",
+                    "platform": "pc",
+                    "highlight": "1",
+                    "web_location": "1430654"
+                ])
+                let response = try await APIClient.shared.send(LiveSearchEndpoint(signedItems: signedItems))
+                guard response.code == 0, let data = response.data else {
+                    throw APIError.server(code: response.code, message: response.message)
+                }
+                guard requestGeneration == generation else { return }
+                let known = Set(videos.map(\.id))
+                videos.append(contentsOf: data.rooms.map(Self.liveVideo).filter { !known.contains($0.id) })
             case .user:
                 let signedItems = try await WBISigner.shared.sign([
                     "search_type": "bili_user",

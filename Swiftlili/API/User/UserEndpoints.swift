@@ -219,6 +219,31 @@ struct UserProfile: Decodable, Sendable {
     let sign: String
     let level: Int
     let official: Official?
+    /// 个人直播间（`live_room`）。没有开通直播间时为 nil。
+    let liveRoom: LiveRoom?
+
+    struct LiveRoom: Decodable, Sendable {
+        let roomID: Int64?
+        let isLive: Bool
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            roomID = try? c.decode(Int64.self, forKey: .roomID)
+            // liveStatus: 1 直播中；0 未开播；2 轮播。
+            isLive = ((try? c.decode(Int.self, forKey: .liveStatus)) ?? 0) == 1
+        }
+        private enum CodingKeys: String, CodingKey { case roomID = "roomid", liveStatus }
+    }
+
+    /// 正在直播时的直播间号。
+    var liveRoomID: Int64? {
+        guard let liveRoom, liveRoom.isLive, let id = liveRoom.roomID, id > 0 else { return nil }
+        return id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mid, name, face, sign, level, official
+        case liveRoom = "live_room"
+    }
 
     /// 界面上要显示的认证头衔（无认证时为 nil）。
     var officialRoleTitle: String? {

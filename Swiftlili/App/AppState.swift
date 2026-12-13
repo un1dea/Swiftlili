@@ -3,9 +3,12 @@ import SwiftUI
 enum SearchKind: String, CaseIterable, Identifiable {
     case video
     case user
+    case live
 
     var id: String { rawValue }
-    var title: String { self == .video ? "视频" : "UP主" }
+    var title: String {
+        switch self { case .video: return "视频"; case .user: return "UP主"; case .live: return "直播间" }
+    }
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
