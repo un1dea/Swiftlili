@@ -229,7 +229,7 @@ struct VideoGrid: NSViewRepresentable {
 
         private func open(_ indexPath: IndexPath) {
             guard let video = video(at: indexPath) else { return }
-            if let onOpen = parent.onOpen { onOpen(video) } else { AppState.shared.openVideo(video.bvid) }
+            if let onOpen = parent.onOpen { onOpen(video) } else { AppState.shared.open(video) }
         }
 
         // MARK: Context menu
@@ -244,7 +244,11 @@ struct VideoGrid: NSViewRepresentable {
                 for action in custom(video) { add(action.title, action.handler) }
                 return menu
             }
-            add("打开") { AppState.shared.openVideo(video.bvid) }
+            add("打开") { AppState.shared.open(video) }
+            if video.isLive {
+                if let owner = video.ownerID { add("打开主播主页") { AppState.shared.openUser(owner) } }
+                return menu
+            }
             if parent.context == .watchLater {
                 add("移出稍后再看") { [self] in run(removing: video) { try await VideoActions.removeFromWatchLater(bvid: video.bvid) } }
             } else {

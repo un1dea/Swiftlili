@@ -202,6 +202,11 @@ final class AppState: ObservableObject {
         selection = .video
     }
 
+    /// 打开列表里的一项：直播记录进直播间，其余进视频页。
+    func open(_ video: Video) {
+        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid) }
+    }
+
     func openLiveRoom(_ roomID: Int64) {
         navigationHistory.append(snapshot())
         selectedLiveRoomID = roomID

@@ -17,6 +17,12 @@ final class LibraryViewModel: ObservableObject {
     /// 收藏夹有服务端的 `keyword` 参数，所以搜索框只在历史模式下出现。
     @Published var searchText = ""
 
+    /// 历史记录的类型过滤（对应接口的 `type`）。
+    enum HistoryFilter: String, CaseIterable { case all, archive, live
+        var title: String { switch self { case .all: return "全部"; case .archive: return "视频"; case .live: return "直播" } }
+    }
+    @Published var historyFilter: HistoryFilter = .all
+
     /// 过滤后的列表。无关键词时就是原列表。
     var filteredVideos: [Video] {
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -88,7 +94,8 @@ final class LibraryViewModel: ObservableObject {
             let response = try await APIClient.shared.send(HistoryEndpoint(
                 max: historyMax,
                 viewAt: historyViewAt,
-                business: historyBusiness
+                business: historyBusiness,
+                type: historyFilter.rawValue
             ))
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
@@ -155,6 +162,16 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func historyVideo(_ item: HistoryItem) -> Video? {
+        if item.history.business == "live", let room = item.history.oid {
+            var live = Video(
+                id: "live:\(room)", title: item.title, creator: item.authorName,
+                views: item.liveStatus == 1 ? "直播中" : "未开播",
+                published: Formatters.relativeDate(item.viewAt), duration: "直播",
+                thumbnailURL: secureURL(item.cover), ownerID: item.authorMid
+            )
+            live.liveRoomID = room
+            return live
+        }
         guard item.history.business == "archive", let bvid = item.history.bvid else { return nil }
         return Video(
             id: bvid,

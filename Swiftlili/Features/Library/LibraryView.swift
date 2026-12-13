@@ -35,6 +35,7 @@ struct LibraryView: View {
         .background(AppTheme.background)
         .task { await model.load(user: appState.user) }
         .onChange(of: appState.refreshTick) { _ in Task { await model.load(user: appState.user) } }
+        .onChange(of: model.historyFilter) { _ in Task { await model.load(user: appState.user) } }
         .onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }
     }
 
@@ -42,7 +43,12 @@ struct LibraryView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            if model.mode == .history { historySearchField }
+            if model.mode == .history {
+                FullWidthSegmented(options: LibraryViewModel.HistoryFilter.allCases.map { ($0.title, $0) },
+                                   selection: $model.historyFilter, height: 24, fontSize: 12)
+                    .frame(width: 180)
+                historySearchField
+            }
             if !model.folders.isEmpty {
                 Picker("收藏夹", selection: $model.selectedFolderID) {
                     ForEach(model.folders) { Text("\($0.title)（\($0.mediaCount)）").tag(Optional($0.id)) }

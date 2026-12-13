@@ -12,6 +12,9 @@ struct Video: Identifiable, Hashable {
     /// 弹幕数 / 评论数（带单位的展示文字；接口没给就是空串）。
     var danmaku = ""
     var comments = ""
+    /// 直播间号：不为空表示这是一条直播（历史记录里的直播），`id` 形如 `live:<房间号>`。
+    var liveRoomID: Int64?
+    var isLive: Bool { liveRoomID != nil }
     var bvid: String { id }
 
     init(_ api: APIVideo) {

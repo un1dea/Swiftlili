@@ -5,13 +5,16 @@ struct HistoryEndpoint: BiliEndpoint {
     var max: Int64 = 0
     var viewAt: Int = 0
     var business = ""
+    /// 类型过滤：archive 视频 / live 直播 / all 全部。
+    var type = "all"
     let host = "api.bilibili.com"
     let path = "/x/web-interface/history/cursor"
     var queryItems: [URLQueryItem] {
         [
             .init(name: "max", value: String(max)),
             .init(name: "view_at", value: String(viewAt)),
-            .init(name: "business", value: business)
+            .init(name: "business", value: business),
+            .init(name: "type", value: type)
         ]
     }
 }
@@ -160,11 +163,14 @@ struct HistoryPayload: Decodable, Sendable {
     let list: [HistoryItem]
 }
 struct HistoryItem: Decodable, Sendable {
-    struct Identity: Decodable, Sendable { let bvid: String?; let business: String }
+    struct Identity: Decodable, Sendable { let bvid: String?; let business: String; let oid: Int64? }
     let title: String; let cover: String; let authorName: String; let authorMid: Int64
     let duration: Int; let progress: Int; let viewAt: Int; let history: Identity
+    /// 直播记录：1 直播中，0 未开播，2 轮播。
+    let liveStatus: Int?
     enum CodingKeys: String, CodingKey {
         case title, cover, duration, progress, history
+        case liveStatus = "live_status"
         case authorName = "author_name"; case authorMid = "author_mid"; case viewAt = "view_at"
     }
 }
