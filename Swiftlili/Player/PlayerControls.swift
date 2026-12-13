@@ -63,21 +63,30 @@ struct PlayerControls: View {
     // MARK: 按钮行
 
     private var buttonRow: some View {
-        ZStack {
-            HStack(spacing: 12) {
-                iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
-                           help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
-                VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
-                Spacer(minLength: 0)
-                qualityMenu
-                if !controller.isLive { speedMenu }
-                iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                           help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
+        GeometryReader { geo in
+            // 宽度够：弹幕组居中于整条控制栏；不够：改为夹在左右按钮之间，输入框随剩余空间收缩，避免与右侧按钮重叠。
+            let roomy = geo.size.width >= 680
+            ZStack {
+                HStack(spacing: 12) {
+                    iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
+                               help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
+                    VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
+                    if roomy || controller.isLive {
+                        Spacer(minLength: 0)
+                    } else {
+                        HStack(spacing: 8) { danmakuGroup(compact: true) }
+                            .frame(maxWidth: .infinity)
+                    }
+                    qualityMenu
+                    if !controller.isLive { speedMenu }
+                    iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                               help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
+                }
+                if roomy && !controller.isLive {
+                    HStack(spacing: 12) { danmakuGroup(compact: false) }
+                }
             }
-            // 弹幕组直接居中于整条控制栏。
-            if !controller.isLive {
-                HStack(spacing: 12) { danmakuGroup }
-            }
+            .frame(height: geo.size.height)
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
@@ -87,19 +96,19 @@ struct PlayerControls: View {
 
     // MARK: 弹幕：开关 · 发送框 · 设置
 
-    @ViewBuilder private var danmakuGroup: some View {
+    @ViewBuilder private func danmakuGroup(compact: Bool) -> some View {
         iconButton(controller.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
                    help: controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）") { controller.danmakuEnabled.toggle() }
 
         if controller.danmakuEnabled {
-            sendField
+            sendField(compact: compact)
             iconButton("slider.horizontal.3", help: "弹幕设置") { isShowingDanmakuSettings.toggle() }
                 .popover(isPresented: $isShowingDanmakuSettings, arrowEdge: .top) { DanmakuSettingsPopover(controller: controller) }
         }
     }
 
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
-    private var sendField: some View {
+    private func sendField(compact: Bool) -> some View {
         HStack(spacing: 6) {
             TextField(controller.canSendDanmaku ? (appState.user == nil ? "登录后发弹幕" : "发个弹幕…") : "暂不可发送",
                       text: $draft)
@@ -112,9 +121,12 @@ struct PlayerControls: View {
             if isSending {
                 ProgressView().controlSize(.small)
             } else if !draft.isEmpty {
-                Text("\(draft.count)/100")
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(draft.count > 100 ? .red : .secondary)
+                if !compact || draft.count > 100 {
+                    Text("\(draft.count)/100")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(draft.count > 100 ? .red : .secondary)
+                        .lineLimit(1).fixedSize()
+                }
                 Button { send() } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 16))
                 }
@@ -123,7 +135,7 @@ struct PlayerControls: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(minWidth: 120, idealWidth: 220, maxWidth: 260, minHeight: 28, maxHeight: 28)
+        .frame(minWidth: compact ? 56 : 120, idealWidth: 220, maxWidth: compact ? .infinity : 260, minHeight: 28, maxHeight: 28)
         .background(Color.white.opacity(fieldFocused ? 0.16 : 0.10), in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(sendError == nil ? 0.0 : 0.6), lineWidth: 1))
         .help(sendError ?? "")
