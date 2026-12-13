@@ -146,11 +146,36 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        fixLegacySidebarInset()
         if isRestoringLayout {
             // 窗口第一次排版完之后，恢复上次拖出来的侧栏宽度。
             DispatchQueue.main.async { [weak self] in self?.restoreLayout() }
         }
     }
+
+    // MARK: macOS 12：侧栏顶部与红绿灯重叠
+
+    /// macOS 12 上，侧栏里的列表窗口刚打开时拿不到标题栏的安全区（进出一次全屏后系统才重新算对），
+    /// 第一行会压在红绿灯下面。这里按"标题栏实际高度"补一个附加安全区，并且每次都按差值重算，
+    /// 所以系统自己算对之后不会出现双倍留白。macOS 13+ 不需要。
+    private func fixLegacySidebarInset() {
+        guard #unavailable(macOS 13.0) else { return }
+        let apply: () -> Void = { [weak self] in
+            guard let self, let sidebar = self.sidebarItem?.viewController else { return }
+            let titlebar = max(0, self.window.frame.height - self.window.contentLayoutRect.height)
+            let extra = sidebar.view.additionalSafeAreaInsets.top
+            let system = max(0, sidebar.view.safeAreaInsets.top - extra)
+            let needed = max(0, titlebar - system)
+            if abs(needed - extra) > 0.5 { sidebar.view.additionalSafeAreaInsets = NSEdgeInsets(top: needed, left: 0, bottom: 0, right: 0) }
+        }
+        apply()
+        DispatchQueue.main.async(execute: apply)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: apply)
+    }
+
+    func windowDidResize(_ notification: Notification) { fixLegacySidebarInset() }
+    func windowDidEnterFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
+    func windowDidExitFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
 
     // MARK: 视频全屏：两侧栏无动画收起，画面铺满
 
