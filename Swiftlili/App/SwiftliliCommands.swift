@@ -15,6 +15,11 @@ struct SwiftliliCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(appState.selection != .video && appState.selection != .liveRoom)
         }
+        // 显式提供「退出」：macOS 12 上只有 `Settings` 场景时，系统不一定替我们生成带 ⌘Q 的退出项。
+        CommandGroup(replacing: .appTermination) {
+            Button("退出 Swiftlili") { NSApp.terminate(nil) }
+                .keyboardShortcut("q", modifiers: .command)
+        }
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { MainWindowController.shared?.showSettings() }
                 .keyboardShortcut(",", modifiers: .command)

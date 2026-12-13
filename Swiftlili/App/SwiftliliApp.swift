@@ -16,7 +16,18 @@ struct SwiftliliApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var quitMonitor: Any?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 兜底：菜单里的 ⌘Q 在某些系统（macOS 12）上没响应时，直接处理这个组合键。
+        quitMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "q" {
+                NSApp.terminate(nil)
+                return nil
+            }
+            return event
+        }
         MainActor.assumeIsolated {
             MainWindowController.shared = MainWindowController(appState: .shared, settings: .shared)
             MainWindowController.shared.show()
