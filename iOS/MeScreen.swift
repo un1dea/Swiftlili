@@ -40,6 +40,8 @@ private final class MobileLibraryModel: ObservableObject {
     @Published private(set) var favoriteVideos: [Video] = []
     @Published private(set) var folders: [FavoriteFolder] = []
     @Published var selectedFolderID: Int64?
+    /// 历史记录类型筛选：all 全部 / archive 视频 / live 直播。
+    @Published private(set) var historyFilter = "all"
 
     @Published private(set) var loadingTabs: Set<MeLibraryTab> = []
     @Published private(set) var loadingMoreTabs: Set<MeLibraryTab> = []
@@ -63,6 +65,12 @@ private final class MobileLibraryModel: ObservableObject {
     func ensureLoaded(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
         guard !loadedTabs.contains(tab), !loadingTabs.contains(tab) else { return }
         await reload(tab, user: user)
+    }
+
+    func selectHistoryFilter(_ filter: String, user: AuthenticatedUser) async {
+        guard historyFilter != filter else { return }
+        historyFilter = filter
+        await reload(.history, user: user)
     }
 
     func selectFolder(_ folderID: Int64, user: AuthenticatedUser) async {
@@ -150,12 +158,22 @@ private final class MobileLibraryModel: ObservableObject {
     private func fetchHistoryPage() async throws {
         let oldMax = historyMax, oldViewAt = historyViewAt, oldBiz = historyBusiness
         let resp = try await APIClient.shared.send(HistoryEndpoint(
-            max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: "archive"
+            max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: historyFilter
         ))
         guard resp.code == 0, let data = resp.data else {
             throw APIError.server(code: resp.code, message: resp.message)
         }
         let mapped = data.list.compactMap { item -> Video? in
+            // 直播记录：点开进直播间。
+            if item.history.business == "live", let room = item.history.oid {
+                var live = Video(
+                    id: "live:\(room)", title: item.title, creator: item.authorName,
+                    views: item.liveStatus == 1 ? "直播中" : "未开播",
+                    published: Formatters.relativeDate(item.viewAt), duration: "直播",
+                    thumbnailURL: secureURL(item.cover), ownerID: item.authorMid)
+                live.liveRoomID = room
+                return live
+            }
             guard let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
             let progressText = item.progress < 0 ? "已看完" : (item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : "")
             return Video(
@@ -274,6 +292,7 @@ private struct ProfileView: View {
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }
+            if tab == .history { historyFilterStrip }
             if isLoading && videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -356,6 +375,25 @@ private struct ProfileView: View {
         .padding(.leading, max(16, 12 + sidebarInset))
         .padding(.trailing, 12)
         .padding(.top, 6)
+    }
+
+    private var historyFilterStrip: some View {
+        HStack(spacing: 8) {
+            ForEach([("all", "全部"), ("archive", "视频"), ("live", "直播")], id: \.0) { item in
+                let active = library.historyFilter == item.0
+                Button { Task { await library.selectHistoryFilter(item.0, user: user) } } label: {
+                    Text(item.1)
+                        .font(.footnote.weight(active ? .semibold : .regular))
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(active ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
+                        .foregroundStyle(active ? Color.white : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
     private var folderStrip: some View {
