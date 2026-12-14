@@ -150,6 +150,15 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
             guard let split = parent as? UISplitViewController else { return }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
+            // 用户在侧栏里点"收起"再点"展开"时，系统会把显示模式改成"侧栏推着内容走"
+            // （oneBesideSecondary）。浮层模式下把它纠正回"侧栏浮在内容上"。
+            if overlay {
+                if split.preferredDisplayMode == .oneBesideSecondary || split.displayMode == .oneBesideSecondary {
+                    split.preferredDisplayMode = .oneOverSecondary
+                }
+            } else if split.preferredDisplayMode == .oneOverSecondary {
+                split.preferredDisplayMode = .automatic
+            }
         }
     }
 
