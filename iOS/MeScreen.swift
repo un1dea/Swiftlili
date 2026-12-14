@@ -293,7 +293,7 @@ private struct ProfileView: View {
         let error = library.errors[tab]
 
         return ScrollView {
-            Color.clear.frame(height: 98 + SafeInsets.top)
+            Color.clear.frame(height: 90 + SafeInsets.top)
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }
@@ -407,8 +407,9 @@ private struct ProfileView: View {
             .accessibilityLabel("筛选")
         }
         .padding(.horizontal, 14)
-        // 行内文字上下各约 10pt 空隙：和其它页「控件到内容 10pt」一致（网格自带的 8pt 已计入）。
-        .padding(.bottom, -6)
+        // ScrollView 子视图之间有系统默认 8pt，网格自带 8pt：这里抵掉，让行内文字上下各约 10pt。
+        .padding(.top, -2)
+        .padding(.bottom, -15)
     }
 
     private var historyFilterStrip: some View {

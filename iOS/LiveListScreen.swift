@@ -98,7 +98,7 @@ struct LiveListScreen: View {
                 .padding(.horizontal, 14)
             }
             // 与全局规则一致：上一层悬浮控件到这一行 10pt，这一行到网格 10pt（网格自带 8pt，再补 2pt）。
-            .padding(.top, 10).padding(.bottom, 2)
+            .padding(.top, 8).padding(.bottom, -6)
             VideoGridView(videos: model.rooms.map(MobileLiveModel.card(for:))) { video in
                 if let room = model.rooms.first(where: { $0.roomID == video.liveRoomID }) {
                     Task { await model.loadMoreIfNeeded(current: room) }
@@ -137,7 +137,7 @@ struct PopularLiveScreen: View {
     @StateObject private var progress = PagerProgress()
 
     var body: some View {
-        let inset = SafeInsets.top + 46
+        let inset = SafeInsets.top + 38
         ZStack(alignment: .top) {
             PagerRepresentable(
                 pages: [

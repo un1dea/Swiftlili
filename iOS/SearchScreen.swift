@@ -567,7 +567,7 @@ struct SearchScreen: View {
 
     private var videoResultsScroll: some View {
         ScrollView {
-            Color.clear.frame(height: 100 + SafeInsets.top)
+            Color.clear.frame(height: 92 + SafeInsets.top)
             if model.isLoadingVideos && model.videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -592,7 +592,7 @@ struct SearchScreen: View {
 
     private var liveResultsScroll: some View {
         ScrollView {
-            Color.clear.frame(height: 100 + SafeInsets.top)
+            Color.clear.frame(height: 92 + SafeInsets.top)
             if model.isLoadingLive && model.liveRooms.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 50)
             } else if let error = model.liveError, model.liveRooms.isEmpty {
@@ -614,7 +614,7 @@ struct SearchScreen: View {
     private var userResultsScroll: some View {
         let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
         return ScrollView {
-            Color.clear.frame(height: 100 + SafeInsets.top)
+            Color.clear.frame(height: 92 + SafeInsets.top)
             if model.isLoadingUsers && model.users.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -634,7 +634,7 @@ struct SearchScreen: View {
                             }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 loadMoreFooter(isLoadingMore: model.isLoadingMoreUsers, hasMore: model.hasMoreUsers)
             }
