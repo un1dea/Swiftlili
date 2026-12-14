@@ -4,8 +4,15 @@ import SwiftliliKit
 enum MobileSearchScope: Int, CaseIterable, Identifiable {
     case video = 0
     case user = 1
+    case live = 2
     var id: Int { rawValue }
-    var title: String { self == .video ? "视频" : "UP 主" }
+    var title: String {
+        switch self {
+        case .video: "视频"
+        case .user: "UP 主"
+        case .live: "直播间"
+        }
+    }
 }
 
 @MainActor
@@ -28,6 +35,14 @@ final class SearchModel: ObservableObject {
     @Published var hasMoreUsers = true
     @Published var userError: String?
     @Published private(set) var hasLoadedUsers = false
+
+    @Published var liveRooms: [Video] = []
+    @Published var isLoadingLive = false
+    @Published var isLoadingMoreLive = false
+    @Published var hasMoreLive = true
+    @Published var liveError: String?
+    @Published private(set) var hasLoadedLive = false
+    private var livePage = 0
 
     private var videoPage = 0
     private var userPage = 0
@@ -78,11 +93,11 @@ final class SearchModel: ObservableObject {
 
         generation += 1
         activeQuery = trimmed
-        videos = []; users = []
-        videoPage = 0; userPage = 0
-        hasMoreVideos = true; hasMoreUsers = true
-        videoError = nil; userError = nil
-        hasLoadedVideos = false; hasLoadedUsers = false
+        videos = []; users = []; liveRooms = []
+        videoPage = 0; userPage = 0; livePage = 0
+        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true
+        videoError = nil; userError = nil; liveError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false
         hasSearched = true
 
         await ensureLoaded(scope: initialScope)
@@ -97,6 +112,9 @@ final class SearchModel: ObservableObject {
         case .user:
             guard !hasLoadedUsers, !isLoadingUsers else { return }
             await loadUserPage(1, generation: generation)
+        case .live:
+            guard !hasLoadedLive, !isLoadingLive else { return }
+            await loadLivePage(1, generation: generation)
         }
     }
 
@@ -109,7 +127,15 @@ final class SearchModel: ObservableObject {
         case .user:
             userError = nil
             await loadUserPage(1, generation: generation)
+        case .live:
+            liveError = nil
+            await loadLivePage(1, generation: generation)
         }
+    }
+
+    func loadMoreLiveIfNeeded() async {
+        guard hasSearched, hasMoreLive, !isLoadingLive, !isLoadingMoreLive, !activeQuery.isEmpty else { return }
+        await loadLivePage(livePage + 1, generation: generation)
     }
 
     func loadMoreVideosIfNeeded() async {
@@ -127,14 +153,15 @@ final class SearchModel: ObservableObject {
         suggestionTask?.cancel()
         suggestions = []
         activeQuery = ""
-        videos = []; users = []
-        videoPage = 0; userPage = 0
-        hasMoreVideos = true; hasMoreUsers = true
-        videoError = nil; userError = nil
-        hasLoadedVideos = false; hasLoadedUsers = false
+        videos = []; users = []; liveRooms = []
+        videoPage = 0; userPage = 0; livePage = 0
+        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true
+        videoError = nil; userError = nil; liveError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false
         hasSearched = false
         isLoadingVideos = false; isLoadingMoreVideos = false
         isLoadingUsers = false; isLoadingMoreUsers = false
+        isLoadingLive = false; isLoadingMoreLive = false
     }
 
     func removeHistory(_ item: String) {
@@ -181,6 +208,51 @@ final class SearchModel: ObservableObject {
             if targetPage == 1 { videoError = error.localizedDescription }
             hasMoreVideos = false
         }
+    }
+
+    private func loadLivePage(_ targetPage: Int, generation reqGen: Int) async {
+        if targetPage == 1 { isLoadingLive = true } else { isLoadingMoreLive = true }
+        defer {
+            if reqGen == generation { isLoadingLive = false; isLoadingMoreLive = false }
+        }
+        do {
+            let signedItems = try await WBISigner.shared.sign([
+                "search_type": "live_room", "keyword": activeQuery, "page": String(targetPage),
+                "order": "online", "platform": "pc", "highlight": "1", "web_location": "1430654"
+            ])
+            let response = try await APIClient.shared.send(LiveSearchEndpoint(signedItems: signedItems))
+            guard reqGen == generation else { return }
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let known = Set(liveRooms.map(\.id))
+            let fresh = data.rooms.map(Self.liveCard).filter { !known.contains($0.id) }
+            liveRooms.append(contentsOf: fresh)
+            livePage = targetPage
+            hasLoadedLive = true
+            hasMoreLive = !data.rooms.isEmpty && !fresh.isEmpty
+        } catch is CancellationError {
+        } catch {
+            guard reqGen == generation else { return }
+            if targetPage == 1 { liveError = error.localizedDescription }
+            hasMoreLive = false
+        }
+    }
+
+    /// 搜索到的直播间 → 视频卡（带 `liveRoomID`，点开进直播间）。
+    private static func liveCard(_ room: SearchLiveRoom) -> Video {
+        let cover = (room.userCover.flatMap { $0.isEmpty ? nil : $0 } ?? room.cover).flatMap(LiveURL.secure)
+        var video = Video(
+            id: "live:\(room.roomid)",
+            title: Formatters.plainTitle(room.title),
+            creator: Formatters.plainTitle(room.uname),
+            views: room.liveStatus == 1 ? "\(Formatters.count(room.online ?? 0))人气" : "未开播",
+            published: Formatters.plainTitle(room.areaName ?? ""),
+            duration: "直播",
+            thumbnailURL: cover,
+            ownerID: room.uid)
+        video.liveRoomID = room.roomid
+        return video
     }
 
     private func loadUserPage(_ targetPage: Int, generation reqGen: Int) async {
@@ -255,7 +327,8 @@ struct SearchScreen: View {
                 PagerRepresentable(
                     pages: [
                         AnyView(videoResultsScroll.environment(\.openVideo, openVideo)),
-                        AnyView(userResultsScroll)
+                        AnyView(userResultsScroll),
+                        AnyView(liveResultsScroll.environment(\.openVideo, openVideo))
                     ],
                     selection: $scopeIndex,
                     progress: scopeProgress
@@ -270,6 +343,15 @@ struct SearchScreen: View {
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .toolbar(.hidden, for: .navigationBar)
+        #if DEBUG
+        .onAppear {
+            // 调试：`-debugSearch 关键词 [scope序号]`
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-debugSearch"), args.indices.contains(i + 1) else { return }
+            if args.indices.contains(i + 2), let n = Int(args[i + 2]) { scopeIndex = n }
+            submit(args[i + 1])
+        }
+        #endif
         .onChange(of: text) { newValue in
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -493,6 +575,27 @@ struct SearchScreen: View {
                     }
                 }
                 loadMoreFooter(isLoadingMore: model.isLoadingMoreVideos, hasMore: model.hasMoreVideos)
+            }
+            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isFocused = false; dismissKeyboard() }
+    }
+
+    private var liveResultsScroll: some View {
+        ScrollView {
+            Color.clear.frame(height: 106 + SafeInsets.top)
+            if model.isLoadingLive && model.liveRooms.isEmpty {
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 50)
+            } else if let error = model.liveError, model.liveRooms.isEmpty {
+                errorView(error) { Task { await model.retry(scope: .live) } }
+            } else if model.hasLoadedLive, model.liveRooms.isEmpty {
+                emptyResultView("没有找到与「\(model.activeQuery)」相关的直播间")
+            } else {
+                VideoGridView(videos: model.liveRooms) { video in
+                    if video.id == model.liveRooms.last?.id { Task { await model.loadMoreLiveIfNeeded() } }
+                }
+                loadMoreFooter(isLoadingMore: model.isLoadingMoreLive, hasMore: model.hasMoreLive)
             }
             Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
         }
