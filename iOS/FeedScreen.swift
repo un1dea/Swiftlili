@@ -58,11 +58,7 @@ struct VideoCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Color.secondary.opacity(0.12)
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay {
-                    AsyncImage(url: video.thumbnailURL) { phase in
-                        if let image = phase.image { image.resizable().scaledToFill() }
-                    }
-                }
+                .overlay { CachedImage(url: video.thumbnailURL) }
                 .overlay(alignment: .bottomTrailing) {
                     if !video.duration.isEmpty {
                         Text(video.duration)

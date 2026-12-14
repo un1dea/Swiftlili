@@ -147,3 +147,47 @@ final class TrackingSegmentedControl: UISegmentedControl, UIGestureRecognizerDel
 func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
+
+/// 液态玻璃胶囊（功能层控件专用，遵循 `liquid-glass.md`：iOS 26 用 `.glassEffect`，低版本回退毛玻璃）。
+struct FloatingGlassCapsule: ViewModifier {
+    var interactive: Bool = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+        }
+    }
+}
+
+/// 液态玻璃圆角浮层（用于居中提示等悬浮功能层元素）。
+struct FloatingGlassRounded: ViewModifier {
+    var cornerRadius: CGFloat = 16
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.1)))
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        }
+    }
+}
+
+/// 吸顶毛玻璃功能栏背景（内容滚过其下方时透出柔和模糊，替代纯色白底）。
+struct FrostedBarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+            }
+    }
+}

@@ -414,19 +414,15 @@ struct VideoScreen: View {
                     .clipped()
                     .offset(y: top)
 
-                // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）：屏幕居中醒目展示。
+                // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）：屏幕居中液态玻璃卡片。
                 if let toastText {
                     Text(toastText)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(.black.opacity(0.84))
-                                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-                        )
+                        .modifier(FloatingGlassRounded(cornerRadius: 16))
                         .padding(.horizontal, 32)
                         .frame(width: W, height: H, alignment: .center)
                         .allowsHitTesting(false)
@@ -726,7 +722,7 @@ struct VideoScreen: View {
             Text(model.detail?.title ?? video.title).font(.title3.weight(.semibold))
             HStack(spacing: 8) {
                 if let face = model.detail.flatMap({ URL(string: $0.owner.face.replacingOccurrences(of: "http://", with: "https://")) }) {
-                    AsyncImage(url: face) { $0.resizable().scaledToFill() } placeholder: { Color.secondary.opacity(0.2) }
+                    CachedImage(url: face, placeholder: Color.secondary.opacity(0.2))
                         .frame(width: 28, height: 28).clipShape(Circle())
                 }
                 Text(model.detail?.owner.name ?? video.creator).font(.subheadline)

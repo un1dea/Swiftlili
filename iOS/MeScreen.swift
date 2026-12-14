@@ -209,64 +209,66 @@ private struct ProfileView: View {
     @State private var showLogoutConfirm = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            profileHeader
-            BiliSegmentedPicker(
-                items: MeLibraryTab.allCases,
-                title: \.rawValue,
-                selection: Binding(
-                    get: { library.tab },
-                    set: { next in Task { await library.switchTab(next, user: user) } }
-                )
-            )
-            .frame(height: 32)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-
-            if library.tab == .favorites, !library.folders.isEmpty {
-                folderStrip
-            }
-
-            ScrollView {
-                if library.isLoading && library.videos.isEmpty {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
-                } else if let error = library.errorMessage, library.videos.isEmpty {
-                    VStack(spacing: 10) {
-                        Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("重试") { Task { await library.reload(user: user) } }.buttonStyle(.bordered)
-                    }
+        ScrollView {
+            if library.isLoading && library.videos.isEmpty {
+                ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.top, 60)
-                    .padding(.horizontal, 24)
-                } else if library.videos.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: emptyIcon)
-                            .font(.system(size: 32, weight: .light))
-                            .foregroundStyle(.tertiary)
-                        Text(emptyText)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 70)
-                } else {
-                    VideoGridView(videos: library.videos) { video in
-                        Task { await library.loadMoreIfNeeded(current: video, user: user) }
-                    }
-                    if library.isLoadingMore {
-                        ProgressView().padding(20)
-                    } else if !library.hasMore {
-                        Text("没有更多了")
-                            .font(.footnote)
-                            .foregroundStyle(.tertiary)
-                            .padding(20)
-                    }
+            } else if let error = library.errorMessage, library.videos.isEmpty {
+                VStack(spacing: 10) {
+                    Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("重试") { Task { await library.reload(user: user) } }.buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 60)
+                .padding(.horizontal, 24)
+            } else if library.videos.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: emptyIcon)
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text(emptyText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 70)
+            } else {
+                VideoGridView(videos: library.videos) { video in
+                    Task { await library.loadMoreIfNeeded(current: video, user: user) }
+                }
+                if library.isLoadingMore {
+                    ProgressView().padding(20)
+                } else if !library.hasMore {
+                    Text("没有更多了")
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                        .padding(20)
                 }
             }
-            .refreshable { await library.reload(user: user) }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                profileHeader
+                BiliSegmentedPicker(
+                    items: MeLibraryTab.allCases,
+                    title: \.rawValue,
+                    selection: Binding(
+                        get: { library.tab },
+                        set: { next in Task { await library.switchTab(next, user: user) } }
+                    )
+                )
+                .frame(height: 32)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+
+                if library.tab == .favorites, !library.folders.isEmpty {
+                    folderStrip
+                }
+            }
+            .modifier(FrostedBarBackground())
+        }
+        .refreshable { await library.reload(user: user) }
         .background(Color(.systemBackground))
         .task { await library.loadInitialIfNeeded(user: user) }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
@@ -277,11 +279,9 @@ private struct ProfileView: View {
 
     private var profileHeader: some View {
         HStack(spacing: 12) {
-            AsyncImage(url: user.avatarURL) { phase in
-                if let img = phase.image { img.resizable().scaledToFill() } else { Color.secondary.opacity(0.2) }
-            }
-            .frame(width: 52, height: 52)
-            .clipShape(Circle())
+            CachedImage(url: user.avatarURL, placeholder: Color.secondary.opacity(0.2))
+                .frame(width: 52, height: 52)
+                .clipShape(Circle())
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(user.name)

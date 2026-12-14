@@ -186,7 +186,51 @@ struct DynamicScreen: View {
     }
 
     private var feedView: some View {
-        VStack(spacing: 0) {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                if model.isLoading && model.items.isEmpty {
+                    ProgressView().padding(.top, 60)
+                } else if let error = model.errorMessage, model.items.isEmpty {
+                    VStack(spacing: 10) {
+                        Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
+                    }
+                    .padding(.top, 60)
+                } else if model.filteredItems.isEmpty {
+                    Text(model.filter == .video ? "暂无视频动态" : "暂无动态")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 70)
+                } else {
+                    ForEach(model.filteredItems) { item in
+                        DynamicCardView(
+                            item: item,
+                            isLiked: model.isLiked(item),
+                            likeCount: model.likeCount(item),
+                            isWorking: model.workingIDs.contains(item.id),
+                            onLike: { Task { await model.toggleLike(item) } },
+                            onOpenVideo: openVideo
+                        )
+                        .onAppear {
+                            Task { await model.loadMoreIfNeeded(current: item) }
+                        }
+                    }
+                    if model.isLoadingMore {
+                        ProgressView().padding(20)
+                    } else if !model.hasMore {
+                        Text("没有更多动态了")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                            .padding(20)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
             HStack {
                 BiliSegmentedPicker(
                     items: DynamicFeedFilter.allCases,
@@ -199,55 +243,11 @@ struct DynamicScreen: View {
             .padding(.leading, max(16, 12 + sidebarInset))
             .padding(.trailing, 16)
             .padding(.top, 10)
-            .padding(.bottom, 8)
-
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if model.isLoading && model.items.isEmpty {
-                        ProgressView().padding(.top, 60)
-                    } else if let error = model.errorMessage, model.items.isEmpty {
-                        VStack(spacing: 10) {
-                            Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
-                        }
-                        .padding(.top, 60)
-                    } else if model.filteredItems.isEmpty {
-                        Text(model.filter == .video ? "暂无视频动态" : "暂无动态")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 70)
-                    } else {
-                        ForEach(model.filteredItems) { item in
-                            DynamicCardView(
-                                item: item,
-                                isLiked: model.isLiked(item),
-                                likeCount: model.likeCount(item),
-                                isWorking: model.workingIDs.contains(item.id),
-                                onLike: { Task { await model.toggleLike(item) } },
-                                onOpenVideo: openVideo
-                            )
-                            .onAppear {
-                                Task { await model.loadMoreIfNeeded(current: item) }
-                            }
-                        }
-                        if model.isLoadingMore {
-                            ProgressView().padding(20)
-                        } else if !model.hasMore {
-                            Text("没有更多动态了")
-                                .font(.footnote)
-                                .foregroundStyle(.tertiary)
-                                .padding(20)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-            }
-            .refreshable { await model.refresh() }
-            .task { await model.loadInitialIfNeeded() }
+            .padding(.bottom, 10)
+            .modifier(FrostedBarBackground())
         }
+        .refreshable { await model.refresh() }
+        .task { await model.loadInitialIfNeeded() }
     }
 }
 
@@ -367,11 +367,7 @@ private struct DynamicCardView: View {
                 ZStack(alignment: .bottomTrailing) {
                     Color.secondary.opacity(0.14)
                         .aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay {
-                            AsyncImage(url: secureURL(archive.cover)) { phase in
-                                if let img = phase.image { img.resizable().scaledToFill() }
-                            }
-                        }
+                        .overlay { CachedImage(url: secureURL(archive.cover)) }
                         .clipped()
                     if !archive.durationText.isEmpty {
                         Text(archive.durationText)
@@ -408,11 +404,7 @@ private struct DynamicCardView: View {
             ForEach(Array(urls.prefix(9).enumerated()), id: \.offset) { _, url in
                 Color.secondary.opacity(0.12)
                     .aspectRatio(urls.count == 1 ? 16 / 9 : 1, contentMode: .fit)
-                    .overlay {
-                        AsyncImage(url: url) { phase in
-                            if let img = phase.image { img.resizable().scaledToFill() }
-                        }
-                    }
+                    .overlay { CachedImage(url: url) }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }

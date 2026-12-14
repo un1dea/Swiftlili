@@ -200,9 +200,7 @@ struct SearchScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            searchHeader
-
+        Group {
             if showingSuggestions {
                 suggestionsList
             } else if !model.hasSearched {
@@ -210,6 +208,9 @@ struct SearchScreen: View {
             } else {
                 resultsView
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchHeader
         }
         .background(Color(.systemBackground))
         .toolbar(.hidden, for: .navigationBar)
@@ -257,7 +258,7 @@ struct SearchScreen: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 44)
-                .background(Color(.secondarySystemFill), in: Capsule())
+                .modifier(FloatingGlassCapsule(interactive: true))
 
                 if isFocused || model.hasSearched {
                     Button("取消") {
@@ -297,7 +298,8 @@ struct SearchScreen: View {
                 .padding(.bottom, 4)
             }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
+        .modifier(FrostedBarBackground())
     }
 
     // MARK: - 实时联想列表
@@ -533,11 +535,9 @@ private struct SearchUserCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AsyncImage(url: avatarURL) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() } else { Color.secondary.opacity(0.15) }
-            }
-            .frame(width: 52, height: 52)
-            .clipShape(Circle())
+            CachedImage(url: avatarURL, placeholder: Color.secondary.opacity(0.15))
+                .frame(width: 52, height: 52)
+                .clipShape(Circle())
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(Formatters.plainTitle(user.uname))

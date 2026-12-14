@@ -36,7 +36,7 @@ private struct RelatedRow: View {
         HStack(alignment: .top, spacing: 10) {
             Color.secondary.opacity(0.12)
                 .frame(width: 150, height: 84)
-                .overlay { AsyncImage(url: video.thumbnailURL) { $0.image?.resizable().scaledToFill() } }
+                .overlay { CachedImage(url: video.thumbnailURL) }
                 .overlay(alignment: .bottomTrailing) {
                     if !video.duration.isEmpty {
                         Text(video.duration).font(.caption2.monospacedDigit().weight(.medium)).foregroundStyle(.white)

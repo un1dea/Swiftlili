@@ -305,11 +305,9 @@ struct CommentRowView: View {
         let columns = [GridItem(.adaptive(minimum: 90, maximum: 140), spacing: 6)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
             ForEach(comment.content.pictures) { picture in
-                AsyncImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://"))) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.secondary.opacity(0.12) }
-                }
-                .frame(height: 100).clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")))
+                    .frame(height: 100).clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
     }
@@ -487,8 +485,7 @@ private extension UIImage {
 
 @ViewBuilder
 func avatar(_ urlString: String, size: CGFloat) -> some View {
-    AsyncImage(url: URL(string: urlString.replacingOccurrences(of: "http://", with: "https://"))) { phase in
-        if let image = phase.image { image.resizable().scaledToFill() } else { Color.secondary.opacity(0.2) }
-    }
-    .frame(width: size, height: size).clipShape(Circle())
+    CachedImage(url: URL(string: urlString.replacingOccurrences(of: "http://", with: "https://")),
+                placeholder: Color.secondary.opacity(0.2))
+        .frame(width: size, height: size).clipShape(Circle())
 }

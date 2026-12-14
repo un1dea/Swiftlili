@@ -59,9 +59,9 @@ struct TabSwitcher: View {
                 }
                 .padding(.horizontal, inset)
             }
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .modifier(FloatingGlassCapsule())
         }
-        .frame(height: 34)
+        .frame(height: 36)
         .accessibilityElement(children: .contain)
     }
 }
@@ -251,8 +251,8 @@ private struct StickyTabBarWrapper: View {
     var body: some View {
         TabSwitcher(titles: titles, progress: state.progress, onSelect: onSelect)
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(.systemBackground))
+            .padding(.vertical, 7)
+            .modifier(FrostedBarBackground())
     }
 }
 
