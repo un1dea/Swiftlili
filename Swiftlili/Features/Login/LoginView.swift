@@ -18,6 +18,7 @@ struct LoginView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if sms.captcha == nil {
             VStack(spacing: 4) {
                 Text("登录哔哩哔哩").font(.title2.weight(.semibold))
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
@@ -29,7 +30,7 @@ struct LoginView: View {
             }
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
             .padding(.horizontal, 32).padding(.top, 20)
-            .disabled(sms.captcha != nil)
+            }
 
             Group {
                 switch mode {
@@ -46,7 +47,7 @@ struct LoginView: View {
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
         }
-        .frame(width: 380, height: 440)
+        .frame(width: 380, height: 520)
         .onAppear { viewModel.start(onSuccess: onSuccess) }
         .onDisappear { viewModel.stop(); sms.stop() }
         .onChange(of: mode) { value in
@@ -113,7 +114,6 @@ struct LoginView: View {
     @ViewBuilder private var smsBody: some View {
         if let captcha = sms.captcha {
             GeetestView(captcha: captcha) { sms.captchaFinished($0) }
-                .padding(.top, 12)
         } else {
             VStack(spacing: 16) {
                 VStack(spacing: 0) {
