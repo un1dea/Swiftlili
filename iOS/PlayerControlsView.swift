@@ -18,6 +18,13 @@ struct PlayerControlsView: View {
 
             if playback.isBuffering { ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false) }
 
+            // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
+            LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
+                .allowsHitTesting(false)
+
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
@@ -25,11 +32,6 @@ struct PlayerControlsView: View {
                 Spacer(minLength: 0)
                 bottomBar
             }
-            .background(
-                LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
-                               startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
-            )
             .padding(.leading, isFullscreen ? safe.left : 0)
             .padding(.trailing, isFullscreen ? safe.right : 0)
             .padding(.top, isFullscreen ? safe.top : 0)
