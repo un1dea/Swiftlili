@@ -67,12 +67,15 @@ struct VideoCollection: UIViewRepresentable {
 
         // 版面常量（与首页其它控件的页边距一致：14pt）。
         private let margin: CGFloat = 14
-        private let spacing: CGFloat = 14
-        private let rowSpacing: CGFloat = 18
+        private let spacing: CGFloat = 12
+        private let rowSpacing: CGFloat = 22
         private let minColumnWidth: CGFloat = 170
 
         func configure(_ view: UICollectionView) {
             collection = view
+            NotificationCenter.default.addObserver(forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main) { [weak view] _ in
+                MainActor.assumeIsolated { view?.collectionViewLayout.invalidateLayout(); view?.reloadData() }
+            }
             #if DEBUG
             // 调试：`-debugScrollBench` —— 每帧把列表往下滚 14pt，滚 20 秒，统计掉帧（帧间隔 > 1.5 个周期算掉帧）。
             if ProcessInfo.processInfo.arguments.contains("-debugScrollBench") { ScrollBench.start(on: view) }
@@ -197,83 +200,132 @@ final class TopAnchoredCollectionView: UICollectionView {
 
 // MARK: - 视频卡片格子
 
+/// 视频卡片（Apple 风格：内容为主、文字安静）。
+/// - 封面：16:9，12pt 连续圆角，极细内描边（白底上封面边缘不发虚），底部轻微渐隐托住时长徽标。
+/// - 时长：毛玻璃小胶囊；直播：左上角粉色「直播」标识（带圆点），右下不再放时长。
+/// - 文字：标题（Subheadline / Medium，两行）→ UP 主（Caption / 次要色）→ 播放与时间（Caption2 / 三级色）。
+///   列表里不放弹幕数、评论数（进详情页才看）。字体走 `UIFontMetrics`，跟随系统字号。
+/// - 按下：弹性缩放到 0.97，松开回弹。
 final class VideoCardCell: UICollectionViewCell {
     private let cover = UIImageView()
-    private let durationBadge = PaddedLabel()
+    private let scrim = GradientView()
+    private let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let badgeLabel = UILabel()
+    private let liveBadge = InsetLabel()
+    private let liveDot = UIView()
     private let titleLabel = UILabel()
     private let creatorLabel = UILabel()
-    private let statsLabel = UILabel()
+    private let metaLabel = UILabel()
     private var imageURL: URL?
     private var loadTask: Task<Void, Never>?
 
-    private static let titleLines: CGFloat = 2
-    private static let titleFont = UIFont.systemFont(ofSize: 15, weight: .medium)
-    private static let creatorFont = UIFont.systemFont(ofSize: 12)
-    private static let statsFont = UIFont.systemFont(ofSize: 11)
+    private static let titleLines = 2
+    private static var titleFont: UIFont { UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium), maximumPointSize: 24) }
+    private static var creatorFont: UIFont { UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .regular), maximumPointSize: 20) }
+    private static var metaFont: UIFont { UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11, weight: .regular), maximumPointSize: 18) }
+    private static let coverToTitle: CGFloat = 8
+    private static let titleToCreator: CGFloat = 4
+    private static let creatorToMeta: CGFloat = 1
 
-    /// 固定高度：封面 16:9 + 标题两行 + 作者 + 统计。格子尺寸是纯计算，滚动时不需要任何测量。
+    /// 固定高度：只由宽度和当前字号决定，滚动时不做任何测量。
     static func height(forWidth width: CGFloat) -> CGFloat {
-        width * 9 / 16 + 6 + ceil(titleFont.lineHeight) * titleLines + 4 + ceil(creatorFont.lineHeight) + 2 + ceil(statsFont.lineHeight)
+        width * 9 / 16 + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(titleLines)
+            + titleToCreator + ceil(creatorFont.lineHeight) + creatorToMeta + ceil(metaFont.lineHeight)
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 10
+        cover.layer.cornerRadius = 12
         cover.layer.cornerCurve = .continuous
-        cover.backgroundColor = UIColor.secondarySystemFill
+        cover.backgroundColor = .secondarySystemFill
+        cover.layer.borderWidth = 0.5
+        cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
 
-        durationBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        durationBadge.textColor = .white
-        durationBadge.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        durationBadge.clipsToBounds = true
-        durationBadge.insets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
+        badge.clipsToBounds = true
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        badgeLabel.textColor = .white
+        badge.contentView.addSubview(badgeLabel)
 
-        titleLabel.font = Self.titleFont
-        titleLabel.numberOfLines = Int(Self.titleLines)
+        liveBadge.text = "直播"
+        liveBadge.font = .systemFont(ofSize: 11, weight: .bold)
+        liveBadge.textColor = .white
+        liveBadge.textAlignment = .center
+        liveBadge.textColor = .white
+        liveBadge.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
+        liveBadge.clipsToBounds = true
+
+        titleLabel.numberOfLines = Self.titleLines
         titleLabel.textColor = .label
-        creatorLabel.font = Self.creatorFont
+        titleLabel.adjustsFontForContentSizeCategory = true
         creatorLabel.textColor = .secondaryLabel
-        statsLabel.font = Self.statsFont
-        statsLabel.textColor = .secondaryLabel
-        [cover, titleLabel, creatorLabel, statsLabel].forEach { contentView.addSubview($0) }
-        cover.addSubview(durationBadge)
+        metaLabel.textColor = .tertiaryLabel
+
+        contentView.addSubview(cover)
+        cover.addSubview(scrim)
+        cover.addSubview(badge)
+        cover.addSubview(liveBadge)
+        liveDot.backgroundColor = .white
+        liveDot.layer.cornerRadius = 2.5
+        liveBadge.addSubview(liveDot)
+        [titleLabel, creatorLabel, metaLabel].forEach { contentView.addSubview($0) }
+        applyFonts()
         isAccessibilityElement = true
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private func applyFonts() {
+        titleLabel.font = Self.titleFont
+        creatorLabel.font = Self.creatorFont
+        metaLabel.font = Self.metaFont
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = contentView.bounds.width
         cover.frame = CGRect(x: 0, y: 0, width: w, height: w * 9 / 16)
-        var y = cover.frame.maxY + 6
-        let titleH = ceil(Self.titleFont.lineHeight) * Self.titleLines
-        titleLabel.frame = CGRect(x: 0, y: y, width: w, height: titleH)
-        y += titleH + 4
-        creatorLabel.frame = CGRect(x: 0, y: y, width: w, height: ceil(Self.creatorFont.lineHeight))
-        y += ceil(Self.creatorFont.lineHeight) + 2
-        statsLabel.frame = CGRect(x: 0, y: y, width: w, height: ceil(Self.statsFont.lineHeight))
-        let size = durationBadge.intrinsicContentSize
-        durationBadge.frame = CGRect(x: w - size.width - 6, y: cover.bounds.height - size.height - 6, width: size.width, height: size.height)
-        durationBadge.layer.cornerRadius = size.height / 2
+        scrim.frame = CGRect(x: 0, y: cover.bounds.height * 0.55, width: w, height: cover.bounds.height * 0.45)
+        var y = cover.frame.maxY + Self.coverToTitle
+        let titleH = ceil(Self.titleFont.lineHeight) * CGFloat(Self.titleLines)
+        // 顶对齐：单行标题不要在两行的高度里居中（UILabel 默认垂直居中）。
+        let fit = min(titleH, ceil(titleLabel.sizeThatFits(CGSize(width: w - 4, height: titleH)).height))
+        titleLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: fit)
+        y += fit + Self.titleToCreator      // 紧跟实际行数；格子总高度仍固定，空白留在底部
+        creatorLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: ceil(Self.creatorFont.lineHeight))
+        y += ceil(Self.creatorFont.lineHeight) + Self.creatorToMeta
+        metaLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: ceil(Self.metaFont.lineHeight))
+
+        badgeLabel.sizeToFit()
+        let bw = badgeLabel.bounds.width + 14, bh: CGFloat = 20
+        badge.frame = CGRect(x: w - bw - 8, y: cover.bounds.height - bh - 8, width: bw, height: bh)
+        badge.layer.cornerRadius = bh / 2
+        badgeLabel.frame = CGRect(x: 7, y: (bh - badgeLabel.bounds.height) / 2, width: badgeLabel.bounds.width, height: badgeLabel.bounds.height)
+        liveBadge.frame = CGRect(x: 8, y: 8, width: 50, height: 20)
+        liveBadge.layer.cornerRadius = 10
+        liveDot.frame = CGRect(x: 9, y: 7.5, width: 5, height: 5)
     }
 
     func configure(_ video: Video) {
+        applyFonts()
         titleLabel.text = video.title
         creatorLabel.text = video.creator
-        statsLabel.text = video.statsLine
-        durationBadge.text = video.duration
-        durationBadge.isHidden = video.duration.isEmpty
-        accessibilityLabel = "\(video.title)，\(video.creator)"
+        metaLabel.text = [video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · ")
+        let isLive = video.liveRoomID != nil
+        liveBadge.isHidden = !isLive
+        badge.isHidden = isLive || video.duration.isEmpty
+        badgeLabel.text = video.duration
+        accessibilityLabel = [isLive ? "直播" : nil, video.title, video.creator].compactMap { $0 }.joined(separator: "，")
         accessibilityTraits = .button
         setNeedsLayout()
 
         let url = Self.thumbnailURL(video.thumbnailURL)
         imageURL = url
         loadTask?.cancel()
+        cover.layer.removeAllAnimations()
         if let hit = ImageCache.shared.cachedImage(for: url) {
             cover.image = hit
+            cover.alpha = 1
             return
         }
         cover.image = nil
@@ -282,6 +334,8 @@ final class VideoCardCell: UICollectionViewCell {
             let image = await ImageCache.shared.load(url)
             guard !Task.isCancelled, let self, self.imageURL == url else { return }
             self.cover.image = image
+            self.cover.alpha = 0
+            UIView.animate(withDuration: 0.22) { self.cover.alpha = 1 }   // 网络图淡入，不"啪"地跳出来
         }
     }
 
@@ -291,6 +345,26 @@ final class VideoCardCell: UICollectionViewCell {
         loadTask = nil
         imageURL = nil
         cover.image = nil
+        cover.alpha = 1
+        transform = .identity
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+                self.alpha = self.isHighlighted ? 0.92 : 1
+            }
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
+        }
     }
 
     /// B 站图床支持按尺寸裁剪缩小（`@宽w_高h_1c.webp`）：列表里只要 ~2× 的小图，不要几百 KB 的原图。
@@ -302,13 +376,21 @@ final class VideoCardCell: UICollectionViewCell {
     }
 }
 
-private final class PaddedLabel: UILabel {
-    var insets = UIEdgeInsets.zero
-    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: insets)) }
-    override var intrinsicContentSize: CGSize {
-        let s = super.intrinsicContentSize
-        return CGSize(width: s.width + insets.left + insets.right, height: s.height + insets.top + insets.bottom)
+/// 左侧留出圆点位置的标签。
+private final class InsetLabel: UILabel {
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 0))) }
+}
+
+/// 封面底部的渐隐（托住时长徽标，避免浅色封面上徽标发虚）。
+private final class GradientView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        let layer = self.layer as! CAGradientLayer
+        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.28).cgColor]
     }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 // MARK: - 页脚（加载中 / 错误 / 没有更多 / 空）
