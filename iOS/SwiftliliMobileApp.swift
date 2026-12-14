@@ -9,14 +9,11 @@ struct SwiftliliMobileApp: App {
     init() {
         // 点播是"媒体播放"：即使静音开关打开也要出声，并允许画中画 / AirPlay。
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        // 分段控件选中态用哔哩哔哩粉（强调色），文字白色；液态玻璃滑块拖动经过目标时变为透明玻璃，
-        // 把 highlighted 态文字设为粉色，避免白字叠在浅色轨道上看不清。
+        // 分段控件选中态用哔哩哔哩粉（强调色），文字白色；拖动滑块时的变色由 `TrackingSegmentedControl` 处理。
         let pink = UIColor(named: "AccentColor") ?? .systemPink
         let segmented = UISegmentedControl.appearance()
         segmented.selectedSegmentTintColor = pink
         segmented.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
-        segmented.setTitleTextAttributes([.foregroundColor: pink], for: .highlighted)
-        segmented.setTitleTextAttributes([.foregroundColor: pink], for: [.selected, .highlighted])
     }
 
     var body: some Scene {
@@ -61,8 +58,6 @@ struct BiliSegmentedPicker<Item: Hashable>: UIViewRepresentable {
         let pink = UIColor(named: "AccentColor") ?? .systemPink
         control.selectedSegmentTintColor = pink
         control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
-        control.setTitleTextAttributes([.foregroundColor: pink], for: .highlighted)
-        control.setTitleTextAttributes([.foregroundColor: pink], for: [.selected, .highlighted])
         if let idx = items.firstIndex(of: selection) {
             control.selectedSegmentIndex = idx
         }
@@ -94,6 +89,8 @@ struct BiliSegmentedPicker<Item: Hashable>: UIViewRepresentable {
 
 final class TrackingSegmentedControl: UISegmentedControl, UIGestureRecognizerDelegate {
     private let accent = UIColor(named: "AccentColor") ?? .systemPink
+    private var startPoint: CGPoint = .zero
+    private var isDragging = false
 
     override init(items: [Any]?) {
         super.init(items: items)
@@ -122,21 +119,28 @@ final class TrackingSegmentedControl: UISegmentedControl, UIGestureRecognizerDel
     }
 
     @objc private func handleTouch(_ gr: UILongPressGestureRecognizer) {
+        let point = gr.location(in: self)
         switch gr.state {
-        case .began, .changed:
-            setDraggingAppearance(true)
+        case .began:
+            startPoint = point
+            isDragging = false
+        case .changed:
+            if !isDragging, abs(point.x - startPoint.x) > 4 {
+                isDragging = true
+                setDraggingAppearance(true)
+            }
         case .ended, .cancelled, .failed:
-            setDraggingAppearance(false)
+            if isDragging {
+                isDragging = false
+                setDraggingAppearance(false)
+            }
         default:
             break
         }
     }
 
     private func setDraggingAppearance(_ dragging: Bool) {
-        let selectedColor: UIColor = dragging ? accent : .white
-        setTitleTextAttributes([.foregroundColor: selectedColor], for: .selected)
-        setTitleTextAttributes([.foregroundColor: accent], for: .highlighted)
-        setTitleTextAttributes([.foregroundColor: accent], for: [.selected, .highlighted])
+        setTitleTextAttributes([.foregroundColor: dragging ? accent : UIColor.white], for: .selected)
     }
 }
 
