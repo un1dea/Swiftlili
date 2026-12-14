@@ -65,8 +65,7 @@ struct PadRoot: View {
     init(selection: Binding<AppSection>) {
         _selection = selection
         // 一开始就按当前方向给初值：事后再改，系统会忽略第一次的可见性变更。
-        let size = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.bounds.size ?? .zero
+        let size = UIScreen.main.bounds.size     // 启动时窗口还没建好，用屏幕尺寸（iPad 的方向与窗口一致）
         let portrait = size.width < size.height
         _isPortrait = State(initialValue: portrait)
         var initial: NavigationSplitViewVisibility = portrait ? .detailOnly : .all
@@ -123,8 +122,12 @@ struct SectionScreen: View {
             let args = ProcessInfo.processInfo.arguments
             guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
                   path.isEmpty else { return }
-            path.append(Video(id: args[i + 1], title: "", creator: "", views: "", published: "",
-                              duration: "", thumbnailURL: nil, ownerID: nil))
+            // 等分栏 / 导航栈稳定后再推（启动瞬间推会让 iPad 的详情页拿不到 task）。
+            let bvid = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                path.append(Video(id: bvid, title: "", creator: "", views: "", published: "",
+                                  duration: "", thumbnailURL: nil, ownerID: nil))
+            }
         }
         #endif
     }

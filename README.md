@@ -166,7 +166,7 @@ xcodebuild \
 | 弹幕 | DanmakuKit（滚动 / 顶部 / 底部弹幕）、Core Animation（简洁弹幕 `Player/SimpleDanmaku.swift`、高级弹幕 `Player/SpecialDanmaku.swift`） |
 | 数据来源 | 哔哩哔哩 Web API |
 | 共享层 | 本地 Swift Package `Packages/SwiftliliKit`：接口、登录、WBI 签名、弹幕 / 直播协议、本机 HLS 桥，macOS 与 iOS / iPadOS 共用 |
-| iOS / iPadOS（开发中） | `iOS/` 目录，同一工程内的 `Swiftlili-iOS` target：iPhone 底部标签栏、iPad 侧栏 + 详情，系统播放器；暂不含弹幕 |
+| iOS / iPadOS（开发中） | `iOS/` 目录，同一工程内的 `Swiftlili-iOS` target：iPhone 底部标签栏、iPad 侧栏 + 详情，系统播放器；弹幕（滚动 / 顶部 / 底部）已支持 |
 
 ## 隐私与账号安全
 

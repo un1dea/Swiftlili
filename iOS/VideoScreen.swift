@@ -12,6 +12,7 @@ final class VideoPageModel: ObservableObject {
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
+    let danmaku = DanmakuSession()
     @Published var errorMessage: String?
     @Published var isPreparing = false
     private var statusObserver: AnyCancellable?
@@ -56,6 +57,7 @@ final class VideoPageModel: ObservableObject {
             player?.pause()
             let next = AVPlayer(playerItem: item)
             player = next
+            danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             next.play()
         } catch {
             errorMessage = error.localizedDescription
@@ -63,6 +65,7 @@ final class VideoPageModel: ObservableObject {
     }
 
     func stop() {
+        danmaku.stop()
         player?.pause()
         player = nil
         statusObserver = nil
@@ -139,11 +142,13 @@ struct VideoScreen: View {
         .accessibilityLabel("返回")
     }
 
+    private var danmakuMenu: some View { DanmakuMenu(danmaku: model.danmaku) }
+
     private var playerArea: some View {
         ZStack {
             Color.black
             if let player = model.player {
-                SystemPlayerView(player: player)
+                SystemPlayerView(player: player, overlay: model.danmaku.canvas)
             }
             if model.isPreparing || (model.player == nil && model.errorMessage == nil) {
                 ProgressView().tint(.white)
@@ -164,7 +169,8 @@ struct VideoScreen: View {
         .padding(.top, Self.topInset)
         .background(Color.black)
         .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
-        .overlay(alignment: .topLeading) { backButton.padding(.top, Self.topInset) }
+        .overlay(alignment: .topLeading) { backButton.padding(.top, Self.topInset).padding(.leading, sizeClass == .regular ? 52 : 0) }
+        .overlay(alignment: .topTrailing) { danmakuMenu.padding(.top, Self.topInset) }
     }
 
     private var info: some View {
@@ -210,6 +216,8 @@ struct VideoScreen: View {
 /// 系统播放器：进度条 / 倍速 / 全屏 / 画中画 / AirPlay 都由系统提供。
 struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
+    /// 叠在画面上的视图（弹幕）。放进 `contentOverlayView`，全屏时也跟着画面。
+    let overlay: UIView
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
@@ -217,6 +225,11 @@ struct SystemPlayerView: UIViewControllerRepresentable {
         controller.allowsPictureInPicturePlayback = true
         controller.entersFullScreenWhenPlaybackBegins = false
         controller.videoGravity = .resizeAspect
+        if let host = controller.contentOverlayView {
+            overlay.frame = host.bounds
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.addSubview(overlay)
+        }
         return controller
     }
 
@@ -314,5 +327,30 @@ extension UINavigationController: UIGestureRecognizerDelegate {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         viewControllers.count > 1
+    }
+}
+
+/// 弹幕开关与外观。系统播放器（iOS）的控制栏没有可挂自定义按钮的位置，所以放在画面右上角。
+struct DanmakuMenu: View {
+    @ObservedObject var danmaku: DanmakuSession
+
+    var body: some View {
+        Menu {
+            Toggle("显示弹幕", isOn: $danmaku.isEnabled)
+            Picker("不透明度", selection: $danmaku.opacity) {
+                Text("50%").tag(0.5); Text("75%").tag(0.75); Text("90%").tag(0.9); Text("100%").tag(1.0)
+            }
+            Picker("字号", selection: $danmaku.fontScale) {
+                Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
+            }
+        } label: {
+            Image(systemName: danmaku.isEnabled ? "text.bubble.fill" : "text.bubble")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.4), in: Circle())
+        }
+        .padding(10)
+        .accessibilityLabel("弹幕设置")
     }
 }
