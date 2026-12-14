@@ -264,10 +264,10 @@ private struct ProfileView: View {
 
             TopScrim(height: SafeInsets.top + 130)
 
-            VStack(spacing: 6) {
+            VStack(spacing: 10) {
                 profileHeader
                 TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
             }
             .padding(.top, SafeInsets.top)
         }
@@ -293,7 +293,7 @@ private struct ProfileView: View {
         let error = library.errors[tab]
 
         return ScrollView {
-            Color.clear.frame(height: 112 + SafeInsets.top)
+            Color.clear.frame(height: 98 + SafeInsets.top)
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }
@@ -377,7 +377,7 @@ private struct ProfileView: View {
             }
             .accessibilityLabel("账号操作")
         }
-        .padding(.leading, max(16, 12 + sidebarInset))
+        .padding(.leading, max(14, 12 + sidebarInset))
         .padding(.trailing, 12)
         .padding(.top, 6)
     }
@@ -406,7 +406,7 @@ private struct ProfileView: View {
             }
             .accessibilityLabel("筛选")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
     }
 
     private var historyFilterStrip: some View {

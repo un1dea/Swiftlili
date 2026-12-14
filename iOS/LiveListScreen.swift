@@ -129,7 +129,7 @@ struct PopularLiveScreen: View {
     @StateObject private var progress = PagerProgress()
 
     var body: some View {
-        let inset = SafeInsets.top + 52
+        let inset = SafeInsets.top + 46
         ZStack(alignment: .top) {
             PagerRepresentable(
                 pages: [
@@ -143,8 +143,8 @@ struct PopularLiveScreen: View {
             TopScrim(height: SafeInsets.top + 64)
 
             TabSwitcher(titles: ["热门", "直播"], progress: progress) { tabIndex = $0 }
-                .padding(.leading, max(16, 12 + sidebarInset))
-                .padding(.trailing, 16)
+                .padding(.leading, max(14, 12 + sidebarInset))
+                .padding(.trailing, 14)
                 .padding(.top, 8 + SafeInsets.top)
         }
         .ignoresSafeArea(edges: .top)

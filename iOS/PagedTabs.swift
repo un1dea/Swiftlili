@@ -41,7 +41,7 @@ struct PagedTabs<First: View, Second: View>: View {
             PagerRepresentable(pages: [AnyView(first), AnyView(second)],
                                selection: $selection, progress: progress)
             TabSwitcher(titles: titles, progress: progress) { selection = $0 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.top, 8)
         }
     }
@@ -474,7 +474,7 @@ struct StickyTabBarWrapper: View {
 
     var body: some View {
         TabSwitcher(titles: titles, progress: state, onSelect: onSelect)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.top, 7 + topInset)
             .padding(.bottom, 7)
     }

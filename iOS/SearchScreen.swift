@@ -431,8 +431,8 @@ struct SearchScreen: View {
             }
             .clipped()
             .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 560 : .infinity)
-            .padding(.leading, max(16, 12 + sidebarInset))
-            .padding(.trailing, 16)
+            .padding(.leading, max(14, 12 + sidebarInset))
+            .padding(.trailing, 14)
             .frame(maxWidth: .infinity)
             .padding(.top, 8 + SafeInsets.top)
             .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
@@ -443,7 +443,7 @@ struct SearchScreen: View {
                     progress: scopeProgress
                 ) { scopeIndex = $0 }
                 .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 420 : .infinity)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
             }
         }
     }
@@ -567,7 +567,7 @@ struct SearchScreen: View {
 
     private var videoResultsScroll: some View {
         ScrollView {
-            Color.clear.frame(height: 106 + SafeInsets.top)
+            Color.clear.frame(height: 100 + SafeInsets.top)
             if model.isLoadingVideos && model.videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -592,7 +592,7 @@ struct SearchScreen: View {
 
     private var liveResultsScroll: some View {
         ScrollView {
-            Color.clear.frame(height: 106 + SafeInsets.top)
+            Color.clear.frame(height: 100 + SafeInsets.top)
             if model.isLoadingLive && model.liveRooms.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 50)
             } else if let error = model.liveError, model.liveRooms.isEmpty {
@@ -614,7 +614,7 @@ struct SearchScreen: View {
     private var userResultsScroll: some View {
         let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
         return ScrollView {
-            Color.clear.frame(height: 106 + SafeInsets.top)
+            Color.clear.frame(height: 100 + SafeInsets.top)
             if model.isLoadingUsers && model.users.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
