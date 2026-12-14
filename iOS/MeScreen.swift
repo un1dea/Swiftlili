@@ -220,6 +220,7 @@ private struct ProfileView: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @StateObject private var library = MobileLibraryModel()
     @State private var tabIndex = 0
+    @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
 
     private var currentTab: MeLibraryTab {
@@ -227,18 +228,25 @@ private struct ProfileView: View {
     }
 
     var body: some View {
-        // 头像一行随内容向上滚走，液态玻璃标签切换器吸在顶部；下面三页可跟手左右滑动。
-        StickyPager(
-            titles: MeLibraryTab.allCases.map(\.title),
-            selection: $tabIndex,
-            pinInset: SafeInsets.top,
-            pages: MeLibraryTab.allCases.map { tab in
-                AnyView(tabPage(tab).environment(\.openVideo, openVideo))
+        // 头像昵称一行和标签切换器一起吸顶（都在状态栏下方，无通栏背景），三页可跟手左右滑动。
+        ZStack(alignment: .top) {
+            PagerRepresentable(
+                pages: MeLibraryTab.allCases.map { tab in
+                    AnyView(tabPage(tab).environment(\.openVideo, openVideo))
+                },
+                selection: $tabIndex,
+                progress: tabProgress
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 6) {
+                profileHeader
+                TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
+                    .padding(.horizontal, 16)
             }
-        ) {
-            profileHeader.padding(.top, SafeInsets.top)
+            .padding(.top, SafeInsets.top)
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .task { await library.ensureLoaded(.history, user: user) }
         .onChange(of: tabIndex) { next in
@@ -260,7 +268,7 @@ private struct ProfileView: View {
         let error = library.errors[tab]
 
         return ScrollView {
-            Color.clear.frame(height: 50 + SafeInsets.top)
+            Color.clear.frame(height: 112 + SafeInsets.top)
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }
