@@ -373,7 +373,6 @@ struct HomeScreen: View {
     var body: some View {
         ZStack(alignment: .top) {
             FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 66)
-                .ignoresSafeArea(edges: .top)
             TopScrim(height: SafeInsets.top + 68)
             Button { openSearch() } label: {
                 HStack(spacing: 8) {
@@ -393,5 +392,7 @@ struct HomeScreen: View {
             .padding(.top, 8 + SafeInsets.top)
             .accessibilityLabel("搜索")
         }
+        // 整层忽略系统安全区，位置全由 `SafeInsets.top` 自己算：从搜索页返回后导航栏状态会变，系统安全区不可靠。
+        .ignoresSafeArea()
     }
 }

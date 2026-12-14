@@ -359,6 +359,7 @@ struct SearchScreen: View {
             guard let i = args.firstIndex(of: "-debugSearch"), args.indices.contains(i + 1) else { return }
             if args.indices.contains(i + 2), let n = Int(args[i + 2]) { scopeIndex = n }
             submit(args[i + 1])
+            if args.contains("-debugSearchBack") { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { dismiss() } }
         }
         #endif
         .onChange(of: text) { newValue in
