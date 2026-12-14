@@ -17,6 +17,14 @@ final class PlaybackState: ObservableObject {
     @Published var controlsVisible = true
     @Published private(set) var isScrubbing = false
     @Published private(set) var scrubTime: Double = 0
+    /// 弹幕输入面板是否打开（打开时暂停视频，关闭后按原状态恢复）。
+    @Published var isComposing = false {
+        didSet {
+            guard isComposing != oldValue else { return }
+            if isComposing { resumeAfterCompose = isPlaying; pause() } else if resumeAfterCompose { play() }
+        }
+    }
+    private var resumeAfterCompose = false
     @Published var isFullscreen = false { didSet { if isFullscreen != oldValue { onFullscreenChange?(isFullscreen) } } }
     /// 进 / 出全屏的呈现由页面注册（UIKit 呈现，不依赖 SwiftUI 视图刷新——被全屏盖住的视图可能不再更新）。
     var onFullscreenChange: ((Bool) -> Void)?

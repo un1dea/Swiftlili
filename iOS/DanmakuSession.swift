@@ -21,6 +21,7 @@ final class DanmakuSession: ObservableObject {
     private var loadedSegments = Set<Int>()
     private var loadingSegments = Set<Int>()
     private var cid: Int64?
+    private var bvid: String?
     private var duration: TimeInterval = 0
     private weak var player: AVPlayer?
     private var timeObserver: Any?
@@ -37,8 +38,9 @@ final class DanmakuSession: ObservableObject {
     }
 
     /// 换了视频 / 分P：清空旧弹幕，挂到新的播放器上。
-    func start(cid: Int64, duration: TimeInterval, player: AVPlayer) {
+    func start(bvid: String, cid: Int64, duration: TimeInterval, player: AVPlayer) {
         stop()
+        self.bvid = bvid
         self.cid = cid
         self.duration = duration
         self.player = player
@@ -83,6 +85,25 @@ final class DanmakuSession: ObservableObject {
             self.loadedSegments.insert(segment)
             self.merge(messages)
         }
+    }
+
+    /// 发送弹幕：成功后立刻在画面上显示自己发的这一条。
+    func send(_ text: String, color: UInt32, mode: Int, at time: TimeInterval) async throws {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { throw APIError.server(code: -1, message: "弹幕内容不能为空") }
+        guard message.count <= 100 else { throw APIError.server(code: -1, message: "弹幕不能超过 100 个字符") }
+        guard let bvid, let cid else { throw APIError.invalidResponse }
+        let cookies = HTTPCookieStorage.shared.cookies ?? []
+        guard cookies.contains(where: { $0.name == "SESSDATA" && $0.domain.hasSuffix("bilibili.com") }),
+              let csrf = cookies.first(where: { $0.name == "bili_jct" && $0.domain.hasSuffix("bilibili.com") })?.value else {
+            throw APIError.server(code: -1, message: "请先登录后再发送弹幕")
+        }
+        let response = try await APIClient.shared.send(SendDanmakuEndpoint(
+            bvid: bvid, cid: cid, message: message, progressMilliseconds: Int(max(0, time) * 1000), csrf: csrf,
+            color: Int(color), mode: mode))
+        guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+        merge([DanmakuMessage(id: UInt64(Date().timeIntervalSince1970 * 1_000_000), time: max(0, time), text: message,
+                              color: color, mode: mode, pool: 0, weight: 0, attr: 1)])
     }
 
     private func merge(_ new: [DanmakuMessage]) {

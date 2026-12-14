@@ -74,6 +74,10 @@ public struct SendDanmakuEndpoint: BiliEndpoint {
     public let message: String
     public let progressMilliseconds: Int
     public let csrf: String
+    /// 颜色（十进制 RGB，默认白）、模式（1 滚动 / 4 底部 / 5 顶部）、字号（25 标准 / 18 小）。
+    public var color: Int = 16777215
+    public var mode: Int = 1
+    public var fontSize: Int = 25
     public let host = "api.bilibili.com"
     public let path = "/x/v2/dm/post"
     public let method: HTTPMethod = .post
@@ -85,16 +89,20 @@ public struct SendDanmakuEndpoint: BiliEndpoint {
             .init(name: "bvid", value: bvid),
             .init(name: "msg", value: message),
             .init(name: "progress", value: String(progressMilliseconds)),
-            .init(name: "color", value: "16777215"),
-            .init(name: "fontsize", value: "25"),
+            .init(name: "color", value: String(color)),
+            .init(name: "fontsize", value: String(fontSize)),
             .init(name: "pool", value: "0"),
-            .init(name: "mode", value: "1"),
+            .init(name: "mode", value: String(mode)),
             .init(name: "rnd", value: String(Int(Date().timeIntervalSince1970))),
             .init(name: "csrf", value: csrf),
             .init(name: "csrf_token", value: csrf)
         ]
     }
-    public init(bvid: String, cid: Int64, message: String, progressMilliseconds: Int, csrf: String) { self.bvid = bvid; self.cid = cid; self.message = message; self.progressMilliseconds = progressMilliseconds; self.csrf = csrf }
+    public init(bvid: String, cid: Int64, message: String, progressMilliseconds: Int, csrf: String,
+                color: Int = 16777215, mode: Int = 1, fontSize: Int = 25) {
+        self.bvid = bvid; self.cid = cid; self.message = message; self.progressMilliseconds = progressMilliseconds; self.csrf = csrf
+        self.color = color; self.mode = mode; self.fontSize = fontSize
+    }
 }
 
 public struct PlayURLEndpoint: BiliEndpoint {

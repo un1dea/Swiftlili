@@ -89,6 +89,13 @@ struct PlayerControlsView: View {
                 .font(.caption.monospacedDigit())
             Scrubber(playback: playback)
             Text(timeText(playback.duration)).font(.caption.monospacedDigit())
+            Button { playback.isComposing = true } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("发弹幕")
             Menu {
                 Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
                     ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }

@@ -108,7 +108,7 @@ final class VideoPageModel: ObservableObject {
             playback = state
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
             if wantsFullscreen { state.isFullscreen = true }
-            danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
+            danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.play()
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
@@ -805,8 +805,14 @@ struct PlayerHost: View {
                 if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
             })
         }
+        .sheet(isPresented: $playback.isComposing) {
+            DanmakuComposer(danmaku: danmaku, playback: playback)
+        }
         #if DEBUG
         .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("-debugCompose") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { playback.isComposing = true }
+            }
             // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏，14 秒后退出（只触发一次）。
             guard ProcessInfo.processInfo.arguments.contains("-debugFullscreen"), !PlaybackState.debugFullscreenDone else { return }
             PlaybackState.debugFullscreenDone = true
