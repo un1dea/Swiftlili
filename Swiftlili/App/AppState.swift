@@ -12,7 +12,7 @@ enum SearchKind: String, CaseIterable, Identifiable {
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, live, liveRoom, watchLater, favorites, history, following
+    case home, popular, search, video, user, dynamic, live, liveRoom, profile, watchLater, favorites, history, following
 
     var id: String { rawValue }
 
@@ -30,6 +30,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .favorites: "收藏"
         case .history: "历史"
         case .following: "我的关注"
+        case .profile: "个人中心"
         }
     }
 
@@ -47,12 +48,13 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
         case .following: "person.2"
+        case .profile: "person.crop.circle"
         }
     }
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .dynamic, .live, .watchLater, .favorites, .history, .following:
+        case .home, .popular, .dynamic, .live, .profile, .watchLater, .favorites, .history, .following:
             true
         case .search, .video, .user, .liveRoom:
             false

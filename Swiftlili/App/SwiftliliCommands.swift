@@ -30,6 +30,7 @@ struct SwiftliliCommands: Commands {
             Button("直播") { go(.live) }.keyboardShortcut("3", modifiers: .command)
             Button("动态") { go(.dynamic) }.keyboardShortcut("4", modifiers: .command)
             Divider()
+            Button("个人中心") { go(.profile) }.keyboardShortcut("9", modifiers: .command)
             Button("稍后再看") { go(.watchLater) }.keyboardShortcut("5", modifiers: .command)
             Button("收藏") { go(.favorites) }.keyboardShortcut("6", modifiers: .command)
             Button("历史记录") { go(.history) }.keyboardShortcut("7", modifiers: .command)

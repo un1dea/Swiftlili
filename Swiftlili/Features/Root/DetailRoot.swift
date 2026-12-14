@@ -100,6 +100,7 @@ struct DetailRoot: View {
         case .user:
             if let mid = appState.selectedUserMID { UserView(mid: mid) }
             else { PlaceholderFeatureView(destination: .user) }
+        case .profile: ProfileView()
         case .history: LibraryView(mode: .history, title: "历史记录")
         case .watchLater: LibraryView(mode: .watchLater, title: "稍后再看")
         case .favorites: LibraryView(mode: .favorites, title: "收藏")
@@ -114,6 +115,29 @@ struct DetailRoot: View {
                 LiveRoomView(roomID: roomID)
                     .id("live-\(appState.liveRoomPresentationID)")
             } else { PlaceholderFeatureView(destination: .liveRoom) }
+        }
+    }
+}
+
+/// 个人中心：就是自己的 UP 主主页。未登录时给一个登录入口。
+private struct ProfileView: View {
+    @EnvironmentObject private var appState: AppState
+
+    var body: some View {
+        if let mid = appState.user?.id {
+            UserView(mid: mid).id(mid)
+        } else if appState.isRestoringSession {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
+                Text("登录后查看个人中心").font(.headline)
+                Text("这里显示你自己的主页：投稿、动态与关注数据。").font(.callout).foregroundStyle(.secondary)
+                Button("登录…") { appState.isShowingLogin = true }
+                    .buttonStyle(.borderedProminent).padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
