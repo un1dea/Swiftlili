@@ -1,13 +1,21 @@
 import SwiftUI
 import UIKit
 
-/// 独立的分页进度对象：只有 `TabSwitcher` 订阅它，滑动或点击动画期间完全不触发外层页面和 `PagerRepresentable` 重建，保证 120fps 满帧。
+/// 分页进度（0…页数-1，手指拖动时可略超出做橡皮筋）。
+///
+/// **不是 `@Published`**：进度每帧都在变，若走 SwiftUI 观察，每一帧都会让订阅者重算 `body`。
+/// 这里只是把进度直接推给切换器的 UIKit 视图（`observer`），SwiftUI 完全不参与逐帧更新。
 @MainActor
 final class PagerProgress: ObservableObject {
-    @Published var value: CGFloat
+    private(set) var value: CGFloat
+    /// 切换器注册：`(进度, 是否用弹簧动画过去)`。
+    var observer: ((CGFloat, Bool) -> Void)?
 
-    init(_ initial: CGFloat = 0) {
-        self.value = initial
+    init(_ initial: CGFloat = 0) { value = initial }
+
+    func set(_ newValue: CGFloat, animated: Bool = false) {
+        value = newValue
+        observer?(newValue, animated)
     }
 }
 
@@ -39,102 +47,224 @@ struct PagedTabs<First: View, Second: View>: View {
     }
 }
 
-/// 分段切换器：液态玻璃轨道 + 粉色 Q 弹滑块，支持点击切换、直接按住拖拽滑块切换、以及页面左右滑动同步跟随。
-struct TabSwitcher: View {
+// MARK: - 切换器（纯 UIKit）
+
+/// 分段切换器：液态玻璃轨道 + 粉色 Q 弹滑块；点击、按住拖动滑块、页面滑动同步跟随。
+///
+/// 为什么是 UIKit：
+/// - 逐帧更新（手指拖动页面时每帧一次）只改两个 `CALayer` 的 frame，不经过 SwiftUI 的 `body` 重算；
+/// - 点击切换的弹簧用 `UIView.animate(usingSpringWithDamping:)`，由 Core Animation 在渲染服务端插值，
+///   主线程即使在忙（页面在 diff / 解码图片）滑块也不掉帧；
+/// - 滑块盖住的那一段文字变白，用"白字层 + 跟着滑块走的遮罩"实现，颜色变化与滑块严格同步。
+struct TabSwitcher: UIViewRepresentable {
     let titles: [String]
-    @ObservedObject var progress: PagerProgress
+    let progress: PagerProgress
     let onSelect: (Int) -> Void
+
+    func makeUIView(context: Context) -> TabSwitcherView {
+        TabSwitcherView(titles: titles, progress: progress, onSelect: onSelect)
+    }
+
+    func updateUIView(_ view: TabSwitcherView, context: Context) {
+        view.onSelect = onSelect
+        view.setTitles(titles)
+    }
+
+    @available(iOS 16.0, *)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TabSwitcherView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 240, height: TabSwitcherView.height)
+    }
+}
+
+final class TabSwitcherView: UIView {
+    static let height: CGFloat = 36
     private let inset: CGFloat = 2
 
-    @State private var isDragging = false
-    @State private var dragProgress: CGFloat?
-    @State private var lastHapticIndex: Int?
+    var onSelect: (Int) -> Void
+    private let progress: PagerProgress
+    private var titles: [String]
 
-    private var effectiveProgress: CGFloat {
-        dragProgress ?? progress.value
-    }
+    private let glass: UIVisualEffectView
+    private let pill = UIView()
+    private let baseLayer = UIView()
+    private let whiteLayer = UIView()
+    private let whiteMask = UIView()
+    private var baseLabels: [UILabel] = []
+    private var whiteLabels: [UILabel] = []
 
-    var body: some View {
-        GeometryReader { geo in
-            let count = max(titles.count, 1)
-            let maxIndex = CGFloat(count - 1)
-            let segment = (geo.size.width - inset * 2) / CGFloat(count)
-            let p = effectiveProgress
-            let activeIndex = min(max(Int(p.rounded()), 0), count - 1)
+    private var shown: CGFloat
+    private var isDragging = false
+    private var startX: CGFloat = 0
+    private var lastHapticIndex = -1
+    private let haptics = UISelectionFeedbackGenerator()
 
-            ZStack(alignment: .leading) {
-                // 液态玻璃放在静止底轨上，避免滑块移动时每帧触发整块玻璃重绘。
-                Color.clear
-                    .modifier(FloatingGlassCapsule(interactive: true))
-
-                Capsule()
-                    .fill(Color("AccentColor"))
-                    .frame(width: segment, height: geo.size.height - inset * 2)
-                    .scaleEffect(isDragging ? 1.05 : 1.0)
-                    .offset(x: inset + segment * p)
-
-                HStack(spacing: 0) {
-                    ForEach(titles.indices, id: \.self) { i in
-                        let isSelected = (i == activeIndex)
-                        Text(titles[i])
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .frame(width: segment, height: geo.size.height)
-                            .contentShape(Rectangle())
-                    }
-                }
-                .padding(.horizontal, inset)
-            }
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in
-                        let raw = (value.location.x - inset - segment / 2) / max(segment, 1)
-                        let clamped: CGFloat
-                        if raw < 0 {
-                            clamped = raw * 0.22
-                        } else if raw > maxIndex {
-                            clamped = maxIndex + (raw - maxIndex) * 0.22
-                        } else {
-                            clamped = raw
-                        }
-
-                        if !isDragging, abs(value.translation.width) > 4 {
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                                isDragging = true
-                            }
-                        }
-                        if isDragging {
-                            dragProgress = clamped
-                            let nearest = min(max(Int(clamped.rounded()), 0), count - 1)
-                            if lastHapticIndex != nearest {
-                                lastHapticIndex = nearest
-                                UISelectionFeedbackGenerator().selectionChanged()
-                            }
-                        }
-                    }
-                    .onEnded { value in
-                        let target: Int
-                        if isDragging, let dp = dragProgress {
-                            target = min(max(Int(dp.rounded()), 0), count - 1)
-                        } else {
-                            let tapped = Int(((value.location.x - inset) / max(segment, 1)).rounded(.down))
-                            target = min(max(tapped, 0), count - 1)
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        }
-                        lastHapticIndex = nil
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.68)) {
-                            isDragging = false
-                            dragProgress = nil
-                            progress.value = CGFloat(target)
-                        }
-                        onSelect(target)
-                    }
-            )
+    init(titles: [String], progress: PagerProgress, onSelect: @escaping (Int) -> Void) {
+        self.titles = titles
+        self.progress = progress
+        self.onSelect = onSelect
+        self.shown = progress.value
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassEffect()
+            effect.isInteractive = true
+            glass = UIVisualEffectView(effect: effect)
+        } else {
+            glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         }
-        .frame(height: 36)
-        .accessibilityElement(children: .contain)
+        super.init(frame: .zero)
+
+        glass.isUserInteractionEnabled = false
+        addSubview(glass)
+        if #unavailable(iOS 26.0) {
+            glass.layer.borderWidth = 0.5
+            glass.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
+            glass.clipsToBounds = true
+        }
+
+        pill.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
+        pill.isUserInteractionEnabled = false
+        addSubview(pill)
+
+        addSubview(baseLayer)
+        whiteLayer.isUserInteractionEnabled = false
+        whiteMask.backgroundColor = .black
+        whiteLayer.mask = whiteMask
+        addSubview(whiteLayer)
+        baseLayer.isUserInteractionEnabled = false
+
+        rebuildLabels()
+
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handle(_:)))
+        press.minimumPressDuration = 0
+        press.allowableMovement = .greatestFiniteMagnitude
+        addGestureRecognizer(press)
+
+        progress.observer = { [weak self] value, animated in self?.apply(value, animated: animated) }
     }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit { MainActor.assumeIsolated { if progress.observer != nil { progress.observer = nil } } }
+
+    // MARK: 布局
+
+    func setTitles(_ new: [String]) {
+        guard new != titles else { return }
+        let sameCount = new.count == titles.count
+        titles = new
+        if sameCount {
+            for (i, t) in new.enumerated() { baseLabels[i].text = t; whiteLabels[i].text = t }
+        } else {
+            rebuildLabels()
+        }
+    }
+
+    private func rebuildLabels() {
+        (baseLabels + whiteLabels).forEach { $0.removeFromSuperview() }
+        func make(_ color: UIColor) -> [UILabel] {
+            titles.map { title in
+                let label = UILabel()
+                label.text = title
+                label.font = .systemFont(ofSize: 14, weight: .semibold)
+                label.textColor = color
+                label.textAlignment = .center
+                label.adjustsFontSizeToFitWidth = true
+                label.minimumScaleFactor = 0.8
+                return label
+            }
+        }
+        baseLabels = make(.label)
+        whiteLabels = make(.white)
+        baseLabels.enumerated().forEach { i, l in
+            l.isAccessibilityElement = true
+            l.accessibilityTraits = .button
+            l.accessibilityLabel = titles[i]
+            baseLayer.addSubview(l)
+        }
+        whiteLabels.forEach { $0.isAccessibilityElement = false; whiteLayer.addSubview($0) }
+        setNeedsLayout()
+    }
+
+    private var segment: CGFloat { (bounds.width - inset * 2) / CGFloat(max(titles.count, 1)) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glass.frame = bounds
+        glass.layer.cornerRadius = bounds.height / 2
+        if #available(iOS 26.0, *) { glass.cornerConfiguration = .capsule() }
+        baseLayer.frame = bounds
+        whiteLayer.frame = bounds
+        for i in titles.indices {
+            let f = CGRect(x: inset + segment * CGFloat(i), y: 0, width: segment, height: bounds.height)
+            baseLabels[i].frame = f
+            whiteLabels[i].frame = f
+        }
+        placePill()
+    }
+
+    private func placePill() {
+        let frame = CGRect(x: inset + segment * shown, y: inset, width: segment, height: bounds.height - inset * 2)
+        let scale: CGFloat = isDragging ? 1.06 : 1
+        pill.bounds = CGRect(origin: .zero, size: frame.size)
+        pill.center = CGPoint(x: frame.midX, y: frame.midY)
+        pill.layer.cornerRadius = frame.height / 2
+        pill.transform = CGAffineTransform(scaleX: scale, y: scale)
+        whiteMask.bounds = pill.bounds
+        whiteMask.center = pill.center
+        whiteMask.layer.cornerRadius = frame.height / 2
+        whiteMask.transform = pill.transform
+    }
+
+    /// 进度变化：手指带动（`animated == false`，逐帧直接定位）或点击 / 落位（弹簧过去）。
+    private func apply(_ value: CGFloat, animated: Bool) {
+        shown = value
+        if animated {
+            UIView.animate(withDuration: 0.6, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.6,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) { self.placePill() }
+        } else {
+            pill.layer.removeAllAnimations()
+            whiteMask.layer.removeAllAnimations()
+            placePill()
+        }
+    }
+
+    // MARK: 触摸：点击选择 / 按住拖动
+
+    private func index(at x: CGFloat) -> Int {
+        min(max(Int(((x - inset) / max(segment, 1)).rounded(.down)), 0), titles.count - 1)
+    }
+
+    @objc private func handle(_ g: UILongPressGestureRecognizer) {
+        let x = g.location(in: self).x
+        let maxIndex = CGFloat(titles.count - 1)
+        switch g.state {
+        case .began:
+            startX = x
+            isDragging = false
+            lastHapticIndex = -1
+            haptics.prepare()
+        case .changed:
+            if !isDragging, abs(x - startX) > 4 {
+                isDragging = true
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) { self.placePill() }
+            }
+            guard isDragging else { return }
+            let raw = (x - inset - segment / 2) / max(segment, 1)
+            let p: CGFloat = raw < 0 ? raw * 0.22 : raw > maxIndex ? maxIndex + (raw - maxIndex) * 0.22 : raw
+            progress.set(p)                        // 逐帧直接定位（经 observer → apply(animated: false)）
+            let nearest = min(max(Int(p.rounded()), 0), titles.count - 1)
+            if nearest != lastHapticIndex { lastHapticIndex = nearest; haptics.selectionChanged() }
+        case .ended, .cancelled, .failed:
+            let target = isDragging ? min(max(Int(shown.rounded()), 0), titles.count - 1) : index(at: x)
+            if !isDragging { haptics.selectionChanged() }
+            isDragging = false
+            progress.set(CGFloat(target), animated: true)
+            onSelect(target)
+        default: break
+        }
+    }
+
+    override func accessibilityActivate() -> Bool { false }
 }
 
 struct PagerRepresentable: UIViewControllerRepresentable {
@@ -144,13 +274,13 @@ struct PagerRepresentable: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> PagerController {
         let vc = PagerController(pages: pages)
-        vc.onProgress = { value in progress.value = value }
+        vc.onProgress = { value, animated in progress.set(value, animated: animated) }
         vc.onSettle = { index in if selection != index { selection = index } }
         return vc
     }
 
     func updateUIViewController(_ vc: PagerController, context: Context) {
-        vc.onProgress = { value in progress.value = value }
+        vc.onProgress = { value, animated in progress.set(value, animated: animated) }
         vc.onSettle = { index in if selection != index { selection = index } }
         vc.update(pages: pages)
         vc.show(index: selection, animated: true)
@@ -163,8 +293,9 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
     private var index = 0
     private var lastWidth: CGFloat = 0
     private var isProgrammaticScroll = false
-    var onProgress: (CGFloat) -> Void = { _ in }
+    var onProgress: (CGFloat, Bool) -> Void = { _, _ in }
     var onSettle: (Int) -> Void = { _ in }
+    private var pendingPages: [AnyView]?
 
     init(pages: [AnyView]) {
         hosts = pages.map { UIHostingController(rootView: $0) }
@@ -231,7 +362,18 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         return nil
     }
 
+    /// 切换动画 / 手指拖动 / 惯性滚动期间不去重设页面内容（会让两页整棵 SwiftUI 树在动画的第一帧里重新 diff，
+    /// 正是点击切换"前几帧卡住"的原因）；先记下，落位后再一次性应用。
+    private var isInteracting: Bool { isProgrammaticScroll || scroll.isDragging || scroll.isDecelerating }
+
     func update(pages: [AnyView]) {
+        if isInteracting { pendingPages = pages; return }
+        for (host, page) in zip(hosts, pages) { host.rootView = page }
+    }
+
+    private func flushPending() {
+        guard let pages = pendingPages else { return }
+        pendingPages = nil
         for (host, page) in zip(hosts, pages) { host.rootView = page }
     }
 
@@ -243,15 +385,11 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         let targetX = view.bounds.width * CGFloat(target)
         if animated {
             isProgrammaticScroll = true
-            DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.70)) {
-                    self.onProgress(CGFloat(target))
-                }
-            }
+            onProgress(CGFloat(target), true)      // 滑块的弹簧由切换器自己（Core Animation）驱动
             scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
         } else {
             scroll.contentOffset = CGPoint(x: targetX, y: 0)
-            DispatchQueue.main.async { self.onProgress(CGFloat(target)) }
+            onProgress(CGFloat(target), false)
         }
     }
 
@@ -271,7 +409,7 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         } else {
             p = raw
         }
-        onProgress(p)
+        onProgress(p, false)
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
@@ -286,6 +424,7 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         let i = Int((scroll.contentOffset.x / view.bounds.width).rounded())
         index = min(max(i, 0), hosts.count - 1)
         onSettle(index)
+        flushPending()
     }
 }
 
@@ -321,14 +460,13 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
             selection: $selection,
             state: state,
             header: AnyView(header),
-            first: AnyView(first),
-            second: AnyView(second)
+            pages: [AnyView(first), AnyView(second)]
         )
-        .onAppear { state.value = CGFloat(selection) }
+        .onAppear { state.set(CGFloat(selection)) }
     }
 }
 
-private struct StickyTabBarWrapper: View {
+struct StickyTabBarWrapper: View {
     let titles: [String]
     let state: PagerProgress
     let onSelect: (Int) -> Void
@@ -340,7 +478,7 @@ private struct StickyTabBarWrapper: View {
     }
 }
 
-private struct StickyHeaderWrapper: View {
+struct StickyHeaderWrapper: View {
     let content: AnyView
     let onHeightChange: (CGFloat) -> Void
 
@@ -354,23 +492,22 @@ private struct StickyHeaderWrapper: View {
     }
 }
 
-private struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
+struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     let titles: [String]
     @Binding var selection: Int
     let state: PagerProgress
     let header: AnyView
-    let first: AnyView
-    let second: AnyView
+    let pages: [AnyView]
 
     func makeUIViewController(context: Context) -> StickyPagedTabsController {
-        let vc = StickyPagedTabsController(state: state, pages: [first, second])
+        let vc = StickyPagedTabsController(state: state, pages: pages)
         vc.onSelectTab = { index in
             if selection != index { selection = index }
         }
         vc.onSettle = { index in
             if selection != index { selection = index }
         }
-        vc.update(titles: titles, header: header, pages: [first, second])
+        vc.update(titles: titles, header: header, pages: pages)
         return vc
     }
 
@@ -381,13 +518,13 @@ private struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
         vc.onSettle = { index in
             if selection != index { selection = index }
         }
-        vc.update(titles: titles, header: header, pages: [first, second])
+        vc.update(titles: titles, header: header, pages: pages)
         vc.show(index: selection, animated: true)
     }
 }
 
 /// 允许外层纵向滚动视图与内层列表的纵向滚动视图同时识别手势，但不同时识别横向分页手势。
-private final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDelegate {
+final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDelegate {
     weak var horizontalPager: UIScrollView?
 
     func gestureRecognizer(
@@ -405,7 +542,7 @@ private final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDel
     }
 }
 
-private final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
+final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private let outerScroll = SimultaneousScrollView()
     private let pagerScroll = UIScrollView()
     private let headerHost = UIHostingController(rootView: AnyView(EmptyView()))
@@ -478,17 +615,36 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         }
     }
 
+    private var pendingUpdate: (titles: [String], header: AnyView, pages: [AnyView])?
+    private var appliedTitles: [String] = []
+
+    /// 切换动画 / 拖动 / 惯性期间不重设内嵌 SwiftUI 内容（见 `PagerController.update`）；落位后一次性应用。
+    private var isInteracting: Bool { isProgrammaticScroll || pagerScroll.isDragging || pagerScroll.isDecelerating }
+
     func update(titles: [String], header: AnyView, pages: [AnyView]) {
+        if isInteracting { pendingUpdate = (titles, header, pages); return }
+        apply(titles: titles, header: header, pages: pages)
+    }
+
+    private func apply(titles: [String], header: AnyView, pages: [AnyView]) {
         headerHost.rootView = AnyView(StickyHeaderWrapper(content: header) { [weak self] h in
             self?.setHeaderHeight(h)
         })
-        tabBarHost.rootView = AnyView(StickyTabBarWrapper(titles: titles, state: state) { [weak self] i in
-            self?.onSelectTab(i)
-        })
-        for (host, page) in zip(pageHosts, pages) {
-            host.rootView = page
+        // 切换器自己是 UIKit 视图、直接观察进度：标题没变就不需要重设（重设会打断它的弹簧动画）。
+        if titles != appliedTitles {
+            appliedTitles = titles
+            tabBarHost.rootView = AnyView(StickyTabBarWrapper(titles: titles, state: state) { [weak self] i in
+                self?.onSelectTab(i)
+            })
         }
+        for (host, page) in zip(pageHosts, pages) { host.rootView = page }
         view.setNeedsLayout()
+    }
+
+    private func flushPending() {
+        guard let u = pendingUpdate else { return }
+        pendingUpdate = nil
+        apply(titles: u.titles, header: u.header, pages: u.pages)
     }
 
     private func setHeaderHeight(_ newHeight: CGFloat) {
@@ -599,15 +755,11 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         let targetX = view.bounds.width * CGFloat(target)
         if animated {
             isProgrammaticScroll = true
-            DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.70)) {
-                    self.state.value = CGFloat(target)
-                }
-            }
+            state.set(CGFloat(target), animated: true)
             pagerScroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
         } else {
             pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
-            DispatchQueue.main.async { self.state.value = CGFloat(target) }
+            state.set(CGFloat(target))
         }
     }
 
@@ -628,7 +780,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
             } else {
                 p = raw
             }
-            state.value = p
+            state.set(p)
             return
         }
 
@@ -689,6 +841,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         index = min(max(i, 0), pageHosts.count - 1)
         syncScrollStateForActivePage()
         onSettle(index)
+        flushPending()
     }
 
     private func syncScrollStateForActivePage() {
@@ -705,5 +858,28 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
             outerCanScroll = false
             innerCanScroll = true
         }
+    }
+}
+
+
+/// 任意页数的吸顶分页：头部随内容一起向上滚走，切换器吸在顶部，下面各页可跟手左右滑动。
+struct StickyPager<Header: View>: View {
+    let titles: [String]
+    @Binding var selection: Int
+    let header: Header
+    let pages: [AnyView]
+    @StateObject private var state: PagerProgress
+
+    init(titles: [String], selection: Binding<Int>, pages: [AnyView], @ViewBuilder header: () -> Header) {
+        self.titles = titles
+        _selection = selection
+        self.pages = pages
+        self.header = header()
+        _state = StateObject(wrappedValue: PagerProgress(CGFloat(selection.wrappedValue)))
+    }
+
+    var body: some View {
+        StickyPagedTabsRepresentable(titles: titles, selection: $selection, state: state,
+                                     header: AnyView(header), pages: pages)
     }
 }

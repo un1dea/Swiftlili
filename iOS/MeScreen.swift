@@ -220,7 +220,6 @@ private struct ProfileView: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @StateObject private var library = MobileLibraryModel()
     @State private var tabIndex = 0
-    @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
 
     private var currentTab: MeLibraryTab {
@@ -228,27 +227,17 @@ private struct ProfileView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            PagerRepresentable(
-                pages: MeLibraryTab.allCases.map { tab in
-                    AnyView(tabPage(tab).environment(\.openVideo, openVideo))
-                },
-                selection: $tabIndex,
-                progress: tabProgress
-            )
-            .ignoresSafeArea(edges: .bottom)
-
-            // 头像一行在上方，液态玻璃标签切换器在下方，顶部无通栏背景。
-            VStack(spacing: 6) {
-                profileHeader
-                TabSwitcher(
-                    titles: MeLibraryTab.allCases.map(\.title),
-                    progress: tabProgress
-                ) { tabIndex = $0 }
-                .frame(maxWidth: 340)
-                .padding(.horizontal, 16)
+        // 头像一行随内容向上滚走，液态玻璃标签切换器吸在顶部；下面三页可跟手左右滑动。
+        StickyPager(
+            titles: MeLibraryTab.allCases.map(\.title),
+            selection: $tabIndex,
+            pages: MeLibraryTab.allCases.map { tab in
+                AnyView(tabPage(tab).environment(\.openVideo, openVideo))
             }
+        ) {
+            profileHeader
         }
+        .ignoresSafeArea(edges: .bottom)
         .background(Color(.systemBackground))
         .task { await library.ensureLoaded(.history, user: user) }
         .onChange(of: tabIndex) { next in
@@ -270,7 +259,7 @@ private struct ProfileView: View {
         let error = library.errors[tab]
 
         return ScrollView {
-            Color.clear.frame(height: 112)
+            Color.clear.frame(height: 50)
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }

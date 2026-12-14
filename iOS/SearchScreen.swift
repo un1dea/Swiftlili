@@ -350,7 +350,6 @@ struct SearchScreen: View {
                     titles: MobileSearchScope.allCases.map(\.title),
                     progress: scopeProgress
                 ) { scopeIndex = $0 }
-                .frame(maxWidth: 240)
                 .padding(.horizontal, 16)
             }
         }

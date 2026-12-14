@@ -204,9 +204,9 @@ struct DynamicScreen: View {
 
             // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
             TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
-                .frame(width: 180)
+                .padding(.leading, max(16, 12 + sidebarInset))
+                .padding(.trailing, 16)
                 .padding(.top, 8)
-                .padding(.leading, sidebarInset > 0 ? 0 : 0)
         }
         .task { await model.loadInitialIfNeeded() }
     }
