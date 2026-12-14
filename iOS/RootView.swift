@@ -69,7 +69,11 @@ struct PadRoot: View {
             .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.bounds.size ?? .zero
         let portrait = size.width < size.height
         _isPortrait = State(initialValue: portrait)
-        _visibility = State(initialValue: portrait ? .detailOnly : .all)
+        var initial: NavigationSplitViewVisibility = portrait ? .detailOnly : .all
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-debugSidebar") { initial = .all }
+        #endif
+        _visibility = State(initialValue: initial)
     }
 
     var body: some View {
@@ -91,6 +95,7 @@ struct PadRoot: View {
             } detail: {
                 SectionScreen(section: selection).id(selection)
             }
+            .splitViewStyle(portrait: portrait)
             .onChange(of: portrait) { applyOrientation($0) }
         }
     }
@@ -130,6 +135,17 @@ struct SectionScreen: View {
         case .popular: FeedScreen(title: "热门", store: DiscoveryViewModel.popularStore)
         case .search: SearchScreen()
         case .me: MeScreen()
+        }
+    }
+}
+
+private extension View {
+    /// 竖屏：侧栏浮在内容上方（内容不动，`.prominentDetail`）；横屏：并排（内容让出位置，`.balanced`）。
+    @ViewBuilder func splitViewStyle(portrait: Bool) -> some View {
+        if portrait {
+            navigationSplitViewStyle(.prominentDetail)
+        } else {
+            navigationSplitViewStyle(.balanced)
         }
     }
 }
