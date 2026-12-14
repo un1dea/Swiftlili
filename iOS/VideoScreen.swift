@@ -165,7 +165,14 @@ final class VideoPageModel: ObservableObject {
     }
 
     private func setFullscreen(_ fullscreen: Bool) {
-        withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = fullscreen }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = fullscreen }
+        } else {
+            // iPhone 进 / 出全屏会同时转屏：转屏本身就是系统给的动画，这里不能再叠一层布局动画，
+            // 否则两层动画同时插值，画面会在旋转途中被拉扯变形。直接切到目标布局，让它随系统转屏一起转过去。
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { isFullscreen = fullscreen }
+        }
         FullscreenCoordinator.shared.isFullscreen = fullscreen
         StatusBarStyleCenter.shared.setHidden(fullscreen)
         if fullscreen { OrientationRequest.landscape() } else { OrientationRequest.portrait() }
@@ -430,7 +437,8 @@ struct VideoScreen: View {
                 }
             }
             .frame(width: W, height: H, alignment: .topLeading)
-            .animation(.easeInOut(duration: 0.35), value: full)
+            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone { t.animation = nil } }
+            .animation(UIDevice.current.userInterfaceIdiom == .pad ? .easeInOut(duration: 0.35) : nil, value: full)
             .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
             .animation(.easeInOut(duration: 0.2), value: toastText)
             .onAppear { refreshInsets() }
