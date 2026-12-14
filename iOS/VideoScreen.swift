@@ -414,18 +414,23 @@ struct VideoScreen: View {
                     .clipped()
                     .offset(y: top)
 
-                // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）。
+                // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）：屏幕居中醒目展示。
                 if let toastText {
                     Text(toastText)
-                        .font(.footnote.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.black.opacity(0.78), in: Capsule())
-                        .frame(width: W, height: H, alignment: .bottom)
-                        .padding(.bottom, (UIDevice.current.userInterfaceIdiom == .phone ? 96 : 36) + safeBottom)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(.black.opacity(0.84))
+                                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                        )
+                        .padding(.horizontal, 32)
+                        .frame(width: W, height: H, alignment: .center)
                         .allowsHitTesting(false)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
             .frame(width: W, height: H, alignment: .topLeading)

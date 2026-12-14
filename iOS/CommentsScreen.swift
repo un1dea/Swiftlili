@@ -134,6 +134,34 @@ struct CommentsList: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
+            // 发评论入口：放在排序栏上方，可容纳 3 行文字的圆角矩形；点击打开半屏输入面板。
+            Button {
+                if currentUserID == nil {
+                    model.message = "请先登录后再发表评论"
+                } else {
+                    composerRequest = ComposerRequest(replyingTo: nil)
+                }
+            } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.subheadline)
+                        .foregroundStyle(Color("AccentColor"))
+                        .padding(.top, 2)
+                    Text(currentUserID == nil ? "登录后发表评论…" : "发一条友善的评论…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 78, alignment: .topLeading)
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
             HStack {
                 Picker("排序", selection: Binding(get: { model.sort }, set: { value in
                     Task { await model.reload(sort: value) }
@@ -145,31 +173,6 @@ struct CommentsList: View {
                 if model.total > 0 { Text("\(Formatters.count(model.total)) 条").font(.footnote).foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
-
-            // 发评论入口：点开半屏输入面板，避免内嵌滚动视图与键盘冲突。
-            Button {
-                if currentUserID == nil {
-                    model.message = "请先登录后再发表评论"
-                } else {
-                    composerRequest = ComposerRequest(replyingTo: nil)
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.subheadline)
-                        .foregroundStyle(Color("AccentColor"))
-                    Text(currentUserID == nil ? "登录后发表评论…" : "发一条友善的评论…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color.secondary.opacity(0.1), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
 
             ForEach(model.items) { comment in
                 CommentRowView(
