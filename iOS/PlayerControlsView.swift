@@ -21,7 +21,9 @@ struct PlayerControlsView: View {
 
             PlayerHUDView(playback: playback)
 
-            if playback.isBuffering {
+            // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
+            // 两者永远不会同时出现、也不会叠在一起。
+            if playback.isBuffering, !(playback.controlsVisible || playback.isScrubbing) {
                 GlassLoadingView().environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
                     .allowsHitTesting(false).transition(.opacity)
             }
@@ -77,11 +79,19 @@ struct PlayerControlsView: View {
     private var centerButtons: some View {
         HStack(spacing: 28) {
             if !isLive { glassButton("gobackward.10", label: "后退 10 秒", size: 22, diameter: 54) { playback.skip(-10) } }
-            glassButton(playback.isPlaying ? "pause.fill" : "play.fill",
-                        label: playback.isPlaying ? "暂停" : "播放", size: 28, diameter: 68) { playback.togglePlay() }
+            ZStack {
+                if playback.isBuffering {
+                    GlassLoadingView()
+                } else {
+                    glassButton(playback.isPlaying ? "pause.fill" : "play.fill",
+                                label: playback.isPlaying ? "暂停" : "播放", size: 28, diameter: 68) { playback.togglePlay() }
+                }
+            }
+            .frame(width: 68, height: 68)
+            // 转圈和播放按钮占同一个位置、瞬间互换：不做交叉淡入，任何一帧里都只有其中一个。
+            .transaction { $0.animation = nil }
             if !isLive { glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) } }
         }
-        .opacity(playback.isBuffering ? 0.4 : 1)
         // 玻璃和图标按画面亮度切换：亮画面 → 浅色玻璃 + 深色图标；暗画面 → 深色玻璃 + 白色图标。
         .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
     }

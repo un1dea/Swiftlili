@@ -496,9 +496,6 @@ struct VideoScreen: View {
             info
             actionBar
             if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
-            if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
-                ExpandableText(text: desc, lineLimit: 3)
-            }
         }
     }
 
@@ -721,7 +718,8 @@ struct VideoScreen: View {
             if let playback = model.playback {
                 PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() })
             }
-            if model.isPreparing || (model.playback == nil && model.errorMessage == nil) {
+            // 播放器一旦存在，加载 / 缓冲就由播放器自己的控制层表现（占用播放按钮的位置），这里不再叠第二个指示。
+            if model.playback == nil, model.errorMessage == nil {
                 GlassLoadingView(text: model.isPreparing ? "正在准备播放…" : "正在加载…").environment(\.colorScheme, .dark)
             }
             if let message = model.errorMessage {
@@ -740,6 +738,10 @@ struct VideoScreen: View {
     private var info: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(model.detail?.title ?? video.title).font(.title3.weight(.semibold))
+            // 简介：标题下面只占一行，放不下才出现折叠箭头；没有简介就不显示。
+            if let desc = model.detail?.desc.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty, desc != "-" {
+                ExpandableText(text: desc)
+            }
             HStack(spacing: 8) {
                 if let face = model.detail.flatMap({ URL(string: $0.owner.face.replacingOccurrences(of: "http://", with: "https://")) }) {
                     CachedImage(url: face, placeholder: Color.secondary.opacity(0.2))
@@ -975,42 +977,61 @@ final class FullscreenCoordinator: ObservableObject {
 /// 是否被截断用一份不限行数的隐藏文本量高度来判断（`Text` 不直接告诉你"是否被截断"）。
 struct ExpandableText: View {
     let text: String
-    let lineLimit: Int
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
-    @State private var clippedHeight: CGFloat = 0
+    @State private var oneLineHeight: CGFloat = 0
 
-    private var isTruncated: Bool { fullHeight > clippedHeight + 1 }
+    /// 一行放不下 = 需要折叠。用一份不限行数 / 一份限一行的隐藏文本比高度（`Text` 不直接告诉你是否被截断）。
+    private var isTruncated: Bool { fullHeight > oneLineHeight + 1 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(text)
-                .font(.callout).foregroundStyle(.secondary)
-                .lineLimit(expanded ? nil : lineLimit)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { geo in
-                    Color.clear.onAppear { clippedHeight = expanded ? clippedHeight : geo.size.height }
-                        .onChange(of: geo.size.height) { if !expanded { clippedHeight = $0 } }
-                })
-                .background(
-                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true).hidden()
-                        .background(GeometryReader { geo in
-                            Color.clear.onAppear { fullHeight = geo.size.height }
-                                .onChange(of: geo.size.height) { fullHeight = $0 }
-                        })
-                )
-            if isTruncated || expanded {
-                Button(expanded ? "收起" : "展开") {
-                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+        Button {
+            guard isTruncated else { return }
+            withAnimation(.easeInOut(duration: 0.22)) { expanded.toggle() }
+        } label: {
+            HStack(alignment: .top, spacing: 6) {
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil : 1)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isTruncated {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .frame(width: 22, height: 18)
                 }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Color("AccentColor"))
-                .buttonStyle(.plain)
-                .frame(minHeight: 28)
-                .accessibilityLabel(expanded ? "收起简介" : "展开简介")
             }
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .background(measure)
+        .accessibilityLabel(expanded ? "收起简介" : "展开简介")
+        .accessibilityValue(text)
+        .accessibilityHint(isTruncated ? "双击切换" : "")
+    }
+
+    /// 测量用（不可见）：整段高度 vs 一行高度，宽度和正文一致（扣掉箭头位置）。
+    private var measure: some View {
+        ZStack {
+            Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [0: $0.size.height]) })
+            Text(text).font(.footnote).lineLimit(1)
+                .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [1: $0.size.height]) })
+        }
+        .padding(.trailing, 28)
+        .hidden()
+        .onPreferenceChange(HeightKey.self) { values in
+            fullHeight = values[0] ?? 0
+            oneLineHeight = values[1] ?? 0
+        }
+    }
+
+    private struct HeightKey: PreferenceKey {
+        static let defaultValue: [Int: CGFloat] = [:]
+        static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) { value.merge(nextValue()) { $1 } }
     }
 }
 
