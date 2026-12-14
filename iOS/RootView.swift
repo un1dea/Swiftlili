@@ -103,20 +103,17 @@ struct PadRoot: View {
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     if docked {
-                        sidebarList.frame(width: sidebarWidth).transition(.move(edge: .leading))
+                        sidebarPanel.frame(width: sidebarWidth + 8).transition(.move(edge: .leading))
                     }
                     SectionScreen(section: selection).id(selection)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if floating {
-                    Color.black.opacity(0.25).ignoresSafeArea()
+                    Color.black.opacity(0.001).ignoresSafeArea()
                         .onTapGesture { sidebar.closeOverlay() }
-                        .transition(.opacity)
-                    sidebarList
-                        .frame(width: sidebarWidth)
-                        .background(.regularMaterial)
-                        .shadow(color: .black.opacity(0.18), radius: 16, x: 4)
-                        .transition(.move(edge: .leading))
+                    sidebarPanel
+                        .frame(width: sidebarWidth + 8)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
             .environmentObject(sidebar)
@@ -134,39 +131,64 @@ struct PadRoot: View {
         }
     }
 
-    /// 自绘的侧栏：像系统侧栏那样——无卡片、圆角整行高亮、背景是侧栏底色。
-    /// （`List(.sidebar)` 脱离 `NavigationSplitView` 后会画成"分组卡片"。）
-    private var sidebarList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Swiftlili")
-                    .font(.title2.weight(.bold))
-                    .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
-                ForEach(AppSection.allCases) { section in
-                    let selected = section == selection
-                    Button {
-                        selection = section
-                        sidebar.closeOverlay()      // 竖屏下选完栏目就把浮着的侧栏收回去
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: section.symbol).frame(width: 24)
-                            Text(section.title)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.body)
-                        .foregroundStyle(selected ? Color.white : Color.primary)
-                        .padding(.horizontal, 12).frame(height: 44)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(selected ? Color.accentColor : .clear))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+    /// 液态玻璃侧栏：浮在窗口边缘的圆角玻璃面板（四周留边），整行胶囊高亮，图标着强调色。
+    /// 面板里自带侧栏按钮（盖住了导航栏上的那个）。
+    private var sidebarPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Spacer(minLength: 0)
+                Button { sidebar.toggle() } label: {
+                    Image(systemName: "sidebar.leading")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起侧栏")
             }
-            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+            ForEach(AppSection.allCases) { section in
+                let selected = section == selection
+                Button {
+                    selection = section
+                    sidebar.closeOverlay()      // 竖屏下选完栏目就把浮着的侧栏收回去
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: section.symbol)
+                            .font(.system(size: 19))
+                            .frame(width: 28)
+                            .foregroundStyle(selected ? Color.white : Color.accentColor)
+                        Text(section.title)
+                            .font(.system(size: 18))
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16).frame(height: 54)
+                    .background(Capsule().fill(selected ? Color.accentColor : .clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
         }
-        .background(Color(.secondarySystemBackground).ignoresSafeArea())
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 12)
+        .glassPanel()
+        .padding(.leading, 8).padding(.vertical, 8)
+    }
+}
+
+private extension View {
+    /// iOS 26+：系统液态玻璃；更早的系统退回到超薄材质。
+    @ViewBuilder func glassPanel() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.08)))
+        }
     }
 }
 
@@ -176,8 +198,11 @@ struct PadSidebarToggle: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigationBarLeading) {
-            Button { sidebar.toggle() } label: { Image(systemName: "sidebar.leading") }
-                .accessibilityLabel("侧栏")
+            // 侧栏并排显示时，面板里自带按钮，这里就不再重复。
+            if sidebar.isPortrait || !sidebar.dockedVisible {
+                Button { sidebar.toggle() } label: { Image(systemName: "sidebar.leading") }
+                    .accessibilityLabel("侧栏")
+            }
         }
     }
 }
