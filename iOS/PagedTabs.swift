@@ -40,18 +40,27 @@ struct TabSwitcher: View {
         GeometryReader { geo in
             let count = max(titles.count, 1)
             let segment = (geo.size.width - inset * 2) / CGFloat(count)
+            // 滑动或切换中段时滑块轻微拉伸形变，落位时回弹，模拟原生液态玻璃的 Q 弹质感。
+            let mid = abs(progress - progress.rounded()) * 2   // 0…1（中点最大）
+            let stretchX = 1 + mid * 0.10
+            let stretchY = 1 - mid * 0.05
             ZStack(alignment: .leading) {
                 Capsule().fill(Color("AccentColor"))
                     .frame(width: segment, height: geo.size.height - inset * 2)
+                    .scaleEffect(x: stretchX, y: stretchY)
                     .offset(x: inset + segment * progress)
                 HStack(spacing: 0) {
                     ForEach(titles.indices, id: \.self) { i in
                         // 离该页越近越白，越远越是主色。
                         let nearness = max(0, 1 - abs(progress - CGFloat(i)))
-                        Button { onSelect(i) } label: {
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            onSelect(i)
+                        } label: {
                             Text(titles[i])
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Color(UIColor.label).opacity(1 - nearness).mix(.white, nearness))
+                                .scaleEffect(1 + nearness * 0.03)
                                 .frame(width: segment, height: geo.size.height)
                                 .contentShape(Rectangle())
                         }
@@ -174,16 +183,43 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         for (host, page) in zip(hosts, pages) { host.rootView = page }
     }
 
-    /// 外部（点切换器）要求显示某一页。拖动 / 惯性滚动期间不打断。
+    /// 外部（点切换器）要求显示某一页。使用弹簧曲线带来原生 Q 弹动效；拖动 / 惯性滚动期间不打断。
     func show(index target: Int, animated: Bool) {
         guard target != index, !scroll.isDragging, !scroll.isDecelerating, view.bounds.width > 0 else { return }
         index = target
-        scroll.setContentOffset(CGPoint(x: view.bounds.width * CGFloat(target), y: 0), animated: animated)
+        let targetX = view.bounds.width * CGFloat(target)
+        if animated {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
+                self.onProgress(CGFloat(target))
+            }
+            UIView.animate(
+                withDuration: 0.44,
+                delay: 0,
+                usingSpringWithDamping: 0.76,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.scroll.contentOffset = CGPoint(x: targetX, y: 0)
+            }
+        } else {
+            scroll.contentOffset = CGPoint(x: targetX, y: 0)
+            onProgress(CGFloat(target))
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard view.bounds.width > 0 else { return }
-        let p = min(max(scrollView.contentOffset.x / view.bounds.width, 0), CGFloat(hosts.count - 1))
+        // 允许轻微越界回弹传递给滑块（0.08 阻尼），让弹簧过冲时滑块也有自然的 Q 弹感。
+        let raw = scrollView.contentOffset.x / view.bounds.width
+        let maxIndex = CGFloat(max(hosts.count - 1, 0))
+        let p: CGFloat
+        if raw < 0 {
+            p = raw * 0.25
+        } else if raw > maxIndex {
+            p = maxIndex + (raw - maxIndex) * 0.25
+        } else {
+            p = raw
+        }
         onProgress(p)
     }
 
@@ -510,13 +546,39 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         guard target != index, !pagerScroll.isDragging, !pagerScroll.isDecelerating, view.bounds.width > 0 else { return }
         index = target
         syncScrollStateForActivePage()
-        pagerScroll.setContentOffset(CGPoint(x: view.bounds.width * CGFloat(target), y: 0), animated: animated)
+        let targetX = view.bounds.width * CGFloat(target)
+        if animated {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
+                self.state.progress = CGFloat(target)
+            }
+            UIView.animate(
+                withDuration: 0.44,
+                delay: 0,
+                usingSpringWithDamping: 0.76,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
+            }
+        } else {
+            pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
+            state.progress = CGFloat(target)
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if scrollView === pagerScroll {
             guard view.bounds.width > 0 else { return }
-            let p = min(max(scrollView.contentOffset.x / view.bounds.width, 0), CGFloat(pageHosts.count - 1))
+            let raw = scrollView.contentOffset.x / view.bounds.width
+            let maxIndex = CGFloat(max(pageHosts.count - 1, 0))
+            let p: CGFloat
+            if raw < 0 {
+                p = raw * 0.25
+            } else if raw > maxIndex {
+                p = maxIndex + (raw - maxIndex) * 0.25
+            } else {
+                p = raw
+            }
             state.progress = p
             return
         }

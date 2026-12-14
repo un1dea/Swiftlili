@@ -1,10 +1,11 @@
 import SwiftUI
 import SwiftliliKit
 
-enum MobileSearchScope: String, CaseIterable, Identifiable {
-    case video = "视频"
-    case user = "UP 主"
-    var id: String { rawValue }
+enum MobileSearchScope: Int, CaseIterable, Identifiable {
+    case video = 0
+    case user = 1
+    var id: Int { rawValue }
+    var title: String { self == .video ? "视频" : "UP 主" }
 }
 
 @MainActor
@@ -13,15 +14,23 @@ final class SearchModel: ObservableObject {
     @Published var users: [SearchUser] = []
     @Published var suggestions: [String] = []
     @Published var history: [String] = []
-    @Published var scope: MobileSearchScope = .video
     @Published var activeQuery = ""
-    @Published var isLoading = false
-    @Published var isLoadingMore = false
-    @Published var hasMore = true
-    @Published var message: String?
     @Published var hasSearched = false
 
-    private var page = 0
+    @Published var isLoadingVideos = false
+    @Published var isLoadingMoreVideos = false
+    @Published var hasMoreVideos = true
+    @Published var videoError: String?
+    @Published private(set) var hasLoadedVideos = false
+
+    @Published var isLoadingUsers = false
+    @Published var isLoadingMoreUsers = false
+    @Published var hasMoreUsers = true
+    @Published var userError: String?
+    @Published private(set) var hasLoadedUsers = false
+
+    private var videoPage = 0
+    private var userPage = 0
     private var generation = 0
     private var suggestionTask: Task<Void, Never>?
     private static let historyKey = "ios.search.history"
@@ -60,42 +69,57 @@ final class SearchModel: ObservableObject {
         }
     }
 
-    func search(_ keyword: String, scope: MobileSearchScope? = nil) async {
+    func search(_ keyword: String, initialScope: MobileSearchScope) async {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let scope { self.scope = scope }
         recordHistory(trimmed)
         suggestionTask?.cancel()
         suggestions = []
 
         generation += 1
         activeQuery = trimmed
-        videos = []
-        users = []
-        page = 0
-        hasMore = true
-        message = nil
+        videos = []; users = []
+        videoPage = 0; userPage = 0
+        hasMoreVideos = true; hasMoreUsers = true
+        videoError = nil; userError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false
         hasSearched = true
 
-        await loadPage(1, generation: generation)
+        await ensureLoaded(scope: initialScope)
     }
 
-    func switchScope(_ newScope: MobileSearchScope) async {
-        guard scope != newScope else { return }
-        scope = newScope
+    func ensureLoaded(scope: MobileSearchScope) async {
         guard hasSearched, !activeQuery.isEmpty else { return }
-        generation += 1
-        videos = []
-        users = []
-        page = 0
-        hasMore = true
-        message = nil
-        await loadPage(1, generation: generation)
+        switch scope {
+        case .video:
+            guard !hasLoadedVideos, !isLoadingVideos else { return }
+            await loadVideoPage(1, generation: generation)
+        case .user:
+            guard !hasLoadedUsers, !isLoadingUsers else { return }
+            await loadUserPage(1, generation: generation)
+        }
     }
 
-    func loadMoreIfNeeded() async {
-        guard hasSearched, hasMore, !isLoading, !isLoadingMore, !activeQuery.isEmpty else { return }
-        await loadPage(page + 1, generation: generation)
+    func retry(scope: MobileSearchScope) async {
+        guard hasSearched, !activeQuery.isEmpty else { return }
+        switch scope {
+        case .video:
+            videoError = nil
+            await loadVideoPage(1, generation: generation)
+        case .user:
+            userError = nil
+            await loadUserPage(1, generation: generation)
+        }
+    }
+
+    func loadMoreVideosIfNeeded() async {
+        guard hasSearched, hasMoreVideos, !isLoadingVideos, !isLoadingMoreVideos, !activeQuery.isEmpty else { return }
+        await loadVideoPage(videoPage + 1, generation: generation)
+    }
+
+    func loadMoreUsersIfNeeded() async {
+        guard hasSearched, hasMoreUsers, !isLoadingUsers, !isLoadingMoreUsers, !activeQuery.isEmpty else { return }
+        await loadUserPage(userPage + 1, generation: generation)
     }
 
     func clearSearch() {
@@ -103,14 +127,14 @@ final class SearchModel: ObservableObject {
         suggestionTask?.cancel()
         suggestions = []
         activeQuery = ""
-        videos = []
-        users = []
-        page = 0
-        hasMore = true
-        message = nil
+        videos = []; users = []
+        videoPage = 0; userPage = 0
+        hasMoreVideos = true; hasMoreUsers = true
+        videoError = nil; userError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false
         hasSearched = false
-        isLoading = false
-        isLoadingMore = false
+        isLoadingVideos = false; isLoadingMoreVideos = false
+        isLoadingUsers = false; isLoadingMoreUsers = false
     }
 
     func removeHistory(_ item: String) {
@@ -131,85 +155,114 @@ final class SearchModel: ObservableObject {
         UserDefaults.standard.set(next, forKey: Self.historyKey)
     }
 
-    private func loadPage(_ targetPage: Int, generation reqGen: Int) async {
-        if targetPage == 1 { isLoading = true } else { isLoadingMore = true }
+    private func loadVideoPage(_ targetPage: Int, generation reqGen: Int) async {
+        if targetPage == 1 { isLoadingVideos = true } else { isLoadingMoreVideos = true }
         defer {
             if reqGen == generation {
-                isLoading = false
-                isLoadingMore = false
+                isLoadingVideos = false
+                isLoadingMoreVideos = false
             }
         }
         do {
-            switch scope {
-            case .video:
-                let response = try await APIClient.shared.send(SearchEndpoint(keyword: activeQuery, page: targetPage))
-                guard reqGen == generation else { return }
-                guard response.code == 0, let data = response.data else {
-                    throw APIError.server(code: response.code, message: response.message)
-                }
-                let known = Set(videos.map(\.id))
-                let fresh = data.videos.map(Video.init).filter { !known.contains($0.id) }
-                videos.append(contentsOf: fresh)
-                page = targetPage
-                hasMore = !data.videos.isEmpty && !fresh.isEmpty
-            case .user:
-                let signedItems = try await WBISigner.shared.sign([
-                    "search_type": "bili_user",
-                    "keyword": activeQuery,
-                    "page": String(targetPage),
-                    "page_size": "36",
-                    "order_sort": "0",
-                    "user_type": "0",
-                    "platform": "pc",
-                    "highlight": "1",
-                    "single_column": "0",
-                    "from_source": "web_search",
-                    "source_tag": "3",
-                    "web_location": "1430654"
-                ])
-                let response = try await APIClient.shared.send(UserSearchEndpoint(signedItems: signedItems))
-                guard reqGen == generation else { return }
-                guard response.code == 0, let data = response.data else {
-                    throw APIError.server(code: response.code, message: response.message)
-                }
-                let known = Set(users.map(\.id))
-                let fresh = data.users.filter { !known.contains($0.id) }
-                users.append(contentsOf: fresh)
-                page = targetPage
-                hasMore = !data.users.isEmpty && !fresh.isEmpty
+            let response = try await APIClient.shared.send(SearchEndpoint(keyword: activeQuery, page: targetPage))
+            guard reqGen == generation else { return }
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
             }
+            let known = Set(videos.map(\.id))
+            let fresh = data.videos.map(Video.init).filter { !known.contains($0.id) }
+            videos.append(contentsOf: fresh)
+            videoPage = targetPage
+            hasLoadedVideos = true
+            hasMoreVideos = !data.videos.isEmpty && !fresh.isEmpty
         } catch is CancellationError {
         } catch {
             guard reqGen == generation else { return }
-            if targetPage == 1 { message = error.localizedDescription }
-            hasMore = false
+            if targetPage == 1 { videoError = error.localizedDescription }
+            hasMoreVideos = false
+        }
+    }
+
+    private func loadUserPage(_ targetPage: Int, generation reqGen: Int) async {
+        if targetPage == 1 { isLoadingUsers = true } else { isLoadingMoreUsers = true }
+        defer {
+            if reqGen == generation {
+                isLoadingUsers = false
+                isLoadingMoreUsers = false
+            }
+        }
+        do {
+            let signedItems = try await WBISigner.shared.sign([
+                "search_type": "bili_user",
+                "keyword": activeQuery,
+                "page": String(targetPage),
+                "page_size": "36",
+                "order_sort": "0",
+                "user_type": "0",
+                "platform": "pc",
+                "highlight": "1",
+                "single_column": "0",
+                "from_source": "web_search",
+                "source_tag": "3",
+                "web_location": "1430654"
+            ])
+            let response = try await APIClient.shared.send(UserSearchEndpoint(signedItems: signedItems))
+            guard reqGen == generation else { return }
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let known = Set(users.map(\.id))
+            let fresh = data.users.filter { !known.contains($0.id) }
+            users.append(contentsOf: fresh)
+            userPage = targetPage
+            hasLoadedUsers = true
+            hasMoreUsers = !data.users.isEmpty && !fresh.isEmpty
+        } catch is CancellationError {
+        } catch {
+            guard reqGen == generation else { return }
+            if targetPage == 1 { userError = error.localizedDescription }
+            hasMoreUsers = false
         }
     }
 }
 
-/// 搜索页：按 Apple HIG（`searching.md` / `search-fields.md`）设计——
-/// 顶部内联搜索栏 + 隐私可控的搜索历史 + 防抖实时联想 + 分类 Scope Bar + 无限滚动结果。
+/// 搜索页：按 Apple HIG（`searching.md` / `search-fields.md` / `liquid-glass.md`）设计——
+/// 顶部无通栏背景，液态玻璃搜索框与分类切换器直接悬浮在内容上方，支持跟手左右滑动切换「视频 / UP 主」。
 struct SearchScreen: View {
     @StateObject private var model = SearchModel()
+    @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @State private var text = ""
+    @State private var scopeIndex = 0
+    @State private var scopeProgress: CGFloat = 0
     @FocusState private var isFocused: Bool
+
+    private var currentScope: MobileSearchScope {
+        MobileSearchScope(rawValue: scopeIndex) ?? .video
+    }
 
     private var showingSuggestions: Bool {
         isFocused && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.suggestions.isEmpty
     }
 
     var body: some View {
-        Group {
+        ZStack(alignment: .top) {
             if showingSuggestions {
                 suggestionsList
             } else if !model.hasSearched {
                 landingView
             } else {
-                resultsView
+                PagerRepresentable(
+                    pages: [
+                        AnyView(videoResultsScroll.environment(\.openVideo, openVideo)),
+                        AnyView(userResultsScroll)
+                    ],
+                    selection: $scopeIndex,
+                    progress: $scopeProgress
+                )
+                .ignoresSafeArea(edges: .bottom)
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
+
             searchHeader
         }
         .background(Color(.systemBackground))
@@ -222,9 +275,14 @@ struct SearchScreen: View {
                 model.updateSuggestions(for: newValue)
             }
         }
+        .onChange(of: scopeIndex) { next in
+            if let scope = MobileSearchScope(rawValue: next) {
+                Task { await model.ensureLoaded(scope: scope) }
+            }
+        }
     }
 
-    // MARK: - 顶部搜索栏 + 范围切换
+    // MARK: - 顶部悬浮液态玻璃搜索栏 + 范围切换
 
     private var searchHeader: some View {
         VStack(spacing: 10) {
@@ -288,20 +346,14 @@ struct SearchScreen: View {
             .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
 
             if model.hasSearched && !showingSuggestions {
-                BiliSegmentedPicker(
-                    items: MobileSearchScope.allCases,
-                    title: \.rawValue,
-                    selection: Binding(
-                        get: { model.scope },
-                        set: { next in Task { await model.switchScope(next) } }
-                    )
-                )
-                .frame(height: 32)
+                TabSwitcher(
+                    titles: MobileSearchScope.allCases.map(\.title),
+                    progress: scopeProgress
+                ) { scopeIndex = $0 }
+                .frame(maxWidth: 240)
                 .padding(.horizontal, 16)
-                .padding(.bottom, 4)
             }
         }
-        .padding(.bottom, 6)
     }
 
     // MARK: - 实时联想列表
@@ -309,6 +361,7 @@ struct SearchScreen: View {
     private var suggestionsList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
+                Color.clear.frame(height: 60)
                 ForEach(model.suggestions, id: \.self) { item in
                     HStack(spacing: 12) {
                         Button {
@@ -356,6 +409,7 @@ struct SearchScreen: View {
     private var landingView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                Color.clear.frame(height: 54)
                 if !model.history.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -396,7 +450,6 @@ struct SearchScreen: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 12)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -410,7 +463,7 @@ struct SearchScreen: View {
                             .foregroundStyle(.tertiary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 90)
+                    .padding(.top, 70)
                 }
             }
         }
@@ -418,67 +471,78 @@ struct SearchScreen: View {
         .onTapGesture { isFocused = false; dismissKeyboard() }
     }
 
-    // MARK: - 搜索结果
+    // MARK: - 搜索结果双页（支持跟手左右滑动切换）
 
-    private var resultsView: some View {
+    private var videoResultsScroll: some View {
         ScrollView {
-            if model.isLoading {
+            Color.clear.frame(height: 106)
+            if model.isLoadingVideos && model.videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 60)
-            } else if let message = model.message {
-                VStack(spacing: 10) {
-                    Text(message)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("重试") { Task { await model.search(model.activeQuery) } }
-                        .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 60)
-                .padding(.horizontal, 24)
+                    .padding(.top, 50)
+            } else if let error = model.videoError, model.videos.isEmpty {
+                errorView(error) { Task { await model.retry(scope: .video) } }
+            } else if model.hasLoadedVideos, model.videos.isEmpty {
+                emptyResultView("没有找到与「\(model.activeQuery)」相关的视频")
             } else {
-                switch model.scope {
-                case .video:
-                    if model.videos.isEmpty {
-                        emptyResultView("没有找到与「\(model.activeQuery)」相关的视频")
-                    } else {
-                        VideoGridView(videos: model.videos) { video in
-                            if video.id == model.videos.last?.id {
-                                Task { await model.loadMoreIfNeeded() }
-                            }
-                        }
-                        loadMoreFooter
-                    }
-                case .user:
-                    if model.users.isEmpty {
-                        emptyResultView("没有找到与「\(model.activeQuery)」相关的 UP 主")
-                    } else {
-                        userGrid
-                        loadMoreFooter
+                VideoGridView(videos: model.videos) { video in
+                    if video.id == model.videos.last?.id {
+                        Task { await model.loadMoreVideosIfNeeded() }
                     }
                 }
+                loadMoreFooter(isLoadingMore: model.isLoadingMoreVideos, hasMore: model.hasMoreVideos)
             }
+            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
         }
         .scrollDismissesKeyboard(.interactively)
         .onTapGesture { isFocused = false; dismissKeyboard() }
     }
 
-    private var userGrid: some View {
+    private var userResultsScroll: some View {
         let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
-        return LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(model.users) { user in
-                SearchUserCard(user: user)
-                    .onAppear {
-                        if user.id == model.users.last?.id {
-                            Task { await model.loadMoreIfNeeded() }
-                        }
+        return ScrollView {
+            Color.clear.frame(height: 106)
+            if model.isLoadingUsers && model.users.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 50)
+            } else if let error = model.userError, model.users.isEmpty {
+                errorView(error) { Task { await model.retry(scope: .user) } }
+            } else if model.hasLoadedUsers, model.users.isEmpty {
+                emptyResultView("没有找到与「\(model.activeQuery)」相关的 UP 主")
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(model.users) { user in
+                        SearchUserCard(user: user)
+                            .onAppear {
+                                if user.id == model.users.last?.id {
+                                    Task { await model.loadMoreUsersIfNeeded() }
+                                }
+                            }
                     }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                loadMoreFooter(isLoadingMore: model.isLoadingMoreUsers, hasMore: model.hasMoreUsers)
             }
+            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isFocused = false; dismissKeyboard() }
+    }
+
+    private func errorView(_ message: String, retry: @escaping () -> Void) -> some View {
+        VStack(spacing: 10) {
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("重试", action: retry)
+                .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 50)
+        .padding(.horizontal, 24)
     }
 
     private func emptyResultView(_ text: String) -> some View {
@@ -492,16 +556,16 @@ struct SearchScreen: View {
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 70)
+        .padding(.top, 60)
         .padding(.horizontal, 24)
     }
 
-    @ViewBuilder private var loadMoreFooter: some View {
-        if model.isLoadingMore {
+    @ViewBuilder private func loadMoreFooter(isLoadingMore: Bool, hasMore: Bool) -> some View {
+        if isLoadingMore {
             ProgressView()
                 .frame(maxWidth: .infinity)
                 .padding(20)
-        } else if !model.hasMore {
+        } else if !hasMore {
             Text("没有更多结果")
                 .font(.footnote)
                 .foregroundStyle(.tertiary)
@@ -515,7 +579,7 @@ struct SearchScreen: View {
         guard !trimmed.isEmpty else { return }
         text = trimmed
         isFocused = false
-        Task { await model.search(trimmed) }
+        Task { await model.search(trimmed, initialScope: currentScope) }
     }
 }
 

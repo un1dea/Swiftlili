@@ -19,178 +19,190 @@ struct MeScreen: View {
     }
 }
 
-private enum MeLibraryTab: String, CaseIterable, Identifiable {
-    case history = "历史记录"
-    case watchLater = "稍后再看"
-    case favorites = "我的收藏"
-    var id: String { rawValue }
+private enum MeLibraryTab: Int, CaseIterable, Identifiable {
+    case history = 0
+    case watchLater = 1
+    case favorites = 2
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .history: "历史记录"
+        case .watchLater: "稍后再看"
+        case .favorites: "我的收藏"
+        }
+    }
 }
 
 @MainActor
 private final class MobileLibraryModel: ObservableObject {
-    @Published var tab: MeLibraryTab = .history
-    @Published private(set) var videos: [Video] = []
+    @Published private(set) var historyVideos: [Video] = []
+    @Published private(set) var watchLaterVideos: [Video] = []
+    @Published private(set) var favoriteVideos: [Video] = []
     @Published private(set) var folders: [FavoriteFolder] = []
     @Published var selectedFolderID: Int64?
-    @Published var isLoading = false
-    @Published var isLoadingMore = false
-    @Published var hasMore = true
-    @Published var errorMessage: String?
+
+    @Published private(set) var loadingTabs: Set<MeLibraryTab> = []
+    @Published private(set) var loadingMoreTabs: Set<MeLibraryTab> = []
+    @Published private(set) var loadedTabs: Set<MeLibraryTab> = []
+    @Published private(set) var hasMoreTabs: [MeLibraryTab: Bool] = [.history: true, .watchLater: false, .favorites: true]
+    @Published private(set) var errors: [MeLibraryTab: String] = [:]
 
     private var historyMax: Int64 = 0
     private var historyViewAt = 0
     private var historyBusiness = ""
-    private var page = 0
-    private var generation = 0
-    private var hasLoaded = false
+    private var favoritePage = 0
 
-    func loadInitialIfNeeded(user: AuthenticatedUser) async {
-        guard !hasLoaded else { return }
-        await reload(user: user)
+    func videos(for tab: MeLibraryTab) -> [Video] {
+        switch tab {
+        case .history: historyVideos
+        case .watchLater: watchLaterVideos
+        case .favorites: favoriteVideos
+        }
     }
 
-    func switchTab(_ next: MeLibraryTab, user: AuthenticatedUser) async {
-        guard tab != next else { return }
-        tab = next
-        await reload(user: user)
+    func ensureLoaded(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
+        guard !loadedTabs.contains(tab), !loadingTabs.contains(tab) else { return }
+        await reload(tab, user: user)
     }
 
     func selectFolder(_ folderID: Int64, user: AuthenticatedUser) async {
         guard selectedFolderID != folderID else { return }
         selectedFolderID = folderID
-        await reload(user: user, keepFolders: true)
+        await reload(.favorites, user: user, keepFolders: true)
     }
 
-    func reload(user: AuthenticatedUser, keepFolders: Bool = false) async {
-        generation += 1
-        let reqGen = generation
-        videos = []
-        if !keepFolders && tab == .favorites { folders = [] }
-        historyMax = 0; historyViewAt = 0; historyBusiness = ""; page = 0
-        hasMore = true; errorMessage = nil
-        isLoading = true
-        defer { if reqGen == generation { isLoading = false } }
+    func reload(_ tab: MeLibraryTab, user: AuthenticatedUser, keepFolders: Bool = false) async {
+        guard !loadingTabs.contains(tab) else { return }
+        loadingTabs.insert(tab)
+        errors.removeValue(forKey: tab)
+        defer { loadingTabs.remove(tab) }
 
         do {
-            if tab == .favorites, folders.isEmpty {
-                let resp = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id))
-                guard reqGen == generation else { return }
+            switch tab {
+            case .history:
+                historyMax = 0; historyViewAt = 0; historyBusiness = ""
+                historyVideos = []
+                hasMoreTabs[.history] = true
+                try await fetchHistoryPage()
+            case .watchLater:
+                watchLaterVideos = []
+                let resp = try await APIClient.shared.send(WatchLaterEndpoint())
                 guard resp.code == 0, let data = resp.data else {
                     throw APIError.server(code: resp.code, message: resp.message)
                 }
-                folders = data.list ?? []
-                if selectedFolderID == nil || !folders.contains(where: { $0.id == selectedFolderID }) {
-                    selectedFolderID = folders.first?.id
+                watchLaterVideos = data.list.map { item in
+                    Video(
+                        id: item.bvid,
+                        title: item.title,
+                        creator: item.owner.name,
+                        views: "\(Formatters.count(item.stat.view))播放",
+                        published: "",
+                        duration: Formatters.duration(item.duration),
+                        thumbnailURL: secureURL(item.pic),
+                        ownerID: item.owner.mid,
+                        danmaku: item.stat.danmaku,
+                        comments: item.stat.reply
+                    )
                 }
+                hasMoreTabs[.watchLater] = false
+            case .favorites:
+                if !keepFolders || folders.isEmpty {
+                    let resp = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id))
+                    guard resp.code == 0, let data = resp.data else {
+                        throw APIError.server(code: resp.code, message: resp.message)
+                    }
+                    folders = data.list ?? []
+                    if selectedFolderID == nil || !folders.contains(where: { $0.id == selectedFolderID }) {
+                        selectedFolderID = folders.first?.id
+                    }
+                }
+                favoritePage = 0
+                favoriteVideos = []
+                hasMoreTabs[.favorites] = true
+                try await fetchFavoritesPage()
             }
-            try await fetchNextPage(reqGen: reqGen)
-            if reqGen == generation { hasLoaded = true }
+            loadedTabs.insert(tab)
         } catch is CancellationError {
         } catch {
-            if reqGen == generation { errorMessage = error.localizedDescription }
+            errors[tab] = error.localizedDescription
         }
     }
 
-    func loadMoreIfNeeded(current: Video, user: AuthenticatedUser) async {
-        guard current.id == videos.last?.id, hasMore, !isLoading, !isLoadingMore else { return }
-        let reqGen = generation
-        isLoadingMore = true
-        defer { if reqGen == generation { isLoadingMore = false } }
+    func loadMoreIfNeeded(_ tab: MeLibraryTab, current: Video) async {
+        let list = videos(for: tab)
+        guard current.id == list.last?.id,
+              hasMoreTabs[tab] == true,
+              !loadingTabs.contains(tab),
+              !loadingMoreTabs.contains(tab) else { return }
+        loadingMoreTabs.insert(tab)
+        defer { loadingMoreTabs.remove(tab) }
         do {
-            try await fetchNextPage(reqGen: reqGen)
+            switch tab {
+            case .history: try await fetchHistoryPage()
+            case .favorites: try await fetchFavoritesPage()
+            case .watchLater: hasMoreTabs[.watchLater] = false
+            }
         } catch {
-            if reqGen == generation { hasMore = false }
+            hasMoreTabs[tab] = false
         }
     }
 
-    private func fetchNextPage(reqGen: Int) async throws {
-        switch tab {
-        case .history:
-            let oldMax = historyMax, oldViewAt = historyViewAt, oldBiz = historyBusiness
-            let resp = try await APIClient.shared.send(HistoryEndpoint(
-                max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: "archive"
-            ))
-            guard reqGen == generation else { return }
-            guard resp.code == 0, let data = resp.data else {
-                throw APIError.server(code: resp.code, message: resp.message)
-            }
-            let mapped = data.list.compactMap { item -> Video? in
-                guard let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
-                let progressText = item.progress < 0 ? "已看完" : (item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : "")
-                return Video(
-                    id: bvid,
-                    title: item.title,
-                    creator: item.authorName,
-                    views: progressText,
-                    published: Formatters.relativeDate(item.viewAt),
-                    duration: Formatters.duration(item.duration),
-                    thumbnailURL: secureURL(item.cover),
-                    ownerID: item.authorMid
-                )
-            }
-            appendUnique(mapped)
-            historyMax = data.cursor.max
-            historyViewAt = data.cursor.viewAt
-            historyBusiness = data.cursor.business
-            let advanced = historyMax != oldMax || historyViewAt != oldViewAt || historyBusiness != oldBiz
-            hasMore = !data.list.isEmpty && advanced
-
-        case .watchLater:
-            guard page == 0 else { hasMore = false; return }
-            let resp = try await APIClient.shared.send(WatchLaterEndpoint())
-            guard reqGen == generation else { return }
-            guard resp.code == 0, let data = resp.data else {
-                throw APIError.server(code: resp.code, message: resp.message)
-            }
-            let mapped = data.list.map { item in
-                Video(
-                    id: item.bvid,
-                    title: item.title,
-                    creator: item.owner.name,
-                    views: "\(Formatters.count(item.stat.view))播放",
-                    published: "",
-                    duration: Formatters.duration(item.duration),
-                    thumbnailURL: secureURL(item.pic),
-                    ownerID: item.owner.mid,
-                    danmaku: item.stat.danmaku,
-                    comments: item.stat.reply
-                )
-            }
-            appendUnique(mapped)
-            page = 1
-            hasMore = false
-
-        case .favorites:
-            guard let folderID = selectedFolderID else { hasMore = false; return }
-            let nextPage = page + 1
-            let resp = try await APIClient.shared.send(FavoriteResourcesEndpoint(folderID: folderID, page: nextPage))
-            guard reqGen == generation else { return }
-            guard resp.code == 0, let data = resp.data else {
-                throw APIError.server(code: resp.code, message: resp.message)
-            }
-            let medias = data.medias ?? []
-            let mapped = medias.map { item in
-                Video(
-                    id: item.bvid,
-                    title: item.title,
-                    creator: item.upper.name,
-                    views: "\(Formatters.count(item.cntInfo.play))播放",
-                    published: "",
-                    duration: Formatters.duration(item.duration),
-                    thumbnailURL: secureURL(item.cover),
-                    ownerID: item.upper.mid,
-                    danmaku: item.cntInfo.danmaku
-                )
-            }
-            appendUnique(mapped)
-            page = nextPage
-            hasMore = data.hasMore && !medias.isEmpty
+    private func fetchHistoryPage() async throws {
+        let oldMax = historyMax, oldViewAt = historyViewAt, oldBiz = historyBusiness
+        let resp = try await APIClient.shared.send(HistoryEndpoint(
+            max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: "archive"
+        ))
+        guard resp.code == 0, let data = resp.data else {
+            throw APIError.server(code: resp.code, message: resp.message)
         }
+        let mapped = data.list.compactMap { item -> Video? in
+            guard let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
+            let progressText = item.progress < 0 ? "已看完" : (item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : "")
+            return Video(
+                id: bvid,
+                title: item.title,
+                creator: item.authorName,
+                views: progressText,
+                published: Formatters.relativeDate(item.viewAt),
+                duration: Formatters.duration(item.duration),
+                thumbnailURL: secureURL(item.cover),
+                ownerID: item.authorMid
+            )
+        }
+        var known = Set(historyVideos.map(\.id))
+        historyVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
+        historyMax = data.cursor.max
+        historyViewAt = data.cursor.viewAt
+        historyBusiness = data.cursor.business
+        let advanced = historyMax != oldMax || historyViewAt != oldViewAt || historyBusiness != oldBiz
+        hasMoreTabs[.history] = !data.list.isEmpty && advanced
     }
 
-    private func appendUnique(_ fresh: [Video]) {
-        var known = Set(videos.map(\.id))
-        videos.append(contentsOf: fresh.filter { known.insert($0.id).inserted })
+    private func fetchFavoritesPage() async throws {
+        guard let folderID = selectedFolderID else { hasMoreTabs[.favorites] = false; return }
+        let nextPage = favoritePage + 1
+        let resp = try await APIClient.shared.send(FavoriteResourcesEndpoint(folderID: folderID, page: nextPage))
+        guard resp.code == 0, let data = resp.data else {
+            throw APIError.server(code: resp.code, message: resp.message)
+        }
+        let medias = data.medias ?? []
+        let mapped = medias.map { item in
+            Video(
+                id: item.bvid,
+                title: item.title,
+                creator: item.upper.name,
+                views: "\(Formatters.count(item.cntInfo.play))播放",
+                published: "",
+                duration: Formatters.duration(item.duration),
+                thumbnailURL: secureURL(item.cover),
+                ownerID: item.upper.mid,
+                danmaku: item.cntInfo.danmaku
+            )
+        }
+        var known = Set(favoriteVideos.map(\.id))
+        favoriteVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
+        favoritePage = nextPage
+        hasMoreTabs[.favorites] = data.hasMore && !medias.isEmpty
     }
 
     private func secureURL(_ raw: String) -> URL? {
@@ -204,86 +216,112 @@ private final class MobileLibraryModel: ObservableObject {
 private struct ProfileView: View {
     let user: AuthenticatedUser
     @EnvironmentObject private var session: SessionModel
+    @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @StateObject private var library = MobileLibraryModel()
+    @State private var tabIndex = 0
+    @State private var tabProgress: CGFloat = 0
     @State private var showLogoutConfirm = false
 
+    private var currentTab: MeLibraryTab {
+        MeLibraryTab(rawValue: tabIndex) ?? .history
+    }
+
     var body: some View {
-        ScrollView {
-            profileHeader
-            if library.tab == .favorites, !library.folders.isEmpty {
-                folderStrip
-            }
-            if library.isLoading && library.videos.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 60)
-            } else if let error = library.errorMessage, library.videos.isEmpty {
-                VStack(spacing: 10) {
-                    Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("重试") { Task { await library.reload(user: user) } }.buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 60)
-                .padding(.horizontal, 24)
-            } else if library.videos.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: emptyIcon)
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(emptyText)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 70)
-            } else {
-                VideoGridView(videos: library.videos) { video in
-                    Task { await library.loadMoreIfNeeded(current: video, user: user) }
-                }
-                if library.isLoadingMore {
-                    ProgressView().padding(20)
-                } else if !library.hasMore {
-                    Text("没有更多了")
-                        .font(.footnote)
-                        .foregroundStyle(.tertiary)
-                        .padding(20)
-                }
+        ZStack(alignment: .top) {
+            PagerRepresentable(
+                pages: MeLibraryTab.allCases.map { tab in
+                    AnyView(tabPage(tab).environment(\.openVideo, openVideo))
+                },
+                selection: $tabIndex,
+                progress: $tabProgress
+            )
+            .ignoresSafeArea(edges: .bottom)
+
+            // 头像一行在上方，液态玻璃标签切换器在下方，顶部无通栏背景。
+            VStack(spacing: 6) {
+                profileHeader
+                TabSwitcher(
+                    titles: MeLibraryTab.allCases.map(\.title),
+                    progress: tabProgress
+                ) { tabIndex = $0 }
+                .frame(maxWidth: 340)
+                .padding(.horizontal, 16)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // 顶部无背景条：液态玻璃标签胶囊直接悬浮在内容上方。
-            let selectedIndex = MeLibraryTab.allCases.firstIndex(of: library.tab) ?? 0
-            TabSwitcher(
-                titles: MeLibraryTab.allCases.map(\.rawValue),
-                progress: CGFloat(selectedIndex)
-            ) { idx in
-                let target = MeLibraryTab.allCases[idx]
-                Task { await library.switchTab(target, user: user) }
-            }
-            .frame(maxWidth: 320)
-            .padding(.leading, max(16, 12 + sidebarInset))
-            .padding(.trailing, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: sidebarInset > 0 ? .leading : .center)
-        }
-        .refreshable { await library.reload(user: user) }
         .background(Color(.systemBackground))
-        .task { await library.loadInitialIfNeeded(user: user) }
+        .task { await library.ensureLoaded(.history, user: user) }
+        .onChange(of: tabIndex) { next in
+            if let tab = MeLibraryTab(rawValue: next) {
+                Task { await library.ensureLoaded(tab, user: user) }
+            }
+        }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { session.logOut() }
             Button("取消", role: .cancel) {}
         }
     }
 
+    private func tabPage(_ tab: MeLibraryTab) -> some View {
+        let videos = library.videos(for: tab)
+        let isLoading = library.loadingTabs.contains(tab)
+        let isLoadingMore = library.loadingMoreTabs.contains(tab)
+        let hasMore = library.hasMoreTabs[tab] ?? false
+        let error = library.errors[tab]
+
+        return ScrollView {
+            Color.clear.frame(height: 112)
+            if tab == .favorites, !library.folders.isEmpty {
+                folderStrip
+            }
+            if isLoading && videos.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 50)
+            } else if let error, videos.isEmpty {
+                VStack(spacing: 10) {
+                    Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("重试") { Task { await library.reload(tab, user: user) } }.buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 50)
+                .padding(.horizontal, 24)
+            } else if videos.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: emptyIcon(for: tab))
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text(emptyText(for: tab))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 60)
+            } else {
+                VideoGridView(videos: videos) { video in
+                    Task { await library.loadMoreIfNeeded(tab, current: video) }
+                }
+                if isLoadingMore {
+                    ProgressView().padding(20)
+                } else if !hasMore {
+                    Text("没有更多了")
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                        .padding(20)
+                }
+            }
+            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
+        }
+        .refreshable { await library.reload(tab, user: user) }
+    }
+
     private var profileHeader: some View {
         HStack(spacing: 12) {
             CachedImage(url: user.avatarURL, placeholder: Color.secondary.opacity(0.2))
-                .frame(width: 52, height: 52)
+                .frame(width: 44, height: 44)
                 .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(user.name)
                     .font(.headline)
                     .lineLimit(1)
@@ -296,7 +334,7 @@ private struct ProfileView: View {
 
             Menu {
                 Button {
-                    Task { await library.reload(user: user) }
+                    Task { await library.reload(currentTab, user: user) }
                 } label: {
                     Label("刷新列表", systemImage: "arrow.clockwise")
                 }
@@ -315,10 +353,9 @@ private struct ProfileView: View {
             }
             .accessibilityLabel("账号操作")
         }
-        .padding(.leading, 16)
+        .padding(.leading, max(16, 12 + sidebarInset))
         .padding(.trailing, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
+        .padding(.top, 6)
     }
 
     private var folderStrip: some View {
@@ -345,16 +382,16 @@ private struct ProfileView: View {
         }
     }
 
-    private var emptyIcon: String {
-        switch library.tab {
+    private func emptyIcon(for tab: MeLibraryTab) -> String {
+        switch tab {
         case .history: return "clock"
         case .watchLater: return "play.square.stack"
         case .favorites: return "star"
         }
     }
 
-    private var emptyText: String {
-        switch library.tab {
+    private func emptyText(for tab: MeLibraryTab) -> String {
+        switch tab {
         case .history: return "还没有观看记录"
         case .watchLater: return "稍后再看列表为空"
         case .favorites: return "这个收藏夹还没有视频"
