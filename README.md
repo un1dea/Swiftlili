@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/icon.png" alt="Swiftlili 图标" width="128" height="128" />
+
 # Swiftlili
 
 ### 为 macOS 打造的第三方哔哩哔哩客户端
