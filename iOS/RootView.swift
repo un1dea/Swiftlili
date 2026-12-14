@@ -389,7 +389,10 @@ struct HomeScreen: View {
 
                 ZStack(alignment: .top) {
                     // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
-                    Color.black.opacity(isPad ? 0.12 : 0.22).ignoresSafeArea()
+                    // 压暗只盖搜索框**下面**：搜索框、取消按钮和状态栏周围保持原亮度（输入态它们应该是最亮的）。
+                    Color.black.opacity(isPad ? 0.12 : 0.22)
+                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
+                        .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { endSearching() }
                     panel(width: isPad ? barWidth : geo.size.width - 32)
@@ -410,6 +413,11 @@ struct HomeScreen: View {
         .onAppear {
             // 调试：`-debugHomeSearch [关键词]` —— 2 秒后进入搜索输入态（可带输入内容）。
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("-debugHomeFocusOnly") {
+                // 只给输入框焦点（等价于用户点到文字区域）：面板必须由焦点变化驱动出现。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { focused = true }
+                return
+            }
             guard let i = args.firstIndex(of: "-debugHomeSearch") else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 beginSearching()
@@ -418,6 +426,10 @@ struct HomeScreen: View {
             }
         }
         #endif
+        .onChange(of: focused) { isFocused in
+            // 只要输入框拿到焦点（点哪儿、怎么点的都算）就进入搜索态；面板由 isSearching 驱动。
+            if isFocused, !isSearching { beginSearching() }
+        }
         .onChange(of: text) { new in
             if new.trimmingCharacters(in: .whitespaces).isEmpty { model.suggestions = [] } else { model.updateSuggestions(for: new) }
         }
@@ -447,8 +459,9 @@ struct HomeScreen: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 44)
+            .contentShape(Capsule())
+            .onTapGesture { focused = true }
             .modifier(FloatingGlassCapsule(interactive: true))
-            .onTapGesture { beginSearching() }
 
             if isSearching && !isPad {
                 Button("取消") { endSearching() }
@@ -552,6 +565,7 @@ struct HomeScreen: View {
     // MARK: 行为
 
     private func beginSearching() {
+        if isSearching { focused = true; return }
         guard !isSearching else { focused = true; return }
         model.reloadHistory()
         isSearching = true
