@@ -131,8 +131,16 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         }
     }
 
+    private var boundPopGesture: UIGestureRecognizer?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        bindInteractivePopGesture()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        bindInteractivePopGesture()
         let w = view.bounds.width, h = view.bounds.height
         scroll.frame = view.bounds
         scroll.contentSize = CGSize(width: w * CGFloat(hosts.count), height: h)
@@ -143,6 +151,23 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
             lastWidth = w
             scroll.contentOffset = CGPoint(x: w * CGFloat(index), y: 0)
         }
+    }
+
+    private func bindInteractivePopGesture() {
+        guard let pop = findNavigationController()?.interactivePopGestureRecognizer,
+              pop !== boundPopGesture else { return }
+        boundPopGesture = pop
+        scroll.panGestureRecognizer.require(toFail: pop)
+    }
+
+    private func findNavigationController() -> UINavigationController? {
+        if let nav = navigationController { return nav }
+        var current: UIViewController? = parent
+        while let vc = current {
+            if let nav = vc as? UINavigationController { return nav }
+            current = vc.parent
+        }
+        return nil
     }
 
     func update(pages: [AnyView]) {
@@ -315,6 +340,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
 
     private var innerScrolls: [Int: UIScrollView] = [:]
     private var innerObservers: [Int: NSKeyValueObservation] = [:]
+    private var boundPopGesture: UIGestureRecognizer?
 
     var onSelectTab: (Int) -> Void = { _ in }
     var onSettle: (Int) -> Void = { _ in }
@@ -393,8 +419,14 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        bindInteractivePopGesture()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        bindInteractivePopGesture()
         let w = view.bounds.width
         let h = view.bounds.height
         guard w > 0, h > 0 else { return }
@@ -426,11 +458,35 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         attachInnerScrollViewsIfNeeded()
     }
 
+    private func bindInteractivePopGesture() {
+        guard let pop = findNavigationController()?.interactivePopGestureRecognizer,
+              pop !== boundPopGesture else { return }
+        boundPopGesture = pop
+        outerScroll.panGestureRecognizer.require(toFail: pop)
+        pagerScroll.panGestureRecognizer.require(toFail: pop)
+        for sv in innerScrolls.values {
+            sv.panGestureRecognizer.require(toFail: pop)
+        }
+    }
+
+    private func findNavigationController() -> UINavigationController? {
+        if let nav = navigationController { return nav }
+        var current: UIViewController? = parent
+        while let vc = current {
+            if let nav = vc as? UINavigationController { return nav }
+            current = vc.parent
+        }
+        return nil
+    }
+
     private func attachInnerScrollViewsIfNeeded() {
         for (i, host) in pageHosts.enumerated() {
             if innerScrolls[i] != nil { continue }
             if let sv = findVerticalScrollView(in: host.view) {
                 innerScrolls[i] = sv
+                if let pop = boundPopGesture {
+                    sv.panGestureRecognizer.require(toFail: pop)
+                }
                 innerObservers[i] = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
                     MainActor.assumeIsolated {
                         self?.innerScrollDidScroll(scrollView, pageIndex: i)

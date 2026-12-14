@@ -117,7 +117,10 @@ struct PadRoot: View {
                 .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
             } detail: {
                 SectionScreen(section: selection).id(selection)
-                    .background(SplitBehaviorAdapter(overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive))
+                    .background(SplitBehaviorAdapter(
+                        overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive,
+                        presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen
+                    ))
             }
             // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
             // 样式本身从不切换，所以不会重建页面。
@@ -141,9 +144,11 @@ struct PadRoot: View {
 /// 竖屏 / 全屏用 `.overlay`（侧栏浮在内容上），横屏用 `.tile`（并排）。
 struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
+    let presentsWithGesture: Bool
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
+        var presentsWithGesture = true { didSet { apply() } }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); apply() }
         override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); apply() }
 
@@ -153,11 +158,15 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
             guard let split = parent as? UISplitViewController else { return }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
+            if split.presentsWithGesture != presentsWithGesture { split.presentsWithGesture = presentsWithGesture }
         }
     }
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.overlay = overlay }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.overlay = overlay
+        controller.presentsWithGesture = presentsWithGesture
+    }
 }
 
 /// 一个栏目 = 一个独立的导航栈；点开视频都推到视频页。
