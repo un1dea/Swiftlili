@@ -389,8 +389,8 @@ struct HomeScreen: View {
 
                 ZStack(alignment: .top) {
                     // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
-                    // 压暗只盖搜索框**下面**：搜索框、取消按钮和状态栏周围保持原亮度（输入态它们应该是最亮的）。
-                    Color.black.opacity(isPad ? 0.12 : 0.22)
+                    // 不压暗背景：候选区本身是一层玻璃。这一层只是透明的点击接收层（点卡片外面收起）。
+                    Color.clear
                         .padding(.top, SafeInsets.top + 8 + 44 + 8)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
