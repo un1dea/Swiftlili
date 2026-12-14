@@ -138,7 +138,7 @@ struct PadRoot: View {
             } detail: {
                 SectionScreen(section: selection).id(selection)
                     .background(SplitBehaviorAdapter(
-                        overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive,
+                        overlay: portrait,
                         presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen,
                         hidePrimaryOnAppear: portrait
                     ))
