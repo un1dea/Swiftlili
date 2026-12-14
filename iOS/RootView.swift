@@ -384,7 +384,7 @@ struct HomeScreen: View {
         GeometryReader { geo in
             let barWidth: CGFloat = isPad ? min(560, geo.size.width - 2 * max(16, 12 + sidebarInset)) : geo.size.width
             ZStack(alignment: .top) {
-                FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 46)
+                FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 54)
                 TopScrim(height: SafeInsets.top + 68)
 
                 ZStack(alignment: .top) {

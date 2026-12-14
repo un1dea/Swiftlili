@@ -568,7 +568,7 @@ struct SearchScreen: View {
     private var videoResultsScroll: some View {
         VideoCollection(
             videos: model.videos,
-            topInset: 92 + SafeInsets.top,
+            topInset: 100 + SafeInsets.top,
             footer: resultFooter(isLoading: model.isLoadingVideos, isLoadingMore: model.isLoadingMoreVideos, error: model.videoError,
                                  isEmpty: model.videos.isEmpty, hasLoaded: model.hasLoadedVideos, hasMore: model.hasMoreVideos,
                                  emptyText: "没有找到与「\(model.activeQuery)」相关的视频"),
@@ -582,7 +582,7 @@ struct SearchScreen: View {
     private var liveResultsScroll: some View {
         VideoCollection(
             videos: model.liveRooms,
-            topInset: 92 + SafeInsets.top,
+            topInset: 100 + SafeInsets.top,
             footer: resultFooter(isLoading: model.isLoadingLive, isLoadingMore: model.isLoadingMoreLive, error: model.liveError,
                                  isEmpty: model.liveRooms.isEmpty, hasLoaded: model.hasLoadedLive, hasMore: model.hasMoreLive,
                                  emptyText: "没有找到与「\(model.activeQuery)」相关的直播间"),

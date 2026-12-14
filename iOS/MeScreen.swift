@@ -305,7 +305,7 @@ private struct ProfileView: View {
             : (tab == .history ? AnyView(historyFilterStrip) : nil)
         return VideoCollection(
             videos: videos,
-            topInset: 90 + SafeInsets.top,
+            topInset: (strip == nil ? 98 : 96) + SafeInsets.top,
             header: strip,
             footer: footer,
             onNearEnd: { video in Task { await library.loadMoreIfNeeded(tab, current: video) } },
@@ -385,8 +385,7 @@ private struct ProfileView: View {
         }
         .padding(.horizontal, 14)
         // ScrollView 子视图之间有系统默认 8pt，网格自带 8pt：这里抵掉，让行内文字上下各约 10pt。
-        .padding(.top, -2)
-        .padding(.bottom, -15)
+        .padding(.bottom, -7)
     }
 
     private var historyFilterStrip: some View {

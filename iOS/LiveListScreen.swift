@@ -123,7 +123,8 @@ struct LiveListScreen: View {
             }
             .padding(.horizontal, 14)
         }
-        .padding(.top, 0)
+        // 分区行到网格：网格自带 8pt，再补 2pt = 10pt。
+        .padding(.bottom, 2)
     }
 }
 
@@ -143,12 +144,12 @@ struct PopularLiveScreen: View {
     @StateObject private var progress = PagerProgress()
 
     var body: some View {
-        let inset = SafeInsets.top + 38
+        let inset = SafeInsets.top + 46
         ZStack(alignment: .top) {
             PagerRepresentable(
                 pages: [
                     AnyView(FeedScreen(title: "热门", store: popular, topInset: inset).environment(\.openVideo, openVideo)),
-                    AnyView(LiveListScreen(model: live, topInset: inset).environment(\.openVideo, openVideo))
+                    AnyView(LiveListScreen(model: live, topInset: inset + 8).environment(\.openVideo, openVideo))
                 ],
                 selection: $tabIndex, progress: progress
             )
