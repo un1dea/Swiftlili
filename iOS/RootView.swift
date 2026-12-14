@@ -183,6 +183,8 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
         var overlay = false { didSet { apply() } }
         var hidePrimaryOnAppear = false
         private var didInitialHide = false
+        private var behaviorObservation: NSKeyValueObservation?
+        private weak var observedSplit: UISplitViewController?
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -204,6 +206,20 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
 
         func apply() {
             guard let split = findSplit() else { return }
+            if observedSplit !== split {
+                observedSplit = split
+                // SwiftUI 的 `.prominentDetail` 在每次切换 `columnVisibility` 时会把 `preferredSplitBehavior`
+                // 重置回 `.overlay`；通过 KVO 在重置发生的瞬间同步改回 `.tile`，确保横屏展开始终并排。
+                behaviorObservation = split.observe(\.preferredSplitBehavior, options: [.new]) { [weak self] split, _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let target: UISplitViewController.SplitBehavior = self.overlay ? .overlay : .tile
+                        if split.preferredSplitBehavior != target {
+                            split.preferredSplitBehavior = target
+                        }
+                    }
+                }
+            }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
         }
@@ -213,6 +229,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.overlay = overlay
         controller.hidePrimaryOnAppear = hidePrimaryOnAppear
+        controller.apply()
     }
 }
 
