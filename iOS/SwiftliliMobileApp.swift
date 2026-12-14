@@ -180,14 +180,3 @@ struct FloatingGlassRounded: ViewModifier {
         }
     }
 }
-
-/// 吸顶毛玻璃功能栏背景（内容滚过其下方时透出柔和模糊，替代纯色白底）。
-struct FrostedBarBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
-            }
-    }
-}

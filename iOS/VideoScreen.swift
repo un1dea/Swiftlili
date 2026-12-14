@@ -623,13 +623,14 @@ struct VideoScreen: View {
                 set: { model.sideTab = $0 == 0 ? .related : .comments })
     }
 
-    /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动。
+    /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动，顶部液态玻璃切换器悬浮在内容上方。
     private func pagedTabs() -> some View {
         let bottomInset: CGFloat = safeBottom
         let openVideo = openVideo
         return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    Color.clear.frame(height: 50)
                     RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
                                 failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
                                 open: openVideo)
@@ -639,6 +640,7 @@ struct VideoScreen: View {
             .tint(Color("AccentColor"))
         } second: {
             ScrollView {
+                Color.clear.frame(height: 50)
                 Group {
                     if let aid = model.detail?.aid {
                         CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)
@@ -652,7 +654,7 @@ struct VideoScreen: View {
         }
     }
 
-    /// iPhone / iPad 竖屏：标题、UP主、选集、简介与下方两页整体滚动，标签切换器吸附在视频画面底部。
+    /// iPhone / iPad 竖屏：标题、UP主、选集、简介与下方两页整体滚动，液态玻璃标签切换器吸附在视频画面底部。
     private var stickyPagedTabs: some View {
         let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
         let openVideo = openVideo
@@ -665,6 +667,7 @@ struct VideoScreen: View {
         } first: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    Color.clear.frame(height: 50)
                     RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
                                 failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
                                 open: openVideo)
@@ -674,6 +677,7 @@ struct VideoScreen: View {
             .tint(Color("AccentColor"))
         } second: {
             ScrollView {
+                Color.clear.frame(height: 50)
                 Group {
                     if let aid = model.detail?.aid {
                         CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)

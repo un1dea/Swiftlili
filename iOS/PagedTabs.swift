@@ -19,11 +19,12 @@ struct PagedTabs<First: View, Second: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            TabSwitcher(titles: titles, progress: progress) { selection = $0 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
-            PagerRepresentable(first: AnyView(first), second: AnyView(second),
+        ZStack(alignment: .top) {
+            PagerRepresentable(pages: [AnyView(first), AnyView(second)],
                                selection: $selection, progress: $progress)
+            TabSwitcher(titles: titles, progress: progress) { selection = $0 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
         }
     }
 }
@@ -77,13 +78,12 @@ private extension Color {
 }
 
 struct PagerRepresentable: UIViewControllerRepresentable {
-    let first: AnyView
-    let second: AnyView
+    let pages: [AnyView]
     @Binding var selection: Int
     @Binding var progress: CGFloat
 
     func makeUIViewController(context: Context) -> PagerController {
-        let vc = PagerController(pages: [first, second])
+        let vc = PagerController(pages: pages)
         vc.onProgress = { value in progress = value }
         vc.onSettle = { index in if selection != index { selection = index } }
         return vc
@@ -92,7 +92,7 @@ struct PagerRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: PagerController, context: Context) {
         vc.onProgress = { value in progress = value }
         vc.onSettle = { index in if selection != index { selection = index } }
-        vc.update(pages: [first, second])
+        vc.update(pages: pages)
         vc.show(index: selection, animated: true)
     }
 }
@@ -252,7 +252,6 @@ private struct StickyTabBarWrapper: View {
         TabSwitcher(titles: titles, progress: state.progress, onSelect: onSelect)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
-            .modifier(FrostedBarBackground())
     }
 }
 
@@ -382,6 +381,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         }
 
         outerScroll.addSubview(pagerScroll)
+        outerScroll.bringSubviewToFront(tabBarHost.view)
 
         for host in pageHosts {
             addChild(host)
@@ -442,9 +442,11 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         headerHost.view.frame = CGRect(x: 0, y: 0, width: w, height: headerHeight)
         tabBarHost.view.frame = CGRect(x: 0, y: headerHeight, width: w, height: tabBarHeight)
 
-        let pagerH = max(0, h - tabBarHeight)
-        pagerScroll.frame = CGRect(x: 0, y: headerHeight + tabBarHeight, width: w, height: pagerH)
+        // 分页内容从 headerHeight 开始，顶部的 50pt 由列表自身留白，滚上去时内容直接透在悬浮液态玻璃标签下方。
+        let pagerH = max(0, h)
+        pagerScroll.frame = CGRect(x: 0, y: headerHeight, width: w, height: pagerH)
         pagerScroll.contentSize = CGSize(width: w * CGFloat(pageHosts.count), height: pagerH)
+        outerScroll.bringSubviewToFront(tabBarHost.view)
 
         for (i, host) in pageHosts.enumerated() {
             host.view.frame = CGRect(x: w * CGFloat(i), y: 0, width: w, height: pagerH)

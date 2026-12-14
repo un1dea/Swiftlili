@@ -210,6 +210,10 @@ private struct ProfileView: View {
 
     var body: some View {
         ScrollView {
+            profileHeader
+            if library.tab == .favorites, !library.folders.isEmpty {
+                folderStrip
+            }
             if library.isLoading && library.videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -248,25 +252,21 @@ private struct ProfileView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                profileHeader
-                BiliSegmentedPicker(
-                    items: MeLibraryTab.allCases,
-                    title: \.rawValue,
-                    selection: Binding(
-                        get: { library.tab },
-                        set: { next in Task { await library.switchTab(next, user: user) } }
-                    )
-                )
-                .frame(height: 32)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-
-                if library.tab == .favorites, !library.folders.isEmpty {
-                    folderStrip
-                }
+            // 顶部无背景条：液态玻璃标签胶囊直接悬浮在内容上方。
+            let selectedIndex = MeLibraryTab.allCases.firstIndex(of: library.tab) ?? 0
+            TabSwitcher(
+                titles: MeLibraryTab.allCases.map(\.rawValue),
+                progress: CGFloat(selectedIndex)
+            ) { idx in
+                let target = MeLibraryTab.allCases[idx]
+                Task { await library.switchTab(target, user: user) }
             }
-            .modifier(FrostedBarBackground())
+            .frame(maxWidth: 320)
+            .padding(.leading, max(16, 12 + sidebarInset))
+            .padding(.trailing, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: sidebarInset > 0 ? .leading : .center)
         }
         .refreshable { await library.reload(user: user) }
         .background(Color(.systemBackground))
@@ -315,10 +315,10 @@ private struct ProfileView: View {
             }
             .accessibilityLabel("账号操作")
         }
-        .padding(.leading, max(16, 12 + sidebarInset))
+        .padding(.leading, 16)
         .padding(.trailing, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     private var folderStrip: some View {

@@ -268,10 +268,13 @@ struct SearchScreen: View {
                             model.clearSearch()
                         }
                     }
-                    .font(.body)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color("AccentColor"))
                     .fixedSize()
-                    .frame(minHeight: 44)
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .modifier(FloatingGlassCapsule(interactive: true))
+                    .buttonStyle(.plain)
                     .transition(.asymmetric(
                         insertion: .move(edge: .trailing).combined(with: .opacity),
                         removal: .opacity
@@ -298,8 +301,7 @@ struct SearchScreen: View {
                 .padding(.bottom, 4)
             }
         }
-        .padding(.bottom, 8)
-        .modifier(FrostedBarBackground())
+        .padding(.bottom, 6)
     }
 
     // MARK: - 实时联想列表

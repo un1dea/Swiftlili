@@ -72,7 +72,6 @@ final class MobileDynamicModel: ObservableObject {
     }
 
     func loadMoreIfNeeded(current item: DynamicItem) async {
-        guard item.id == filteredItems.last?.id else { return }
         guard !isLoading, !isLoadingMore, hasMore, let offset = nextOffset else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
@@ -143,6 +142,8 @@ struct DynamicScreen: View {
     @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.switchSection) private var switchSection
+    @State private var tabIndex = 0
+    @State private var tabProgress: CGFloat = 0
 
     var body: some View {
         Group {
@@ -186,8 +187,34 @@ struct DynamicScreen: View {
     }
 
     private var feedView: some View {
+        let videoItems = model.items.filter {
+            $0.modules.moduleDynamic.major?.archive != nil
+                || $0.orig?.modules.moduleDynamic.major?.archive != nil
+        }
+        return ZStack(alignment: .top) {
+            PagerRepresentable(
+                pages: [
+                    AnyView(dynamicList(items: model.items, emptyText: "暂无动态")),
+                    AnyView(dynamicList(items: videoItems, emptyText: "暂无视频动态"))
+                ],
+                selection: $tabIndex,
+                progress: $tabProgress
+            )
+            .ignoresSafeArea(edges: .bottom)
+
+            // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
+            TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
+                .frame(width: 180)
+                .padding(.top, 8)
+                .padding(.leading, sidebarInset > 0 ? 0 : 0)
+        }
+        .task { await model.loadInitialIfNeeded() }
+    }
+
+    private func dynamicList(items: [DynamicItem], emptyText: String) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
+                Color.clear.frame(height: 52)
                 if model.isLoading && model.items.isEmpty {
                     ProgressView().padding(.top, 60)
                 } else if let error = model.errorMessage, model.items.isEmpty {
@@ -196,13 +223,13 @@ struct DynamicScreen: View {
                         Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
                     }
                     .padding(.top, 60)
-                } else if model.filteredItems.isEmpty {
-                    Text(model.filter == .video ? "暂无视频动态" : "暂无动态")
+                } else if items.isEmpty {
+                    Text(emptyText)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.top, 70)
                 } else {
-                    ForEach(model.filteredItems) { item in
+                    ForEach(items) { item in
                         DynamicCardView(
                             item: item,
                             isLiked: model.isLiked(item),
@@ -212,7 +239,9 @@ struct DynamicScreen: View {
                             onOpenVideo: openVideo
                         )
                         .onAppear {
-                            Task { await model.loadMoreIfNeeded(current: item) }
+                            if item.id == items.last?.id {
+                                Task { await model.loadMoreIfNeeded(current: item) }
+                            }
                         }
                     }
                     if model.isLoadingMore {
@@ -226,28 +255,11 @@ struct DynamicScreen: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            HStack {
-                BiliSegmentedPicker(
-                    items: DynamicFeedFilter.allCases,
-                    title: \.rawValue,
-                    selection: $model.filter
-                )
-                .frame(width: 160, height: 32)
-                Spacer()
-            }
-            .padding(.leading, max(16, 12 + sidebarInset))
-            .padding(.trailing, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
-            .modifier(FrostedBarBackground())
-        }
         .refreshable { await model.refresh() }
-        .task { await model.loadInitialIfNeeded() }
     }
 }
 
