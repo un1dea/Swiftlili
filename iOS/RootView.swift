@@ -73,29 +73,49 @@ struct RootView: View {
 /// 所以样式保持不变，只在底层的 `UISplitViewController` 上改 `preferredSplitBehavior`（见 `SplitBehaviorAdapter`）。
 struct PadRoot: View {
     @Binding var selection: AppSection
-    @State private var visibility: NavigationSplitViewVisibility
+    /// 记忆用户在横屏下是否显示侧栏（首次安装默认显示）。
+    @AppStorage("ipad.landscapeSidebarVisible") private var landscapeSidebarVisible = true
+    @State private var visibility: NavigationSplitViewVisibility = .detailOnly
     @State private var isPortrait: Bool
+    @State private var hasAppliedInitialLayout = false
+    /// 区分程序自动改 `visibility` 与用户手动点侧栏按钮。
+    @State private var isProgrammaticChange = false
     @ObservedObject private var fullscreen = FullscreenCoordinator.shared
 
     init(selection: Binding<AppSection>) {
         _selection = selection
-        // 一开始就按当前方向给初值：事后再改，系统会忽略第一次的可见性变更。
         let size = UIScreen.main.bounds.size
         let portrait = size.width < size.height
         _isPortrait = State(initialValue: portrait)
-        var initial: NavigationSplitViewVisibility = portrait ? .detailOnly : .all
+        let savedLandscape = UserDefaults.standard.object(forKey: "ipad.landscapeSidebarVisible") as? Bool ?? true
+        var initial: NavigationSplitViewVisibility = portrait ? .detailOnly : (savedLandscape ? .all : .detailOnly)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-debugSidebar") { initial = .all }
         #endif
         _visibility = State(initialValue: initial)
     }
 
+    private func setVisibilityProgrammatically(_ target: NavigationSplitViewVisibility) {
+        guard visibility != target else { return }
+        isProgrammaticChange = true
+        visibility = target
+        DispatchQueue.main.async { isProgrammaticChange = false }
+    }
+
+    private func desiredVisibility(portrait: Bool) -> NavigationSplitViewVisibility {
+        if fullscreen.isFullscreen || fullscreen.videoPageActive || portrait {
+            return .detailOnly
+        }
+        return landscapeSidebarVisible ? .all : .detailOnly
+    }
+
     /// 以窗口的真实方向为准（启动时 `UIScreen` 的尺寸不一定跟着窗口方向走）。
     private func applyOrientation(_ portrait: Bool) {
-        let changed = isPortrait != portrait
+        let changed = isPortrait != portrait || !hasAppliedInitialLayout
         isPortrait = portrait
+        hasAppliedInitialLayout = true
         guard changed, !fullscreen.isFullscreen else { return }
-        visibility = portrait || fullscreen.videoPageActive ? .detailOnly : .all
+        setVisibilityProgrammatically(desiredVisibility(portrait: portrait))
     }
 
     var body: some View {
@@ -107,7 +127,7 @@ struct PadRoot: View {
                     set: { newValue in
                         guard let newValue else { return }
                         selection = newValue
-                        if portrait { visibility = .detailOnly }     // 竖屏下选完栏目就把浮着的侧栏收回去
+                        if portrait { setVisibilityProgrammatically(.detailOnly) }     // 竖屏下选完栏目就把浮着的侧栏收回去
                     }
                 )) { section in
                     Label(section.title, systemImage: section.symbol).tag(section)
@@ -119,7 +139,8 @@ struct PadRoot: View {
                 SectionScreen(section: selection).id(selection)
                     .background(SplitBehaviorAdapter(
                         overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive,
-                        presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen
+                        presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen,
+                        hidePrimaryOnAppear: portrait
                     ))
             }
             // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
@@ -127,14 +148,23 @@ struct PadRoot: View {
             .navigationSplitViewStyle(.prominentDetail)
             .onAppear { applyOrientation(portrait) }
             .onChange(of: portrait) { applyOrientation($0) }
+            .onChange(of: visibility) { newValue in
+                // 仅在横屏非视频页、非全屏且由用户主动操作时，记住用户的侧栏显隐选择。
+                guard !isProgrammaticChange, !isPortrait, !fullscreen.isFullscreen, !fullscreen.videoPageActive else { return }
+                landscapeSidebarVisible = (newValue != .detailOnly)
+            }
             // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
             .onReceive(FullscreenCoordinator.shared.$isFullscreen) { value in
-                if value { visibility = .detailOnly } else { visibility = isPortrait || fullscreen.videoPageActive ? .detailOnly : .all }
+                if value {
+                    setVisibilityProgrammatically(.detailOnly)
+                } else {
+                    setVisibilityProgrammatically(desiredVisibility(portrait: isPortrait))
+                }
             }
-            // 进 / 出视频页：横屏下收起 / 恢复并排侧栏。
-            .onReceive(FullscreenCoordinator.shared.$videoPageActive) { active in
+            // 进 / 出视频页：横屏下按用户记忆收起 / 恢复并排侧栏。
+            .onReceive(FullscreenCoordinator.shared.$videoPageActive) { _ in
                 guard !isPortrait, !fullscreen.isFullscreen else { return }
-                visibility = active ? .detailOnly : .all
+                setVisibilityProgrammatically(desiredVisibility(portrait: false))
             }
         }
     }
@@ -145,17 +175,34 @@ struct PadRoot: View {
 struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
     let presentsWithGesture: Bool
+    let hidePrimaryOnAppear: Bool
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
         var presentsWithGesture = true { didSet { apply() } }
-        override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); apply() }
+        var hidePrimaryOnAppear = false
+        private var didInitialHide = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            apply()
+            if hidePrimaryOnAppear, !didInitialHide, let split = findSplit() {
+                didInitialHide = true
+                if split.displayMode != .secondaryOnly {
+                    UIView.performWithoutAnimation { split.hide(.primary) }
+                }
+            }
+        }
         override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); apply() }
 
-        func apply() {
+        private func findSplit() -> UISplitViewController? {
             var parent: UIViewController? = self
             while let current = parent, !(current is UISplitViewController) { parent = current.parent }
-            guard let split = parent as? UISplitViewController else { return }
+            return parent as? UISplitViewController
+        }
+
+        func apply() {
+            guard let split = findSplit() else { return }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
             if split.presentsWithGesture != presentsWithGesture { split.presentsWithGesture = presentsWithGesture }
@@ -166,6 +213,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.overlay = overlay
         controller.presentsWithGesture = presentsWithGesture
+        controller.hidePrimaryOnAppear = hidePrimaryOnAppear
     }
 }
 

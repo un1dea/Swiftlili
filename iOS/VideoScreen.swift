@@ -278,8 +278,8 @@ struct VideoScreen: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { model.sideTab = .related }
         }
         #endif
-        .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
-        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
+        .onAppear { model.resume(); model.startOrientationTracking() }
+        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
     }
 
     private var infoBlock: some View {
@@ -488,14 +488,24 @@ struct PlayerHost: View {
 /// 做法见 `StatusBarStyleCenter`：进入页面时要求浅色状态栏，离开时还原。
 struct LightStatusBar: UIViewControllerRepresentable {
     final class Controller: UIViewController {
+        private var holdingImmersive = false
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             StatusBarStyleCenter.shared.set(.lightContent)
+            if !holdingImmersive {
+                holdingImmersive = true
+                FullscreenCoordinator.shared.retainImmersive()
+            }
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             StatusBarStyleCenter.shared.set(.default)
+            if holdingImmersive {
+                holdingImmersive = false
+                FullscreenCoordinator.shared.releaseImmersive()
+            }
         }
     }
 
