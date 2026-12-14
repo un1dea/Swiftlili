@@ -39,6 +39,14 @@ struct RootView: View {
 
     var body: some View {
         content.background(StatusBarContainerInstaller())
+            #if DEBUG
+            .onAppear {
+                // 调试：`-debugSwitchTab` —— 8 秒后切到「热门」，再过 3 秒切回来（复现"切标签后回来一直 loading"）。
+                guard ProcessInfo.processInfo.arguments.contains("-debugSwitchTab") else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { selection = .popular }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 11) { selection = .home }
+            }
+            #endif
     }
 
     @ViewBuilder private var content: some View {

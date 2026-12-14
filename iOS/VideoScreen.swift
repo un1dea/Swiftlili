@@ -20,7 +20,11 @@ final class VideoPageModel: ObservableObject {
     init(bvid: String) { self.bvid = bvid }
 
     func load() async {
-        guard detail == nil else { return }
+        // 切到别的标签再回来：详情还在、播放器没了（或没起来）→ 只需要重新取流，不用重新拉详情。
+        if detail != nil {
+            if player == nil, !isPreparing { await play(pageIndex: pageIndex) }
+            return
+        }
         do {
             let response = try await APIClient.shared.send(VideoDetailEndpoint(bvid: bvid))
             guard response.code == 0, let data = response.data else {
@@ -28,6 +32,9 @@ final class VideoPageModel: ObservableObject {
             }
             detail = data
             await play(pageIndex: 0)
+        } catch is CancellationError {
+            // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -59,10 +66,16 @@ final class VideoPageModel: ObservableObject {
             player = next
             danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             next.play()
+        } catch is CancellationError {
+            // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+
+    /// 离开页面（切标签、被盖住）：只暂停，回来时进度还在。
+    func pause() { player?.pause() }
 
     func stop() {
         danmaku.stop()
@@ -120,7 +133,7 @@ struct VideoScreen: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .background(LightStatusBar())
         .task { await model.load() }
-        .onDisappear { model.stop() }
+        .onDisappear { model.pause() }
     }
 
     /// 状态栏（灵动岛 / 刘海）高度：播放器要从它的下沿开始，上面这一条也涂黑。
@@ -131,7 +144,7 @@ struct VideoScreen: View {
     }
 
     private var backButton: some View {
-        Button { dismiss() } label: {
+        Button { model.stop(); dismiss() } label: {
             Image(systemName: "chevron.left")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
