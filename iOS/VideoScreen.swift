@@ -10,6 +10,8 @@ final class VideoPageModel: ObservableObject {
     @Published var detail: VideoDetailPayload?
     @Published var player: AVPlayer?
     @Published var pageIndex = 0
+    /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
+    @Published var aspectRatio: CGFloat = 16 / 9
     @Published var errorMessage: String?
     @Published var isPreparing = false
     private var statusObserver: AnyCancellable?
@@ -40,6 +42,10 @@ final class VideoPageModel: ObservableObject {
             let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: 80)
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
+            }
+            if let stream = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality),
+               let w = stream.width, let h = stream.height, w > 0, h > 0 {
+                aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
             }
             let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
@@ -79,6 +85,8 @@ final class VideoPageModel: ObservableObject {
 struct VideoScreen: View {
     let video: Video
     @StateObject private var model: VideoPageModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dismiss) private var dismiss
 
     init(video: Video) {
         self.video = video
@@ -101,9 +109,25 @@ struct VideoScreen: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
+        // 画面顶到屏幕最上沿（状态栏下面就是视频），返回按钮叠在画面上。
+        .toolbar(.hidden, for: .navigationBar)
+        // 画面顶进状态栏：状态栏文字要变浅色，只能让这一页走深色外观。
+        .preferredColorScheme(.dark)
+        .statusBarHidden(false)
         .task { await model.load() }
         .onDisappear { model.stop() }
+    }
+
+    private var backButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.4), in: Circle())
+        }
+        .padding(10)
+        .accessibilityLabel("返回")
     }
 
     private var playerArea: some View {
@@ -126,9 +150,12 @@ struct VideoScreen: View {
                 .padding()
             }
         }
-        .aspectRatio(16 / 9, contentMode: .fit)
+        .aspectRatio(model.aspectRatio, contentMode: .fit)
         .frame(maxWidth: .infinity)
+        .frame(maxHeight: sizeClass == .regular ? 640 : nil)
         .background(Color.black)
+        .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
+        .overlay(alignment: .topLeading) { backButton }
     }
 
     private var info: some View {
@@ -186,5 +213,17 @@ struct SystemPlayerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
+    }
+}
+
+/// 隐藏导航栏后系统会关掉"边缘右滑返回"；把它重新打开。
+extension UINavigationController: UIGestureRecognizerDelegate {
+    open override func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
     }
 }

@@ -52,15 +52,19 @@ private struct LoginScreen: View {
     @StateObject private var sms = SMSLoginViewModel()
     @StateObject private var qr = LoginViewModel()
     @State private var mode: Mode = .sms
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
                 Text("登录哔哩哔哩").font(.title2.weight(.semibold)).padding(.top, 24)
-                Picker("登录方式", selection: $mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                // 扫码要用"另一台设备"的哔哩哔哩 App 扫：手机本机用不上，只在 iPad 上提供。
+                if sizeClass == .regular {
+                    Picker("登录方式", selection: $mode) {
+                        ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 switch mode {
                 case .sms: smsForm
                 case .qr: qrCode
