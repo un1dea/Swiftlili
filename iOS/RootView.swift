@@ -73,6 +73,9 @@ struct RootView: View {
 /// 所以样式保持不变，只在底层的 `UISplitViewController` 上改 `preferredSplitBehavior`（见 `SplitBehaviorAdapter`）。
 struct PadRoot: View {
     @Binding var selection: AppSection
+    /// 视频详情页推在分栏外层的根导航栈上：进出视频页不改动 `NavigationSplitView`，
+    /// 彻底避免隐藏/恢复侧栏时的白底占位、二次挤压动画、侧栏卡死和左滑返回冲突。
+    @State private var path = NavigationPath()
     /// 记忆用户在横屏下是否显示侧栏（首次安装默认显示）。
     @AppStorage("ipad.landscapeSidebarVisible") private var landscapeSidebarVisible = true
     @State private var visibility: NavigationSplitViewVisibility = .detailOnly
@@ -80,7 +83,6 @@ struct PadRoot: View {
     @State private var hasAppliedInitialLayout = false
     /// 区分程序自动改 `visibility` 与用户手动点侧栏按钮。
     @State private var isProgrammaticChange = false
-    @ObservedObject private var fullscreen = FullscreenCoordinator.shared
 
     init(selection: Binding<AppSection>) {
         _selection = selection
@@ -103,9 +105,7 @@ struct PadRoot: View {
     }
 
     private func desiredVisibility(portrait: Bool) -> NavigationSplitViewVisibility {
-        if fullscreen.isFullscreen || fullscreen.videoPageActive || portrait {
-            return .detailOnly
-        }
+        if portrait { return .detailOnly }
         return landscapeSidebarVisible ? .all : .detailOnly
     }
 
@@ -114,76 +114,74 @@ struct PadRoot: View {
         let changed = isPortrait != portrait || !hasAppliedInitialLayout
         isPortrait = portrait
         hasAppliedInitialLayout = true
-        guard changed, !fullscreen.isFullscreen else { return }
+        guard changed else { return }
         setVisibilityProgrammatically(desiredVisibility(portrait: portrait))
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let portrait = geo.size.width < geo.size.height
-            NavigationSplitView(columnVisibility: $visibility) {
-                List(AppSection.allCases, selection: Binding<AppSection?>(
-                    get: { selection },
-                    set: { newValue in
-                        guard let newValue else { return }
-                        selection = newValue
-                        if portrait { setVisibilityProgrammatically(.detailOnly) }     // 竖屏下选完栏目就把浮着的侧栏收回去
+        NavigationStack(path: $path) {
+            GeometryReader { geo in
+                let portrait = geo.size.width < geo.size.height
+                NavigationSplitView(columnVisibility: $visibility) {
+                    List(AppSection.allCases, selection: Binding<AppSection?>(
+                        get: { selection },
+                        set: { newValue in
+                            guard let newValue else { return }
+                            selection = newValue
+                            if portrait { setVisibilityProgrammatically(.detailOnly) }     // 竖屏下选完栏目就把浮着的侧栏收回去
+                        }
+                    )) { section in
+                        Label(section.title, systemImage: section.symbol).tag(section)
                     }
-                )) { section in
-                    Label(section.title, systemImage: section.symbol).tag(section)
+                    .navigationBarTitleDisplayMode(.inline)
+                    // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。
+                    .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
+                } detail: {
+                    SectionScreen(section: selection, managesVideoStack: false).id(selection)
+                        .background(SplitBehaviorAdapter(
+                            overlay: portrait,
+                            hidePrimaryOnAppear: portrait
+                        ))
                 }
-                .navigationBarTitleDisplayMode(.inline)
-                // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。
-                .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
-            } detail: {
-                SectionScreen(section: selection).id(selection)
-                    .background(SplitBehaviorAdapter(
-                        overlay: portrait,
-                        presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen,
-                        hidePrimaryOnAppear: portrait,
-                        forceHidePrimary: fullscreen.videoPageActive || fullscreen.isFullscreen
-                    ))
-            }
-            // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
-            // 样式本身从不切换，所以不会重建页面。
-            .navigationSplitViewStyle(.prominentDetail)
-            .onAppear { applyOrientation(portrait) }
-            .onChange(of: portrait) { applyOrientation($0) }
-            .onChange(of: visibility) { newValue in
-                // 仅在横屏非视频页、非全屏且由用户主动操作时，记住用户的侧栏显隐选择。
-                guard !isProgrammaticChange, !isPortrait, !fullscreen.isFullscreen, !fullscreen.videoPageActive else { return }
-                landscapeSidebarVisible = (newValue != .detailOnly)
-            }
-            // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
-            .onReceive(FullscreenCoordinator.shared.$isFullscreen) { value in
-                if value {
-                    setVisibilityProgrammatically(.detailOnly)
-                } else {
-                    setVisibilityProgrammatically(desiredVisibility(portrait: isPortrait))
+                // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
+                // 样式本身从不切换，所以不会重建页面。
+                .navigationSplitViewStyle(.prominentDetail)
+                .onAppear { applyOrientation(portrait) }
+                .onChange(of: portrait) { applyOrientation($0) }
+                .onChange(of: visibility) { newValue in
+                    // 仅在横屏且由用户主动操作时，记住用户的侧栏显隐选择。
+                    guard !isProgrammaticChange, !isPortrait else { return }
+                    landscapeSidebarVisible = (newValue != .detailOnly)
                 }
             }
-            // 进 / 出视频页：横屏下按用户记忆收起 / 恢复并排侧栏。
-            .onReceive(FullscreenCoordinator.shared.$videoPageActive) { _ in
-                guard !isPortrait, !fullscreen.isFullscreen else { return }
-                setVisibilityProgrammatically(desiredVisibility(portrait: false))
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+            #if DEBUG
+            .onAppear {
+                let args = ProcessInfo.processInfo.arguments
+                guard let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
+                      path.isEmpty else { return }
+                let bvid = args[i + 1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    path.append(Video(id: bvid, title: "", creator: "", views: "", published: "",
+                                      duration: "", thumbnailURL: nil, ownerID: nil))
+                }
             }
+            #endif
         }
+        .environment(\.openVideo) { path.append($0) }
     }
 }
 
 /// 找到承载 `NavigationSplitView` 的 `UISplitViewController`，直接改它的分栏行为：
-/// 竖屏 / 全屏用 `.overlay`（侧栏浮在内容上），横屏用 `.tile`（并排）。
+/// 竖屏用 `.overlay`（侧栏浮在内容上），横屏用 `.tile`（并排）。
 struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
-    let presentsWithGesture: Bool
     let hidePrimaryOnAppear: Bool
-    let forceHidePrimary: Bool
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
-        var presentsWithGesture = true { didSet { apply() } }
         var hidePrimaryOnAppear = false
-        var forceHidePrimary = false { didSet { apply() } }
         private var didInitialHide = false
 
         override func viewDidAppear(_ animated: Bool) {
@@ -208,47 +206,47 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
             guard let split = findSplit() else { return }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
-            if split.presentsWithGesture != presentsWithGesture { split.presentsWithGesture = presentsWithGesture }
-            if forceHidePrimary, split.displayMode != .secondaryOnly {
-                split.hide(.primary)
-            }
         }
     }
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.overlay = overlay
-        controller.presentsWithGesture = presentsWithGesture
         controller.hidePrimaryOnAppear = hidePrimaryOnAppear
-        controller.forceHidePrimary = forceHidePrimary
     }
 }
 
-/// 一个栏目 = 一个独立的导航栈；点开视频都推到视频页。
+/// 一个栏目 = 一个独立的导航栈；iPhone 点开视频推到各自标签的栈，iPad 推到外层根栈。
 struct SectionScreen: View {
     let section: AppSection
+    var managesVideoStack: Bool = true
     @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack(path: $path) {
-            content
-                .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
-                .environment(\.openVideo) { path.append($0) }
-        }
-        #if DEBUG
-        .onAppear {
-            // 调试：`-debugOpenVideo BV…` 启动参数直接打开某个视频（模拟器里没法点按）。
-            let args = ProcessInfo.processInfo.arguments
-            guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
-                  path.isEmpty else { return }
-            // 等分栏 / 导航栈稳定后再推（启动瞬间推会让 iPad 的详情页拿不到 task）。
-            let bvid = args[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                path.append(Video(id: bvid, title: "", creator: "", views: "", published: "",
-                                  duration: "", thumbnailURL: nil, ownerID: nil))
+        if managesVideoStack {
+            NavigationStack(path: $path) {
+                content
+                    .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+                    .environment(\.openVideo) { path.append($0) }
+            }
+            #if DEBUG
+            .onAppear {
+                // 调试：`-debugOpenVideo BV…` 启动参数直接打开某个视频（模拟器里没法点按）。
+                let args = ProcessInfo.processInfo.arguments
+                guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
+                      path.isEmpty else { return }
+                let bvid = args[i + 1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    path.append(Video(id: bvid, title: "", creator: "", views: "", published: "",
+                                      duration: "", thumbnailURL: nil, ownerID: nil))
+                }
+            }
+            #endif
+        } else {
+            NavigationStack {
+                content
             }
         }
-        #endif
     }
 
     @ViewBuilder private var content: some View {

@@ -34,13 +34,14 @@ struct FeedScreen: View {
 struct VideoGridView: View {
     let videos: [Video]
     var onAppearItem: (Video) -> Void = { _ in }
+    @Environment(\.openVideo) private var openVideo
 
     private let columns = [GridItem(.adaptive(minimum: 170), spacing: 14, alignment: .top)]
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .center, spacing: 18) {
             ForEach(videos) { video in
-                NavigationLink(value: video) { VideoCard(video: video) }
+                Button { openVideo(video) } label: { VideoCard(video: video) }
                     .buttonStyle(.plain)
                     .onAppear { onAppearItem(video) }
             }
