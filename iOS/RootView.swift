@@ -90,6 +90,11 @@ struct PadRoot: View {
     @State private var visibility: NavigationSplitViewVisibility = .detailOnly
     @State private var isPortrait: Bool
     @State private var hasAppliedInitialLayout = false
+    /// 启动窗口：SwiftUI 在 App 刚出现后会把可见性自己改成 `.all`（常规宽度的默认行为），覆盖我们设的初始值。
+    /// 这个窗口内（用户不可能已经点过按钮）出现的竖屏 `.all` 一律当作系统默认值，在布局之前立刻改回去，侧栏就不会闪。
+    @State private var appearedAt: CFTimeInterval = 0
+    /// 冷启动遮罩：竖屏时系统会先把侧栏浮出来一瞬再被收回，用同色遮罩盖住这段，收起确认后淡去。
+    @State private var launchCoverVisible = true
     /// 区分程序自动改 `visibility` 与用户手动点侧栏按钮。
     @State private var isProgrammaticChange = false
 
@@ -111,6 +116,11 @@ struct PadRoot: View {
         isProgrammaticChange = true
         visibility = target
         DispatchQueue.main.async { isProgrammaticChange = false }
+    }
+
+    private func dismissLaunchCover() {
+        guard launchCoverVisible else { return }
+        withAnimation(.easeOut(duration: 0.18)) { launchCoverVisible = false }
     }
 
     private func desiredVisibility(portrait: Bool) -> NavigationSplitViewVisibility {
@@ -151,7 +161,8 @@ struct PadRoot: View {
                             .environment(\.padSidebarButtonInset, visibility == .detailOnly ? 52 : 0)
                             .background(SplitBehaviorAdapter(
                                 overlay: portrait,
-                                hidePrimaryOnAppear: portrait
+                                hidePrimaryOnAppear: portrait,
+                                onSettled: { dismissLaunchCover() }
                             ))
 
                         if visibility == .detailOnly {
@@ -177,13 +188,27 @@ struct PadRoot: View {
                 // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
                 // 样式本身从不切换，所以不会重建页面。
                 .navigationSplitViewStyle(.prominentDetail)
-                .onAppear { applyOrientation(portrait) }
+                .onAppear {
+                    if appearedAt == 0 { appearedAt = CACurrentMediaTime() }
+                    applyOrientation(portrait)
+                }
                 .onChange(of: portrait) { applyOrientation($0) }
                 .onChange(of: visibility) { newValue in
                     // 仅在横屏且由用户主动操作时，记住用户的侧栏显隐选择。
+                    if isPortrait, newValue != .detailOnly, appearedAt > 0, CACurrentMediaTime() - appearedAt < 1.2, !isProgrammaticChange {
+                        setVisibilityProgrammatically(.detailOnly)
+                        return
+                    }
                     guard !isProgrammaticChange, !isPortrait else { return }
                     landscapeSidebarVisible = (newValue != .detailOnly)
                 }
+            }
+            .overlay {
+                if launchCoverVisible { Color(.systemBackground).ignoresSafeArea().allowsHitTesting(false).transition(.opacity) }
+            }
+            .onAppear {
+                // 兜底：无论如何 1.2 秒后撤掉遮罩。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { dismissLaunchCover() }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Video.self) { video in
@@ -213,12 +238,16 @@ struct PadRoot: View {
 struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
     let hidePrimaryOnAppear: Bool
+    var onSettled: () -> Void = {}
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
         var hidePrimaryOnAppear = false
         private var didInitialHide = false
         private var behaviorObservation: NSKeyValueObservation?
+        /// 侧栏确认处于收起状态后调一次（用来撤掉冷启动时的遮罩）。
+        var onSettled: (() -> Void)?
+        private var didSettle = false
         private weak var observedSplit: UISplitViewController?
 
         override func viewDidAppear(_ animated: Bool) {
@@ -257,6 +286,11 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
             }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
+            // 竖屏：初始收起完成（displayMode 回到 secondaryOnly）；横屏：不需要遮罩，直接算就绪。
+            if !didSettle, (!hidePrimaryOnAppear) || (didInitialHide && split.displayMode == .secondaryOnly) {
+                didSettle = true
+                DispatchQueue.main.async { [weak self] in self?.onSettled?() }
+            }
         }
     }
 
@@ -264,6 +298,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.overlay = overlay
         controller.hidePrimaryOnAppear = hidePrimaryOnAppear
+        controller.onSettled = onSettled
         controller.apply()
     }
 }
