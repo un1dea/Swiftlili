@@ -235,20 +235,16 @@ struct VideoScreen: View {
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
                             .frame(width: pw, height: belowH)
                             .offset(y: top + ph)
-                        pagedTabs(includesInfo: false)
+                        pagedTabs()
                         .padding(.top, safeTop)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
                     } else {
-                        VStack(spacing: 0) {
-                            info.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
-                                .frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
-                            pagedTabs(includesInfo: true)
-                                .frame(maxWidth: 820).frame(maxWidth: .infinity)
-                        }
-                        .frame(width: W, height: belowH)
-                        .offset(y: top + ph)
+                        stickyPagedTabs
+                            .frame(maxWidth: 820)
+                            .frame(width: W, height: belowH)
+                            .offset(y: top + ph)
                     }
                 }
                 .opacity(full ? 0 : 1)
@@ -306,26 +302,53 @@ struct VideoScreen: View {
                 set: { model.sideTab = $0 == 0 ? .related : .comments })
     }
 
-    /// 相关推荐 / 评论：可跟手左右拖动的两页，切换器的滑块随手指同步移动。
-    /// `includesInfo`：选集和简介放在第一页顶部（iPad 横屏它们在播放器下方，不重复）。
-    private func pagedTabs(includesInfo: Bool) -> some View {
-        let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
+    /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动。
+    private func pagedTabs() -> some View {
+        let bottomInset: CGFloat = safeBottom
         let openVideo = openVideo
         return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if includesInfo {
-                        if let detail = model.detail, detail.pages.count > 1 { pages(detail).padding(.horizontal, 16) }
-                        if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
-                            ExpandableText(text: desc, lineLimit: 3).padding(.horizontal, 16)
-                        }
-                    }
                     RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
                                 failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
                                 open: openVideo)
                     Color.clear.frame(height: bottomInset)
                 }
-                .padding(.top, includesInfo ? 4 : 0)
+            }
+            .tint(Color("AccentColor"))
+        } second: {
+            ScrollView {
+                Group {
+                    if let aid = model.detail?.aid {
+                        CommentsList(model: model.comments, aid: aid)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(30)
+                    }
+                }
+                Color.clear.frame(height: bottomInset)
+            }
+            .tint(Color("AccentColor"))
+        }
+    }
+
+    /// iPhone / iPad 竖屏：标题、UP主、选集、简介与下方两页整体滚动，标签切换器吸附在视频画面底部。
+    private var stickyPagedTabs: some View {
+        let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
+        let openVideo = openVideo
+        return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
+            infoBlock
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } first: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
+                                failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
+                                open: openVideo)
+                    Color.clear.frame(height: bottomInset)
+                }
             }
             .tint(Color("AccentColor"))
         } second: {

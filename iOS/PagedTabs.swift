@@ -173,3 +173,365 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         onSettle(index)
     }
 }
+
+// MARK: - 吸顶标签页（头部 + 吸顶切换器 + 跟手左右分页）
+
+/// 头部（标题、UP主、选集、简介）与下方双页列表作为一个整体纵向滚动；
+/// 头部滚出画面后，标签切换器吸附在顶部（视频画面下方），同时两页仍支持跟手左右滑动切换。
+struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
+    let titles: [String]
+    @Binding var selection: Int
+    let header: Header
+    let first: First
+    let second: Second
+    @StateObject private var state = StickyPagerState()
+
+    init(
+        titles: [String],
+        selection: Binding<Int>,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder first: () -> First,
+        @ViewBuilder second: () -> Second
+    ) {
+        self.titles = titles
+        _selection = selection
+        self.header = header()
+        self.first = first()
+        self.second = second()
+    }
+
+    var body: some View {
+        StickyPagedTabsRepresentable(
+            titles: titles,
+            selection: $selection,
+            state: state,
+            header: AnyView(header),
+            first: AnyView(first),
+            second: AnyView(second)
+        )
+        .onAppear { state.progress = CGFloat(selection) }
+    }
+}
+
+@MainActor
+private final class StickyPagerState: ObservableObject {
+    @Published var progress: CGFloat = 0
+}
+
+private struct StickyTabBarWrapper: View {
+    let titles: [String]
+    @ObservedObject var state: StickyPagerState
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        TabSwitcher(titles: titles, progress: state.progress, onSelect: onSelect)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(.systemBackground))
+    }
+}
+
+private struct StickyHeaderWrapper: View {
+    let content: AnyView
+    let onHeightChange: (CGFloat) -> Void
+
+    var body: some View {
+        content
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { onHeightChange(geo.size.height) }
+                    .onChange(of: geo.size.height) { onHeightChange($0) }
+            })
+    }
+}
+
+private struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
+    let titles: [String]
+    @Binding var selection: Int
+    let state: StickyPagerState
+    let header: AnyView
+    let first: AnyView
+    let second: AnyView
+
+    func makeUIViewController(context: Context) -> StickyPagedTabsController {
+        let vc = StickyPagedTabsController(state: state, pages: [first, second])
+        vc.onSelectTab = { index in
+            if selection != index { selection = index }
+        }
+        vc.onSettle = { index in
+            if selection != index { selection = index }
+        }
+        vc.update(titles: titles, header: header, pages: [first, second])
+        return vc
+    }
+
+    func updateUIViewController(_ vc: StickyPagedTabsController, context: Context) {
+        vc.onSelectTab = { index in
+            if selection != index { selection = index }
+        }
+        vc.onSettle = { index in
+            if selection != index { selection = index }
+        }
+        vc.update(titles: titles, header: header, pages: [first, second])
+        vc.show(index: selection, animated: true)
+    }
+}
+
+/// 允许外层纵向滚动视图与内层列表的纵向滚动视图同时识别手势，但不同时识别横向分页手势。
+private final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDelegate {
+    weak var horizontalPager: UIScrollView?
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let otherView = otherGestureRecognizer.view as? UIScrollView else { return false }
+        if otherView === horizontalPager { return false }
+        // 只与嵌套的纵向滚动视图协同，不与水平选集滚动条协同。
+        if otherView.contentSize.width > otherView.bounds.width + 1,
+           otherView.contentSize.height <= otherView.bounds.height + 1 {
+            return false
+        }
+        return true
+    }
+}
+
+private final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
+    private let outerScroll = SimultaneousScrollView()
+    private let pagerScroll = UIScrollView()
+    private let headerHost = UIHostingController(rootView: AnyView(EmptyView()))
+    private let tabBarHost = UIHostingController(rootView: AnyView(EmptyView()))
+    private var pageHosts: [UIHostingController<AnyView>]
+    private let state: StickyPagerState
+
+    private let tabBarHeight: CGFloat = 50
+    private var headerHeight: CGFloat = 0
+    private var index = 0
+    private var lastWidth: CGFloat = 0
+
+    private var outerCanScroll = true
+    private var innerCanScroll = false
+    private var isAdjusting = false
+
+    private var innerScrolls: [Int: UIScrollView] = [:]
+    private var innerObservers: [Int: NSKeyValueObservation] = [:]
+
+    var onSelectTab: (Int) -> Void = { _ in }
+    var onSettle: (Int) -> Void = { _ in }
+
+    init(state: StickyPagerState, pages: [AnyView]) {
+        self.state = state
+        self.pageHosts = pages.map { UIHostingController(rootView: $0) }
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        outerScroll.horizontalPager = pagerScroll
+        outerScroll.showsVerticalScrollIndicator = false
+        outerScroll.showsHorizontalScrollIndicator = false
+        outerScroll.contentInsetAdjustmentBehavior = .never
+        outerScroll.delegate = self
+        outerScroll.backgroundColor = .clear
+        view.addSubview(outerScroll)
+
+        pagerScroll.isPagingEnabled = true
+        pagerScroll.showsHorizontalScrollIndicator = false
+        pagerScroll.showsVerticalScrollIndicator = false
+        pagerScroll.alwaysBounceHorizontal = true
+        pagerScroll.alwaysBounceVertical = false
+        pagerScroll.contentInsetAdjustmentBehavior = .never
+        pagerScroll.delegate = self
+        pagerScroll.backgroundColor = .clear
+
+        for host in [headerHost, tabBarHost] {
+            addChild(host)
+            host.view.backgroundColor = .clear
+            if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
+            outerScroll.addSubview(host.view)
+            host.didMove(toParent: self)
+        }
+
+        outerScroll.addSubview(pagerScroll)
+
+        for host in pageHosts {
+            addChild(host)
+            host.view.backgroundColor = .clear
+            if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
+            pagerScroll.addSubview(host.view)
+            host.didMove(toParent: self)
+        }
+    }
+
+    func update(titles: [String], header: AnyView, pages: [AnyView]) {
+        headerHost.rootView = AnyView(StickyHeaderWrapper(content: header) { [weak self] h in
+            self?.setHeaderHeight(h)
+        })
+        tabBarHost.rootView = AnyView(StickyTabBarWrapper(titles: titles, state: state) { [weak self] i in
+            self?.onSelectTab(i)
+        })
+        for (host, page) in zip(pageHosts, pages) {
+            host.rootView = page
+        }
+        view.setNeedsLayout()
+    }
+
+    private func setHeaderHeight(_ newHeight: CGFloat) {
+        let rounded = ceil(newHeight)
+        guard abs(rounded - headerHeight) > 0.5 else { return }
+        let wasPinned = !outerCanScroll && headerHeight > 0
+        headerHeight = rounded
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        if wasPinned {
+            isAdjusting = true
+            outerScroll.contentOffset.y = headerHeight
+            isAdjusting = false
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 0, h > 0 else { return }
+
+        if headerHeight == 0 {
+            let fitted = headerHost.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude))
+            if fitted.height > 0 { headerHeight = ceil(fitted.height) }
+        }
+
+        outerScroll.frame = view.bounds
+        outerScroll.contentSize = CGSize(width: w, height: headerHeight + h)
+
+        headerHost.view.frame = CGRect(x: 0, y: 0, width: w, height: headerHeight)
+        tabBarHost.view.frame = CGRect(x: 0, y: headerHeight, width: w, height: tabBarHeight)
+
+        let pagerH = max(0, h - tabBarHeight)
+        pagerScroll.frame = CGRect(x: 0, y: headerHeight + tabBarHeight, width: w, height: pagerH)
+        pagerScroll.contentSize = CGSize(width: w * CGFloat(pageHosts.count), height: pagerH)
+
+        for (i, host) in pageHosts.enumerated() {
+            host.view.frame = CGRect(x: w * CGFloat(i), y: 0, width: w, height: pagerH)
+        }
+
+        if w != lastWidth {
+            lastWidth = w
+            pagerScroll.contentOffset = CGPoint(x: w * CGFloat(index), y: 0)
+        }
+
+        attachInnerScrollViewsIfNeeded()
+    }
+
+    private func attachInnerScrollViewsIfNeeded() {
+        for (i, host) in pageHosts.enumerated() {
+            if innerScrolls[i] != nil { continue }
+            if let sv = findVerticalScrollView(in: host.view) {
+                innerScrolls[i] = sv
+                innerObservers[i] = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                    MainActor.assumeIsolated {
+                        self?.innerScrollDidScroll(scrollView, pageIndex: i)
+                    }
+                }
+            }
+        }
+    }
+
+    private func findVerticalScrollView(in view: UIView) -> UIScrollView? {
+        if let sv = view as? UIScrollView { return sv }
+        for sub in view.subviews {
+            if let found = findVerticalScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    func show(index target: Int, animated: Bool) {
+        guard target != index, !pagerScroll.isDragging, !pagerScroll.isDecelerating, view.bounds.width > 0 else { return }
+        index = target
+        syncScrollStateForActivePage()
+        pagerScroll.setContentOffset(CGPoint(x: view.bounds.width * CGFloat(target), y: 0), animated: animated)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === pagerScroll {
+            guard view.bounds.width > 0 else { return }
+            let p = min(max(scrollView.contentOffset.x / view.bounds.width, 0), CGFloat(pageHosts.count - 1))
+            state.progress = p
+            return
+        }
+
+        guard scrollView === outerScroll, !isAdjusting else { return }
+        let maxY = headerHeight
+        if maxY <= 0 {
+            outerCanScroll = false
+            innerCanScroll = true
+            return
+        }
+
+        if !outerCanScroll {
+            isAdjusting = true
+            outerScroll.contentOffset.y = maxY
+            isAdjusting = false
+        } else if outerScroll.contentOffset.y >= maxY {
+            isAdjusting = true
+            outerScroll.contentOffset.y = maxY
+            isAdjusting = false
+            outerCanScroll = false
+            innerCanScroll = true
+        }
+    }
+
+    private func innerScrollDidScroll(_ scrollView: UIScrollView, pageIndex: Int) {
+        guard pageIndex == index, !isAdjusting else { return }
+        if !innerCanScroll {
+            if scrollView.contentOffset.y != 0 {
+                isAdjusting = true
+                scrollView.contentOffset.y = 0
+                isAdjusting = false
+            }
+        } else if scrollView.contentOffset.y <= 0 {
+            isAdjusting = true
+            scrollView.contentOffset.y = 0
+            isAdjusting = false
+            innerCanScroll = false
+            outerCanScroll = true
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === pagerScroll { settle() }
+    }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        if scrollView === pagerScroll { settle() }
+    }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === pagerScroll, !decelerate { settle() }
+    }
+
+    private func settle() {
+        guard view.bounds.width > 0 else { return }
+        let i = Int((pagerScroll.contentOffset.x / view.bounds.width).rounded())
+        index = min(max(i, 0), pageHosts.count - 1)
+        syncScrollStateForActivePage()
+        onSettle(index)
+    }
+
+    private func syncScrollStateForActivePage() {
+        attachInnerScrollViewsIfNeeded()
+        if outerScroll.contentOffset.y < headerHeight - 0.5 {
+            outerCanScroll = true
+            innerCanScroll = false
+            if let sv = innerScrolls[index], sv.contentOffset.y != 0 {
+                isAdjusting = true
+                sv.contentOffset.y = 0
+                isAdjusting = false
+            }
+        } else {
+            outerCanScroll = false
+            innerCanScroll = true
+        }
+    }
+}
