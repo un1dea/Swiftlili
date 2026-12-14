@@ -333,7 +333,7 @@ struct LiveRoomScreen: View {
         ZStack(alignment: .topLeading) {
             Group {
                 if model.isLoading {
-                    GlassLoadingView(text: "正在进入直播间…")
+                    GlassLoadingView(text: "正在进入直播间…").environment(\.colorScheme, .dark)
                 } else if model.isOffline {
                     VStack(spacing: 8) {
                         Image(systemName: "moon.zzz").font(.system(size: 32, weight: .light))

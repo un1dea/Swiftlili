@@ -722,7 +722,7 @@ struct VideoScreen: View {
                 PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() })
             }
             if model.isPreparing || (model.playback == nil && model.errorMessage == nil) {
-                GlassLoadingView(text: model.isPreparing ? "正在准备播放…" : "正在加载…")
+                GlassLoadingView(text: model.isPreparing ? "正在准备播放…" : "正在加载…").environment(\.colorScheme, .dark)
             }
             if let message = model.errorMessage {
                 VStack(spacing: 8) {

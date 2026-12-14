@@ -21,7 +21,10 @@ struct PlayerControlsView: View {
 
             PlayerHUDView(playback: playback)
 
-            if playback.isBuffering { GlassLoadingView().allowsHitTesting(false).transition(.opacity) }
+            if playback.isBuffering {
+                GlassLoadingView().environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
+                    .allowsHitTesting(false).transition(.opacity)
+            }
 
             // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
             LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
@@ -79,6 +82,8 @@ struct PlayerControlsView: View {
             if !isLive { glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) } }
         }
         .opacity(playback.isBuffering ? 0.4 : 1)
+        // 玻璃和图标按画面亮度切换：亮画面 → 浅色玻璃 + 深色图标；暗画面 → 深色玻璃 + 白色图标。
+        .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
     }
 
     /// 玻璃圆钮：液态玻璃 / 毛玻璃底 + 白色图标。

@@ -136,6 +136,7 @@ struct PlayerHUDView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: playback.hud)
+        .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
         .allowsHitTesting(false)
     }
 
