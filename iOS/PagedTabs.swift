@@ -1,6 +1,16 @@
 import SwiftUI
 import UIKit
 
+/// 独立的分页进度对象：只有 `TabSwitcher` 订阅它，滑动或点击动画期间完全不触发外层页面和 `PagerRepresentable` 重建，保证 120fps 满帧。
+@MainActor
+final class PagerProgress: ObservableObject {
+    @Published var value: CGFloat
+
+    init(_ initial: CGFloat = 0) {
+        self.value = initial
+    }
+}
+
 /// 标签切换器 + 两页内容：手指拖到哪里，内容和切换器的滑块就跟到哪里（交互式分页）。
 /// 做法：横向 `UIScrollView`（系统分页，带橡皮筋和惯性），把滚动进度 0…1 实时交给切换器。
 struct PagedTabs<First: View, Second: View>: View {
@@ -8,20 +18,20 @@ struct PagedTabs<First: View, Second: View>: View {
     @Binding var selection: Int
     let first: First
     let second: Second
-    @State private var progress: CGFloat
+    @StateObject private var progress: PagerProgress
 
     init(titles: [String], selection: Binding<Int>, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
         self.titles = titles
         _selection = selection
         self.first = first()
         self.second = second()
-        _progress = State(initialValue: CGFloat(selection.wrappedValue))
+        _progress = StateObject(wrappedValue: PagerProgress(CGFloat(selection.wrappedValue)))
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             PagerRepresentable(pages: [AnyView(first), AnyView(second)],
-                               selection: $selection, progress: $progress)
+                               selection: $selection, progress: progress)
             TabSwitcher(titles: titles, progress: progress) { selection = $0 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -32,7 +42,7 @@ struct PagedTabs<First: View, Second: View>: View {
 /// 分段切换器：液态玻璃轨道 + 粉色 Q 弹滑块，支持点击切换、直接按住拖拽滑块切换、以及页面左右滑动同步跟随。
 struct TabSwitcher: View {
     let titles: [String]
-    let progress: CGFloat
+    @ObservedObject var progress: PagerProgress
     let onSelect: (Int) -> Void
     private let inset: CGFloat = 2
 
@@ -41,7 +51,7 @@ struct TabSwitcher: View {
     @State private var lastHapticIndex: Int?
 
     private var effectiveProgress: CGFloat {
-        dragProgress ?? progress
+        dragProgress ?? progress.value
     }
 
     var body: some View {
@@ -49,27 +59,24 @@ struct TabSwitcher: View {
             let count = max(titles.count, 1)
             let maxIndex = CGFloat(count - 1)
             let segment = (geo.size.width - inset * 2) / CGFloat(count)
-            // 滑动或切换中段时滑块轻微拉伸形变，拖拽时微微放大浮起，松手落位时 Q 弹回弹。
-            let mid = abs(effectiveProgress - effectiveProgress.rounded()) * 2
-            let stretchX = (isDragging ? 1.05 : 1.0) + mid * 0.12
-            let stretchY = (isDragging ? 1.06 : 1.0) - mid * 0.05
+            let p = effectiveProgress
+            let activeIndex = min(max(Int(p.rounded()), 0), count - 1)
 
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color("AccentColor"))
-                    .shadow(color: Color("AccentColor").opacity(isDragging ? 0.35 : 0.15),
+                    .shadow(color: Color("AccentColor").opacity(isDragging ? 0.35 : 0.14),
                             radius: isDragging ? 8 : 3, y: isDragging ? 3 : 1)
                     .frame(width: segment, height: geo.size.height - inset * 2)
-                    .scaleEffect(x: stretchX, y: stretchY)
-                    .offset(x: inset + segment * effectiveProgress)
+                    .scaleEffect(isDragging ? 1.06 : 1.0)
+                    .offset(x: inset + segment * p)
 
                 HStack(spacing: 0) {
                     ForEach(titles.indices, id: \.self) { i in
-                        let nearness = max(0, 1 - abs(effectiveProgress - CGFloat(i)))
+                        let isSelected = (i == activeIndex)
                         Text(titles[i])
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color(UIColor.label).opacity(1 - nearness).mix(.white, nearness))
-                            .scaleEffect(1 + nearness * 0.04)
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
                             .frame(width: segment, height: geo.size.height)
                             .contentShape(Rectangle())
                     }
@@ -92,7 +99,7 @@ struct TabSwitcher: View {
                         }
 
                         if !isDragging, abs(value.translation.width) > 4 {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
                                 isDragging = true
                             }
                         }
@@ -107,17 +114,18 @@ struct TabSwitcher: View {
                     }
                     .onEnded { value in
                         let target: Int
-                        if isDragging, let p = dragProgress {
-                            target = min(max(Int(p.rounded()), 0), count - 1)
+                        if isDragging, let dp = dragProgress {
+                            target = min(max(Int(dp.rounded()), 0), count - 1)
                         } else {
                             let tapped = Int(((value.location.x - inset) / max(segment, 1)).rounded(.down))
                             target = min(max(tapped, 0), count - 1)
                             UISelectionFeedbackGenerator().selectionChanged()
                         }
                         lastHapticIndex = nil
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.68)) {
                             isDragging = false
                             dragProgress = nil
+                            progress.value = CGFloat(target)
                         }
                         onSelect(target)
                     }
@@ -128,30 +136,20 @@ struct TabSwitcher: View {
     }
 }
 
-private extension Color {
-    /// 简单的线性混色（文字在"主色"和"白"之间渐变）。
-    func mix(_ other: Color, _ t: CGFloat) -> Color {
-        var a: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0), b = a
-        UIColor(self).getRed(&a.0, green: &a.1, blue: &a.2, alpha: &a.3)
-        UIColor(other).getRed(&b.0, green: &b.1, blue: &b.2, alpha: &b.3)
-        return Color(red: a.0 + (b.0 - a.0) * t, green: a.1 + (b.1 - a.1) * t, blue: a.2 + (b.2 - a.2) * t)
-    }
-}
-
 struct PagerRepresentable: UIViewControllerRepresentable {
     let pages: [AnyView]
     @Binding var selection: Int
-    @Binding var progress: CGFloat
+    let progress: PagerProgress
 
     func makeUIViewController(context: Context) -> PagerController {
         let vc = PagerController(pages: pages)
-        vc.onProgress = { value in progress = value }
+        vc.onProgress = { value in progress.value = value }
         vc.onSettle = { index in if selection != index { selection = index } }
         return vc
     }
 
     func updateUIViewController(_ vc: PagerController, context: Context) {
-        vc.onProgress = { value in progress = value }
+        vc.onProgress = { value in progress.value = value }
         vc.onSettle = { index in if selection != index { selection = index } }
         vc.update(pages: pages)
         vc.show(index: selection, animated: true)
@@ -303,7 +301,7 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
     let header: Header
     let first: First
     let second: Second
-    @StateObject private var state = StickyPagerState()
+    @StateObject private var state = PagerProgress()
 
     init(
         titles: [String],
@@ -328,22 +326,17 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
             first: AnyView(first),
             second: AnyView(second)
         )
-        .onAppear { state.progress = CGFloat(selection) }
+        .onAppear { state.value = CGFloat(selection) }
     }
-}
-
-@MainActor
-private final class StickyPagerState: ObservableObject {
-    @Published var progress: CGFloat = 0
 }
 
 private struct StickyTabBarWrapper: View {
     let titles: [String]
-    @ObservedObject var state: StickyPagerState
+    let state: PagerProgress
     let onSelect: (Int) -> Void
 
     var body: some View {
-        TabSwitcher(titles: titles, progress: state.progress, onSelect: onSelect)
+        TabSwitcher(titles: titles, progress: state, onSelect: onSelect)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
     }
@@ -366,7 +359,7 @@ private struct StickyHeaderWrapper: View {
 private struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     let titles: [String]
     @Binding var selection: Int
-    let state: StickyPagerState
+    let state: PagerProgress
     let header: AnyView
     let first: AnyView
     let second: AnyView
@@ -420,7 +413,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
     private let headerHost = UIHostingController(rootView: AnyView(EmptyView()))
     private let tabBarHost = UIHostingController(rootView: AnyView(EmptyView()))
     private var pageHosts: [UIHostingController<AnyView>]
-    private let state: StickyPagerState
+    private let state: PagerProgress
 
     private let tabBarHeight: CGFloat = 50
     private var headerHeight: CGFloat = 0
@@ -439,7 +432,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
     var onSelectTab: (Int) -> Void = { _ in }
     var onSettle: (Int) -> Void = { _ in }
 
-    init(state: StickyPagerState, pages: [AnyView]) {
+    init(state: PagerProgress, pages: [AnyView]) {
         self.state = state
         self.pageHosts = pages.map { UIHostingController(rootView: $0) }
         super.init(nibName: nil, bundle: nil)
@@ -610,7 +603,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
             isProgrammaticScroll = true
             DispatchQueue.main.async {
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
-                    self.state.progress = CGFloat(target)
+                    self.state.value = CGFloat(target)
                 }
             }
             UIView.animate(
@@ -626,7 +619,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
             }
         } else {
             pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
-            DispatchQueue.main.async { self.state.progress = CGFloat(target) }
+            DispatchQueue.main.async { self.state.value = CGFloat(target) }
         }
     }
 
@@ -643,7 +636,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
             } else {
                 p = raw
             }
-            state.progress = p
+            state.value = p
             return
         }
 

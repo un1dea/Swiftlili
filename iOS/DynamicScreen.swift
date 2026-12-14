@@ -143,7 +143,7 @@ struct DynamicScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.switchSection) private var switchSection
     @State private var tabIndex = 0
-    @State private var tabProgress: CGFloat = 0
+    @StateObject private var tabProgress = PagerProgress()
 
     var body: some View {
         Group {
@@ -198,7 +198,7 @@ struct DynamicScreen: View {
                     AnyView(dynamicList(items: videoItems, emptyText: "暂无视频动态"))
                 ],
                 selection: $tabIndex,
-                progress: $tabProgress
+                progress: tabProgress
             )
             .ignoresSafeArea(edges: .bottom)
 

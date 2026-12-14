@@ -234,7 +234,7 @@ struct SearchScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @State private var text = ""
     @State private var scopeIndex = 0
-    @State private var scopeProgress: CGFloat = 0
+    @StateObject private var scopeProgress = PagerProgress()
     @FocusState private var isFocused: Bool
 
     private var currentScope: MobileSearchScope {
@@ -258,7 +258,7 @@ struct SearchScreen: View {
                         AnyView(userResultsScroll)
                     ],
                     selection: $scopeIndex,
-                    progress: $scopeProgress
+                    progress: scopeProgress
                 )
                 .ignoresSafeArea(edges: .bottom)
             }

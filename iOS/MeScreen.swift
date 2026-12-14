@@ -220,7 +220,7 @@ private struct ProfileView: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @StateObject private var library = MobileLibraryModel()
     @State private var tabIndex = 0
-    @State private var tabProgress: CGFloat = 0
+    @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
 
     private var currentTab: MeLibraryTab {
@@ -234,7 +234,7 @@ private struct ProfileView: View {
                     AnyView(tabPage(tab).environment(\.openVideo, openVideo))
                 },
                 selection: $tabIndex,
-                progress: $tabProgress
+                progress: tabProgress
             )
             .ignoresSafeArea(edges: .bottom)
 
