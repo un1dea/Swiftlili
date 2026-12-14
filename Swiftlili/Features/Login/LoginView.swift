@@ -119,9 +119,15 @@ struct LoginView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         Menu {
-                            Picker("区号", selection: $sms.cid) {
-                                ForEach(SMSLoginViewModel.countryCodes, id: \.code) {
-                                    Text("\($0.name)  +\($0.code)").tag($0.code)
+                            ForEach(SMSLoginViewModel.countryCodes, id: \.code) { item in
+                                Button {
+                                    sms.cid = item.code
+                                } label: {
+                                    if sms.cid == item.code {
+                                        Label("\(item.name)  +\(item.code)", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(item.name)  +\(item.code)")
+                                    }
                                 }
                             }
                         } label: {
