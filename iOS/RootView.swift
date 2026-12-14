@@ -169,6 +169,7 @@ struct SectionScreen: View {
         NavigationStack(path: $path) {
             content
                 .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+                .environment(\.openVideo) { path.append($0) }
         }
         #if DEBUG
         .onAppear {

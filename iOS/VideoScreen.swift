@@ -205,7 +205,7 @@ struct VideoScreen: View {
     private static let sidePaneMinWidth: CGFloat = 960
 
     @State private var safeTop: CGFloat = 0
-    @State private var tabForward = true
+    @Environment(\.openVideo) private var openVideo
     @State private var safeBottom: CGFloat = 0
 
     /// 播放器、详情、右栏是**同一棵视图里的几层**，各自按"普通 / 全屏"两套矩形摆放：
@@ -235,26 +235,17 @@ struct VideoScreen: View {
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
                             .frame(width: pw, height: belowH)
                             .offset(y: top + ph)
-                        VStack(spacing: 0) {
-                            tabPicker.padding(.horizontal, 16).padding(.vertical, 10)
-                            ScrollView { tabContent }
-                        }
+                        pagedTabs(includesInfo: false)
                         .padding(.top, safeTop)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
                     } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                                infoBlock.padding(16).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
-                                Section {
-                                    tabContent.frame(maxWidth: 820).frame(maxWidth: .infinity)
-                                } header: {
-                                    tabPicker.padding(.horizontal, 16).padding(.vertical, 8)
-                                        .frame(maxWidth: .infinity).background(Color(.systemBackground))
-                                }
-                            }
-                            Color.clear.frame(height: phoneTabBar + safeBottom)
+                        VStack(spacing: 0) {
+                            info.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
+                                .frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
+                            pagedTabs(includesInfo: true)
+                                .frame(maxWidth: 820).frame(maxWidth: .infinity)
                         }
                         .frame(width: W, height: belowH)
                         .offset(y: top + ph)
@@ -287,8 +278,8 @@ struct VideoScreen: View {
         .onAppear {
             // 调试：`-debugSwipeTab` —— 8 秒后用与滑动手势相同的入口切到评论，再 4 秒后切回。
             guard ProcessInfo.processInfo.arguments.contains("-debugSwipeTab") else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { tabSwipeHandler(true) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { tabSwipeHandler(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { model.sideTab = .comments }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { model.sideTab = .related }
         }
         #endif
         .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
@@ -305,55 +296,50 @@ struct VideoScreen: View {
         }
     }
 
-    private var tabPicker: some View {
-        Picker("内容", selection: tabSelection) {
-            Text("相关推荐").tag(VideoPageModel.SideTab.related)
-            Text(commentsTitle).tag(VideoPageModel.SideTab.comments)
-        }
-        .pickerStyle(.segmented)
-    }
-
     private var commentsTitle: String {
         let count = model.detail?.stat.reply ?? 0
         return count > 0 ? "评论 \(Formatters.count(count))" : "评论"
     }
 
-    /// 切换标签（点分段控件或左右滑动）：内容朝滑动方向推入。
-    private var tabSelection: Binding<VideoPageModel.SideTab> {
-        Binding(get: { model.sideTab }, set: { selectTab($0) })
+    private var tabIndex: Binding<Int> {
+        Binding(get: { model.sideTab == .related ? 0 : 1 },
+                set: { model.sideTab = $0 == 0 ? .related : .comments })
     }
 
-    private func selectTab(_ tab: VideoPageModel.SideTab) {
-        guard tab != model.sideTab else { return }
-        tabForward = tab == .comments
-        withAnimation(.easeInOut(duration: 0.25)) { model.sideTab = tab }
-    }
-
-    /// 横向滑动：向左滑 → 评论，向右滑 → 相关推荐。
-    private var tabSwipeHandler: (Bool) -> Void {
-        { toLeft in selectTab(toLeft ? .comments : .related) }
-    }
-
-    @ViewBuilder private var tabContent: some View {
-        tabBody
-            .id(model.sideTab)
-            .horizontalSwipe(tabSwipeHandler)
-            .transition(.asymmetric(
-                insertion: .move(edge: tabForward ? .trailing : .leading).combined(with: .opacity),
-                removal: .move(edge: tabForward ? .leading : .trailing).combined(with: .opacity)))
-    }
-
-    @ViewBuilder private var tabBody: some View {
-        switch model.sideTab {
-        case .related:
-            RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
-                        failed: model.relatedFailed) { Task { await model.loadRelated() } }
-        case .comments:
-            if let aid = model.detail?.aid {
-                CommentsList(model: model.comments, aid: aid)
-            } else {
-                ProgressView().frame(maxWidth: .infinity).padding(30)
+    /// 相关推荐 / 评论：可跟手左右拖动的两页，切换器的滑块随手指同步移动。
+    /// `includesInfo`：选集和简介放在第一页顶部（iPad 横屏它们在播放器下方，不重复）。
+    private func pagedTabs(includesInfo: Bool) -> some View {
+        let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
+        let openVideo = openVideo
+        return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if includesInfo {
+                        if let detail = model.detail, detail.pages.count > 1 { pages(detail).padding(.horizontal, 16) }
+                        if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
+                            ExpandableText(text: desc, lineLimit: 3).padding(.horizontal, 16)
+                        }
+                    }
+                    RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
+                                failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
+                                open: openVideo)
+                    Color.clear.frame(height: bottomInset)
+                }
+                .padding(.top, includesInfo ? 4 : 0)
             }
+            .tint(Color("AccentColor"))
+        } second: {
+            ScrollView {
+                Group {
+                    if let aid = model.detail?.aid {
+                        CommentsList(model: model.comments, aid: aid)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(30)
+                    }
+                }
+                Color.clear.frame(height: bottomInset)
+            }
+            .tint(Color("AccentColor"))
         }
     }
 
@@ -635,76 +621,5 @@ struct ExpandableText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 横向滑动识别：挂一个 `UIPanGestureRecognizer`，**只在起手明显偏横向时才开始**，
-/// 所以不会和竖向滚动、列表里的点击抢（SwiftUI 的 `DragGesture` 在 `ScrollView` 里会被滚动手势取消）。
-extension View {
-    func horizontalSwipe(_ onSwipe: @escaping (_ toLeft: Bool) -> Void) -> some View {
-        background(HorizontalSwipeRecognizer(onSwipe: onSwipe))
-    }
-}
-
-struct HorizontalSwipeRecognizer: UIViewRepresentable {
-    let onSwipe: (Bool) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = PassthroughView()
-        view.backgroundColor = .clear
-        view.coordinator = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) { context.coordinator.onSwipe = onSwipe }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onSwipe: (Bool) -> Void = { _ in }
-        weak var attached: UIView?
-        private lazy var pan: UIPanGestureRecognizer = {
-            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
-            recognizer.delegate = self
-            recognizer.cancelsTouchesInView = true
-            return recognizer
-        }()
-
-        /// 把识别器装到宿主 `ScrollView` 的 UIKit 视图上（背景视图的父级）。
-        func attach(to host: UIView?) {
-            guard let host, attached !== host else { return }
-            attached?.removeGestureRecognizer(pan)
-            host.addGestureRecognizer(pan)
-            attached = host
-        }
-
-        @objc private func handle(_ recognizer: UIPanGestureRecognizer) {
-            guard recognizer.state == .ended else { return }
-            let t = recognizer.translation(in: recognizer.view)
-            guard abs(t.x) > 60 else { return }
-            onSwipe(t.x < 0)
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-            let v = pan.velocity(in: pan.view)
-            return abs(v.x) > abs(v.y) * 1.6
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    }
-
-    final class PassthroughView: UIView {
-        weak var coordinator: Coordinator?
-        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil else { return }
-            // 沿父级往上找最近的 UIScrollView（SwiftUI 的 ScrollView 底层）。
-            var view: UIView? = superview
-            while let current = view, !(current is UIScrollView) { view = current.superview }
-            coordinator?.attach(to: view)
-        }
     }
 }

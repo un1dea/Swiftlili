@@ -7,11 +7,12 @@ struct RelatedList: View {
     let isLoading: Bool
     let failed: Bool
     let retry: () -> Void
+    let open: @Sendable (Video) -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(videos) { video in
-                NavigationLink(value: video) { RelatedRow(video: video) }.buttonStyle(.plain)
+                Button { open(video) } label: { RelatedRow(video: video) }.buttonStyle(.plain)
             }
             if isLoading {
                 ProgressView().frame(maxWidth: .infinity).padding(20)
@@ -54,5 +55,18 @@ private struct RelatedRow: View {
         }
         .frame(height: 84)
         .contentShape(Rectangle())
+    }
+}
+
+/// 视频页里的列表是放在 UIKit 分页容器（`UIHostingController`）里的，里面的 `NavigationLink` 找不到导航栈：
+/// 改由外层把"打开视频"作为环境函数传进来。
+private struct OpenVideoKey: EnvironmentKey {
+    static let defaultValue: @Sendable (Video) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var openVideo: @Sendable (Video) -> Void {
+        get { self[OpenVideoKey.self] }
+        set { self[OpenVideoKey.self] = newValue }
     }
 }
