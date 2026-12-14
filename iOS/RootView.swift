@@ -140,7 +140,8 @@ struct PadRoot: View {
                     .background(SplitBehaviorAdapter(
                         overlay: portrait,
                         presentsWithGesture: !fullscreen.videoPageActive && !fullscreen.isFullscreen,
-                        hidePrimaryOnAppear: portrait
+                        hidePrimaryOnAppear: portrait,
+                        forceHidePrimary: fullscreen.videoPageActive || fullscreen.isFullscreen
                     ))
             }
             // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
@@ -176,11 +177,13 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
     let presentsWithGesture: Bool
     let hidePrimaryOnAppear: Bool
+    let forceHidePrimary: Bool
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
         var presentsWithGesture = true { didSet { apply() } }
         var hidePrimaryOnAppear = false
+        var forceHidePrimary = false { didSet { apply() } }
         private var didInitialHide = false
 
         override func viewDidAppear(_ animated: Bool) {
@@ -206,6 +209,9 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
             if split.presentsWithGesture != presentsWithGesture { split.presentsWithGesture = presentsWithGesture }
+            if forceHidePrimary, split.displayMode != .secondaryOnly {
+                split.hide(.primary)
+            }
         }
     }
 
@@ -214,6 +220,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
         controller.overlay = overlay
         controller.presentsWithGesture = presentsWithGesture
         controller.hidePrimaryOnAppear = hidePrimaryOnAppear
+        controller.forceHidePrimary = forceHidePrimary
     }
 }
 
