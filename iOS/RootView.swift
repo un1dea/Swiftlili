@@ -333,15 +333,3 @@ extension EnvironmentValues {
     }
 }
 
-private struct FloatingGlassCircle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Circle())
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08)))
-                .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
-        }
-    }
-}

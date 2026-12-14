@@ -214,3 +214,17 @@ struct TopScrim: View {
         .allowsHitTesting(false)
     }
 }
+
+
+/// 液态玻璃圆形按钮底（播放器中央的后退 / 播放 / 快进）。iOS 26 用系统液态玻璃（可交互：按下有回弹高光），低版本回退毛玻璃。
+struct FloatingGlassCircle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+        }
+    }
+}

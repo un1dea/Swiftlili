@@ -16,6 +16,18 @@ final class PlaybackState: ObservableObject {
     @Published private(set) var rate: Float = 1
     @Published var controlsVisible = true
     @Published private(set) var isScrubbing = false
+    /// 手势提示（进度 / 亮度 / 音量）。
+    @Published var hud: PlayerHUD?
+    private var hudTask: Task<Void, Never>?
+
+    func dismissHUD(after delay: Double) {
+        hudTask?.cancel()
+        hudTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.hud = nil
+        }
+    }
     @Published private(set) var scrubTime: Double = 0
     /// 弹幕输入面板是否打开（打开时暂停视频，关闭后按原状态恢复）。
     @Published var isComposing = false {

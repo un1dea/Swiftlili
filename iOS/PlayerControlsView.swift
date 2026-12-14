@@ -13,8 +13,10 @@ struct PlayerControlsView: View {
 
     var body: some View {
         ZStack {
-            // 点画面任意处：显示 / 隐藏控制层。
-            Color.clear.contentShape(Rectangle()).onTapGesture { playback.toggleControls() }
+            // 点画面：显示 / 隐藏控制层；横向拖动调进度，左半屏竖向拖动调亮度，右半屏竖向拖动调音量。
+            PlayerGestureLayer(playback: playback)
+
+            PlayerHUDView(playback: playback)
 
             if playback.isBuffering { ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false) }
 
@@ -67,18 +69,27 @@ struct PlayerControlsView: View {
     // MARK: 中间
 
     private var centerButtons: some View {
-        HStack(spacing: 36) {
-            roundButton("gobackward.10", label: "后退 10 秒", size: 28) { playback.skip(-10) }
-            Button { playback.togglePlay() } label: {
-                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .semibold))
-                    .frame(width: 64, height: 64)
-                    .background(.black.opacity(0.35), in: Circle())
-            }
-            .accessibilityLabel(playback.isPlaying ? "暂停" : "播放")
-            roundButton("goforward.10", label: "快进 10 秒", size: 28) { playback.skip(10) }
+        HStack(spacing: 28) {
+            glassButton("gobackward.10", label: "后退 10 秒", size: 22, diameter: 54) { playback.skip(-10) }
+            glassButton(playback.isPlaying ? "pause.fill" : "play.fill",
+                        label: playback.isPlaying ? "暂停" : "播放", size: 28, diameter: 68) { playback.togglePlay() }
+            glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) }
         }
         .opacity(playback.isBuffering ? 0.4 : 1)
+    }
+
+    /// 玻璃圆钮：液态玻璃 / 毛玻璃底 + 白色图标。
+    private func glassButton(_ symbol: String, label: String, size: CGFloat, diameter: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(FloatingGlassCircle())
+        .accessibilityLabel(label)
     }
 
     // MARK: 底栏
