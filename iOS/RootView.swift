@@ -51,9 +51,39 @@ struct RootView: View {
                 }
             }
         } else {
-            NavigationSplitView {
+            PadRoot(selection: $selection)
+        }
+    }
+}
+
+/// iPad：与系统应用一致——横屏时侧栏与内容并排；竖屏时侧栏默认收起，唤出后**浮在内容上方**，不推着内容走。
+struct PadRoot: View {
+    @Binding var selection: AppSection
+    @State private var visibility: NavigationSplitViewVisibility
+    @State private var isPortrait: Bool
+
+    init(selection: Binding<AppSection>) {
+        _selection = selection
+        // 一开始就按当前方向给初值：事后再改，系统会忽略第一次的可见性变更。
+        let size = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.bounds.size ?? .zero
+        let portrait = size.width < size.height
+        _isPortrait = State(initialValue: portrait)
+        _visibility = State(initialValue: portrait ? .detailOnly : .all)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let portrait = geo.size.width < geo.size.height
+            NavigationSplitView(columnVisibility: $visibility) {
                 List(AppSection.allCases, selection: Binding<AppSection?>(
-                    get: { selection }, set: { newValue in if let newValue { selection = newValue } }
+                    get: { selection },
+                    set: { newValue in
+                        guard let newValue else { return }
+                        selection = newValue
+                        // 竖屏下选完栏目就把浮着的侧栏收回去。
+                        if portrait { visibility = .detailOnly }
+                    }
                 )) { section in
                     Label(section.title, systemImage: section.symbol).tag(section)
                 }
@@ -61,7 +91,14 @@ struct RootView: View {
             } detail: {
                 SectionScreen(section: selection).id(selection)
             }
+            .onChange(of: portrait) { applyOrientation($0) }
         }
+    }
+
+    private func applyOrientation(_ portrait: Bool) {
+        guard isPortrait != portrait else { return }
+        isPortrait = portrait
+        visibility = portrait ? .detailOnly : .all
     }
 }
 
