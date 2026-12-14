@@ -8,7 +8,8 @@ import SwiftliliKit
 final class VideoPageModel: ObservableObject {
     let bvid: String
     @Published var detail: VideoDetailPayload?
-    @Published var player: AVPlayer?
+    @Published var playback: PlaybackState?
+    private var shouldResume = false
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
@@ -22,7 +23,7 @@ final class VideoPageModel: ObservableObject {
     func load() async {
         // 切到别的标签再回来：详情还在、播放器没了（或没起来）→ 只需要重新取流，不用重新拉详情。
         if detail != nil {
-            if player == nil, !isPreparing { await play(pageIndex: pageIndex) }
+            if playback == nil, !isPreparing { await play(pageIndex: pageIndex) }
             return
         }
         do {
@@ -61,11 +62,13 @@ final class VideoPageModel: ObservableObject {
                 guard status == .failed else { return }
                 Task { @MainActor in self?.errorMessage = item.error?.localizedDescription ?? "播放失败" }
             }
-            player?.pause()
+            playback?.pause()
+            playback?.tearDown()
             let next = AVPlayer(playerItem: item)
-            player = next
+            let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
+            playback = state
             danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
-            next.play()
+            state.play()
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
@@ -74,14 +77,26 @@ final class VideoPageModel: ObservableObject {
         }
     }
 
-    /// 离开页面（切标签、被盖住）：只暂停，回来时进度还在。
-    func pause() { player?.pause() }
+    /// 离开页面（切标签、被盖住）：暂停并记住"刚才在播"，回来时自动接着播。
+    func pause() {
+        // 进全屏会让下面的页面触发 onDisappear：那不是离开页面，不能暂停。
+        guard let playback, !playback.isFullscreen else { return }
+        shouldResume = playback.isPlaying
+        playback.pause()
+    }
+
+    func resume() {
+        guard shouldResume else { return }
+        shouldResume = false
+        playback?.play()
+    }
 
     func stop() {
         danmaku.stop()
-        player?.pause()
-        player = nil
-        statusObserver = nil
+        playback?.pause()
+        playback?.tearDown()
+        playback = nil
+        shouldResume = false
     }
 
     /// 取流要带会话 Cookie（登录态下是高码率流，服务端会校验）。只带 bilibili 域，且值里有逗号就不带。
@@ -133,6 +148,7 @@ struct VideoScreen: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .background(LightStatusBar())
         .task { await model.load() }
+        .onAppear { model.resume() }
         .onDisappear { model.pause() }
     }
 
@@ -143,27 +159,13 @@ struct VideoScreen: View {
             .first?.keyWindow?.safeAreaInsets.top ?? 0
     }
 
-    private var backButton: some View {
-        Button { model.stop(); dismiss() } label: {
-            Image(systemName: "chevron.left")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(.black.opacity(0.4), in: Circle())
-        }
-        .padding(10)
-        .accessibilityLabel("返回")
-    }
-
-    private var danmakuMenu: some View { DanmakuMenu(danmaku: model.danmaku) }
-
     private var playerArea: some View {
         ZStack {
             Color.black
-            if let player = model.player {
-                SystemPlayerView(player: player, overlay: model.danmaku.canvas)
+            if let playback = model.playback {
+                PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() })
             }
-            if model.isPreparing || (model.player == nil && model.errorMessage == nil) {
+            if model.isPreparing || (model.playback == nil && model.errorMessage == nil) {
                 ProgressView().tint(.white)
             }
             if let message = model.errorMessage {
@@ -182,8 +184,6 @@ struct VideoScreen: View {
         .padding(.top, Self.topInset)
         .background(Color.black)
         .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
-        .overlay(alignment: .topLeading) { backButton.padding(.top, Self.topInset).padding(.leading, sizeClass == .regular ? 52 : 0) }
-        .overlay(alignment: .topTrailing) { danmakuMenu.padding(.top, Self.topInset) }
     }
 
     private var info: some View {
@@ -226,31 +226,116 @@ struct VideoScreen: View {
     }
 }
 
-/// 系统播放器：进度条 / 倍速 / 全屏 / 画中画 / AirPlay 都由系统提供。
-struct SystemPlayerView: UIViewControllerRepresentable {
-    let player: AVPlayer
-    /// 叠在画面上的视图（弹幕）。放进 `contentOverlayView`，全屏时也跟着画面。
-    let overlay: UIView
+/// 弹幕开关与外观。系统播放器（iOS）的控制栏没有可挂自定义按钮的位置，所以放在画面右上角。
+struct DanmakuMenu: View {
+    @ObservedObject var danmaku: DanmakuSession
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.entersFullScreenWhenPlaybackBegins = false
-        controller.videoGravity = .resizeAspect
-        if let host = controller.contentOverlayView {
-            overlay.frame = host.bounds
-            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            host.addSubview(overlay)
+    var body: some View {
+        Menu {
+            Toggle("显示弹幕", isOn: $danmaku.isEnabled)
+            Picker("不透明度", selection: $danmaku.opacity) {
+                Text("50%").tag(0.5); Text("75%").tag(0.75); Text("90%").tag(0.9); Text("100%").tag(1.0)
+            }
+            Picker("字号", selection: $danmaku.fontScale) {
+                Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
+            }
+        } label: {
+            Image(systemName: danmaku.isEnabled ? "text.bubble.fill" : "text.bubble")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        return controller
-    }
-
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        if controller.player !== player { controller.player = player }
+        .accessibilityLabel("弹幕设置")
     }
 }
 
+/// 播放器 = 画面层 + 自绘控制层；全屏时弹出一个全屏页（同一个播放器、同一块弹幕画布）。
+struct PlayerHost: View {
+    @ObservedObject var playback: PlaybackState
+    let danmaku: DanmakuSession
+    let onBack: () -> Void
+
+    var body: some View {
+        ZStack {
+            PlayerSurface(playback: playback, overlay: danmaku.canvas, claimsOverlay: !playback.isFullscreen, attachesPiP: true)
+            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: false, onLeading: onBack)
+        }
+        // 全屏用 UIKit 自己呈现：SwiftUI 的 fullScreenCover 拿不到"只允许横屏"的控制，进全屏转不了方向。
+        .onAppear {
+            playback.onFullscreenChange = { [weak playback] fullscreen in
+                guard let playback else { return }
+                if fullscreen {
+                    FullscreenPresenter.present(FullscreenPlayer(playback: playback, danmaku: danmaku))
+                } else {
+                    FullscreenPresenter.dismiss()
+                }
+            }
+        }
+        #if DEBUG
+        .onAppear {
+            // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏。
+            guard ProcessInfo.processInfo.arguments.contains("-debugFullscreen"), !FullscreenPresenter.debugDone else { return }
+            FullscreenPresenter.debugDone = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { playback.isFullscreen = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { playback.isFullscreen = false }
+        }
+        #endif
+    }
+}
+
+struct FullscreenPlayer: View {
+    @ObservedObject var playback: PlaybackState
+    let danmaku: DanmakuSession
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            PlayerSurface(playback: playback, overlay: danmaku.canvas, claimsOverlay: true)
+                .ignoresSafeArea()
+            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: true,
+                               onLeading: { playback.isFullscreen = false })
+        }
+        .onAppear { playback.showControls() }
+    }
+}
+
+/// 全屏播放器的宿主：竖屏手机上只允许横屏（呈现时系统会自动转过去，关掉时转回来），隐藏状态栏和 Home 指示条。
+final class LandscapeHostingController: UIHostingController<AnyView> {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .phone ? .landscape : .all
+    }
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+}
+
+@MainActor
+enum FullscreenPresenter {
+    private static weak var presented: LandscapeHostingController?
+    #if DEBUG
+    static var debugDone = false
+    #endif
+
+    static func present<Content: View>(_ content: Content) {
+        guard presented == nil, let top = topViewController() else { return }
+        let host = LandscapeHostingController(rootView: AnyView(content))
+        host.modalPresentationStyle = .fullScreen
+        host.view.backgroundColor = .black
+        presented = host
+        top.present(host, animated: true)
+    }
+
+    static func dismiss() {
+        presented?.dismiss(animated: true) { OrientationRequest.portrait() }
+        presented = nil
+    }
+
+    private static func topViewController() -> UIViewController? {
+        var top = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+}
 
 /// 状态栏压在黑色画面上时要浅色文字，但页面本身仍跟随设备外观，所以不能用 `preferredColorScheme`。
 /// 做法见 `StatusBarStyleCenter`：进入页面时要求浅色状态栏，离开时还原。
@@ -316,6 +401,11 @@ final class StatusBarContainer: UIViewController {
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { style }
+    override var childForStatusBarHidden: UIViewController? { child }
+    // 根控制器必须明确放行横屏，否则全屏播放时请求横屏会被它拒绝。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
+    }
 }
 
 /// 放在根视图背景里，拿到所在窗口后装上状态栏容器。
@@ -340,30 +430,5 @@ extension UINavigationController: UIGestureRecognizerDelegate {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         viewControllers.count > 1
-    }
-}
-
-/// 弹幕开关与外观。系统播放器（iOS）的控制栏没有可挂自定义按钮的位置，所以放在画面右上角。
-struct DanmakuMenu: View {
-    @ObservedObject var danmaku: DanmakuSession
-
-    var body: some View {
-        Menu {
-            Toggle("显示弹幕", isOn: $danmaku.isEnabled)
-            Picker("不透明度", selection: $danmaku.opacity) {
-                Text("50%").tag(0.5); Text("75%").tag(0.75); Text("90%").tag(0.9); Text("100%").tag(1.0)
-            }
-            Picker("字号", selection: $danmaku.fontScale) {
-                Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
-            }
-        } label: {
-            Image(systemName: danmaku.isEnabled ? "text.bubble.fill" : "text.bubble")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(.black.opacity(0.4), in: Circle())
-        }
-        .padding(10)
-        .accessibilityLabel("弹幕设置")
     }
 }

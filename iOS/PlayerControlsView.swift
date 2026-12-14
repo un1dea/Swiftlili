@@ -1,0 +1,171 @@
+import AVKit
+import SwiftUI
+import SwiftliliKit
+
+/// 自绘的播放控制层：点画面显示 / 隐藏，播放中 3.5 秒后自动隐藏，暂停时常驻。
+struct PlayerControlsView: View {
+    @ObservedObject var playback: PlaybackState
+    @ObservedObject var danmaku: DanmakuSession
+    let isFullscreen: Bool
+    /// 左上角按钮：内联时是"返回"，全屏时是"收起全屏"。
+    let onLeading: () -> Void
+    var topInset: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            // 点画面任意处：显示 / 隐藏控制层。
+            Color.clear.contentShape(Rectangle()).onTapGesture { playback.toggleControls() }
+
+            if playback.isBuffering { ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false) }
+
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                centerButtons
+                Spacer(minLength: 0)
+                bottomBar
+            }
+            .background(
+                LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
+                               startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+            )
+            .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
+            .allowsHitTesting(playback.controlsVisible || playback.isScrubbing)
+        }
+        .animation(.easeInOut(duration: 0.2), value: playback.controlsVisible)
+        .foregroundStyle(.white)
+    }
+
+    // MARK: 顶栏
+
+    private var topBar: some View {
+        HStack(spacing: 4) {
+            roundButton(isFullscreen ? "chevron.down" : "chevron.left", label: isFullscreen ? "退出全屏" : "返回", action: onLeading)
+            Spacer(minLength: 0)
+            DanmakuMenu(danmaku: danmaku)
+            if playback.isPiPSupported {
+                roundButton(playback.isPiPActive ? "pip.exit" : "pip.enter", label: "画中画") { playback.togglePiP() }
+            }
+            AirPlayButton().frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, topInset + 2)
+    }
+
+    // MARK: 中间
+
+    private var centerButtons: some View {
+        HStack(spacing: 36) {
+            roundButton("gobackward.10", label: "后退 10 秒", size: 28) { playback.skip(-10) }
+            Button { playback.togglePlay() } label: {
+                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .frame(width: 64, height: 64)
+                    .background(.black.opacity(0.35), in: Circle())
+            }
+            .accessibilityLabel(playback.isPlaying ? "暂停" : "播放")
+            roundButton("goforward.10", label: "快进 10 秒", size: 28) { playback.skip(10) }
+        }
+        .opacity(playback.isBuffering ? 0.4 : 1)
+    }
+
+    // MARK: 底栏
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            Text(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime))
+                .font(.caption.monospacedDigit())
+            Scrubber(playback: playback)
+            Text(timeText(playback.duration)).font(.caption.monospacedDigit())
+            Menu {
+                Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
+                    ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }
+                }
+            } label: {
+                Text(rateText(playback.rate)).font(.footnote.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("倍速")
+            roundButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: isFullscreen ? "退出全屏" : "全屏") {
+                playback.isFullscreen.toggle()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: 零件
+
+    private func roundButton(_ symbol: String, label: String, size: CGFloat = 17, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let s = Int(seconds)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private func rateText(_ rate: Float) -> String {
+        rate == 1 ? "倍速" : String(format: "%g×", rate)
+    }
+}
+
+/// 进度条：轨道 + 已播放 + 缓冲无关的简洁样式；整条 44pt 高的热区，按住拖动。
+private struct Scrubber: View {
+    @ObservedObject var playback: PlaybackState
+
+    var body: some View {
+        GeometryReader { geo in
+            let duration = max(playback.duration, 0.001)
+            let value = playback.isScrubbing ? playback.scrubTime : playback.currentTime
+            let fraction = CGFloat(min(max(value / duration, 0), 1))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.3)).frame(height: 4)
+                Capsule().fill(Color.accentColor).frame(width: max(4, geo.size.width * fraction), height: 4)
+                Circle().fill(.white)
+                    .frame(width: playback.isScrubbing ? 18 : 12, height: playback.isScrubbing ? 18 : 12)
+                    .shadow(radius: 2)
+                    .offset(x: geo.size.width * fraction - (playback.isScrubbing ? 9 : 6))
+            }
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !playback.isScrubbing { playback.beginScrub() }
+                        playback.scrub(to: Double(drag.location.x / max(geo.size.width, 1)) * duration)
+                    }
+                    .onEnded { _ in playback.endScrub() }
+            )
+            .animation(.easeOut(duration: 0.12), value: playback.isScrubbing)
+        }
+        .frame(height: 44)
+        .accessibilityElement()
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(Int(playback.currentTime)) 秒，共 \(Int(playback.duration)) 秒")
+        .accessibilityAdjustableAction { direction in
+            playback.skip(direction == .increment ? 10 : -10)
+        }
+    }
+}
+
+/// 系统的 AirPlay 路由按钮。
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .white
+        view.prioritizesVideoDevices = true
+        return view
+    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
