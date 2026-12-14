@@ -141,7 +141,7 @@ private struct Scrubber: View {
             let fraction = CGFloat(min(max(value / duration, 0), 1))
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.3)).frame(height: 4)
-                Capsule().fill(Color.accentColor).frame(width: max(4, geo.size.width * fraction), height: 4)
+                Capsule().fill(Color("AccentColor")).frame(width: max(4, geo.size.width * fraction), height: 4)
                 Circle().fill(.white)
                     .frame(width: playback.isScrubbing ? 18 : 12, height: playback.isScrubbing ? 18 : 12)
                     .shadow(radius: 2)

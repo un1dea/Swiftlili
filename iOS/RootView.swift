@@ -38,6 +38,7 @@ struct RootView: View {
 
     var body: some View {
         content.background(StatusBarContainerInstaller())
+            .tint(Color("AccentColor"))
             #if DEBUG
             .onAppear {
                 // 调试：`-debugSwitchTab` —— 8 秒后切到「热门」，再过 3 秒切回来（复现"切标签后回来一直 loading"）。
@@ -94,7 +95,7 @@ struct PadRoot: View {
         let changed = isPortrait != portrait
         isPortrait = portrait
         guard changed, !fullscreen.isFullscreen else { return }
-        visibility = portrait ? .detailOnly : .all
+        visibility = portrait || fullscreen.videoPageActive ? .detailOnly : .all
     }
 
     var body: some View {
@@ -114,13 +115,18 @@ struct PadRoot: View {
                 .navigationBarTitleDisplayMode(.inline)
             } detail: {
                 SectionScreen(section: selection).id(selection)
-                    .background(SplitBehaviorAdapter(overlay: portrait || fullscreen.isFullscreen))
+                    .background(SplitBehaviorAdapter(overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive))
             }
             .onAppear { applyOrientation(portrait) }
             .onChange(of: portrait) { applyOrientation($0) }
             // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
             .onReceive(FullscreenCoordinator.shared.$isFullscreen) { value in
-                if value { visibility = .detailOnly } else { visibility = isPortrait ? .detailOnly : .all }
+                if value { visibility = .detailOnly } else { visibility = isPortrait || fullscreen.videoPageActive ? .detailOnly : .all }
+            }
+            // 进 / 出视频页：横屏下收起 / 恢复并排侧栏。
+            .onReceive(FullscreenCoordinator.shared.$videoPageActive) { active in
+                guard !isPortrait, !fullscreen.isFullscreen else { return }
+                visibility = active ? .detailOnly : .all
             }
         }
     }

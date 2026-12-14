@@ -146,7 +146,7 @@ struct CommentRowView: View {
                         Label(comment.like > 0 ? Formatters.count(comment.like) : "赞",
                               systemImage: comment.action == 1 ? "hand.thumbsup.fill" : "hand.thumbsup")
                             .font(.caption)
-                            .foregroundStyle(comment.action == 1 ? Color.accentColor : .secondary)
+                            .foregroundStyle(comment.action == 1 ? Color("AccentColor") : .secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -175,7 +175,7 @@ struct CommentRowView: View {
         let shown = showAllReplies ? model.replies(comment) : Array(comment.replies.prefix(3))
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(shown) { reply in
-                (Text(reply.member.uname).font(.footnote.weight(.semibold)).foregroundColor(.accentColor)
+                (Text(reply.member.uname).font(.footnote.weight(.semibold)).foregroundColor(Color("AccentColor"))
                  + Text("：").font(.footnote)
                  + Text(reply.content.message).font(.footnote))
                     .fixedSize(horizontal: false, vertical: true)
@@ -188,7 +188,7 @@ struct CommentRowView: View {
                     showAllReplies = true
                     Task { await model.loadReplies(comment) }
                 }
-                .font(.footnote).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                .font(.footnote).buttonStyle(.plain).foregroundStyle(Color("AccentColor"))
             }
         }
         .padding(10)

@@ -201,9 +201,13 @@ struct VideoScreen: View {
     }
 
     /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
+    /// 按**可用宽度**决定（layout.md：依据可用空间，而不是设备或方向）：够宽才放右栏，
+    /// 否则右栏会把画面挤得很窄。iPad 横屏时视频页会收起侧栏，腾出整块窗口宽度。
+    private static let sidePaneMinWidth: CGFloat = 960
     private var usesSidePane: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && windowSize.width > windowSize.height && !model.isFullscreen
+        UIDevice.current.userInterfaceIdiom == .pad && windowSize.width >= Self.sidePaneMinWidth && !model.isFullscreen
     }
+    private var sidePaneWidth: CGFloat { min(420, max(340, windowSize.width * 0.32)) }
 
     var body: some View {
         Group {
@@ -213,13 +217,12 @@ struct VideoScreen: View {
                         playerArea.layoutPriority(1)
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
                     }
-                    Divider()
                     VStack(spacing: 0) {
                         tabPicker.padding(.horizontal, 16).padding(.vertical, 10)
                         ScrollView { tabContent }
                     }
-                    .frame(width: 400)
-                    .background(Color(.systemBackground))
+                    .frame(width: sidePaneWidth)
+                    .background(Color(.secondarySystemGroupedBackground))
                 }
             } else {
                 VStack(spacing: 0) {
@@ -256,8 +259,8 @@ struct VideoScreen: View {
             .ignoresSafeArea()
         )
         .task { await model.load() }
-        .onAppear { model.resume(); model.startOrientationTracking() }
-        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
+        .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
+        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
     }
 
     private var infoBlock: some View {
@@ -360,7 +363,7 @@ struct VideoScreen: View {
                             Text("P\(detail.pages[index].page) \(detail.pages[index].part)")
                                 .font(.footnote).lineLimit(1)
                                 .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(index == model.pageIndex ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
+                                .background(index == model.pageIndex ? Color("AccentColor") : Color.secondary.opacity(0.15), in: Capsule())
                                 .foregroundStyle(index == model.pageIndex ? Color.white : Color.primary)
                         }
                         .buttonStyle(.plain)
@@ -532,4 +535,9 @@ extension UINavigationController: UIGestureRecognizerDelegate {
 final class FullscreenCoordinator: ObservableObject {
     static let shared = FullscreenCoordinator()
     @Published var isFullscreen = false
+    /// 视频页是否在前台（可叠着推入多个）：iPad 据此在横屏时收起侧栏，把整块宽度让给播放器。
+    @Published private(set) var videoPageActive = false
+    private var immersiveHolders = 0
+    func retainImmersive() { immersiveHolders += 1; videoPageActive = true }
+    func releaseImmersive() { immersiveHolders = max(0, immersiveHolders - 1); videoPageActive = immersiveHolders > 0 }
 }
