@@ -261,20 +261,27 @@ struct SearchScreen: View {
 
                 if isFocused || model.hasSearched {
                     Button("取消") {
-                        isFocused = false
-                        text = ""
-                        model.clearSearch()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isFocused = false
+                            text = ""
+                            model.clearSearch()
+                        }
                     }
                     .font(.body)
                     .foregroundStyle(Color("AccentColor"))
+                    .fixedSize()
                     .frame(minHeight: 44)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .trailing).combined(with: .opacity),
+                        removal: .opacity
+                    ))
                 }
             }
+            .clipped()
             .padding(.leading, max(16, 12 + sidebarInset))
             .padding(.trailing, 16)
             .padding(.top, 8)
-            .animation(.snappy(duration: 0.22), value: isFocused || model.hasSearched)
+            .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
 
             if model.hasSearched && !showingSuggestions {
                 BiliSegmentedPicker(

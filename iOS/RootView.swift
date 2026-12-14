@@ -2,12 +2,13 @@ import SwiftUI
 import SwiftliliKit
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case home, popular, search, me
+    case home, popular, dynamic, search, me
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: "首页"
         case .popular: "热门"
+        case .dynamic: "动态"
         case .search: "搜索"
         case .me: "我的"
         }
@@ -16,6 +17,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         switch self {
         case .home: "house"
         case .popular: "flame"
+        case .dynamic: "rectangle.stack"
         case .search: "magnifyingglass"
         case .me: "person.crop.circle"
         }
@@ -39,6 +41,7 @@ struct RootView: View {
     var body: some View {
         content.background(StatusBarContainerInstaller())
             .tint(Color("AccentColor"))
+            .environment(\.switchSection) { selection = $0 }
             #if DEBUG
             .onAppear {
                 // 调试：`-debugSwitchTab` —— 8 秒后切到「热门」，再过 3 秒切回来（复现"切标签后回来一直 loading"）。
@@ -292,9 +295,21 @@ struct SectionScreen: View {
         switch section {
         case .home: FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore)
         case .popular: FeedScreen(title: "热门", store: DiscoveryViewModel.popularStore)
+        case .dynamic: DynamicScreen()
         case .search: SearchScreen()
         case .me: MeScreen()
         }
+    }
+}
+
+private struct SwitchSectionKey: EnvironmentKey {
+    static let defaultValue: @Sendable (AppSection) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var switchSection: @Sendable (AppSection) -> Void {
+        get { self[SwitchSectionKey.self] }
+        set { self[SwitchSectionKey.self] = newValue }
     }
 }
 
