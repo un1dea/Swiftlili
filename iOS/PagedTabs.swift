@@ -29,47 +29,99 @@ struct PagedTabs<First: View, Second: View>: View {
     }
 }
 
-/// 分段切换器：一块选中底色跟着 `progress` 平移，文字颜色同步渐变（与 Mac 版分段控件一致的做法）。
+/// 分段切换器：液态玻璃轨道 + 粉色 Q 弹滑块，支持点击切换、直接按住拖拽滑块切换、以及页面左右滑动同步跟随。
 struct TabSwitcher: View {
     let titles: [String]
     let progress: CGFloat
     let onSelect: (Int) -> Void
     private let inset: CGFloat = 2
 
+    @State private var isDragging = false
+    @State private var dragProgress: CGFloat?
+    @State private var lastHapticIndex: Int?
+
+    private var effectiveProgress: CGFloat {
+        dragProgress ?? progress
+    }
+
     var body: some View {
         GeometryReader { geo in
             let count = max(titles.count, 1)
+            let maxIndex = CGFloat(count - 1)
             let segment = (geo.size.width - inset * 2) / CGFloat(count)
-            // 滑动或切换中段时滑块轻微拉伸形变，落位时回弹，模拟原生液态玻璃的 Q 弹质感。
-            let mid = abs(progress - progress.rounded()) * 2   // 0…1（中点最大）
-            let stretchX = 1 + mid * 0.10
-            let stretchY = 1 - mid * 0.05
+            // 滑动或切换中段时滑块轻微拉伸形变，拖拽时微微放大浮起，松手落位时 Q 弹回弹。
+            let mid = abs(effectiveProgress - effectiveProgress.rounded()) * 2
+            let stretchX = (isDragging ? 1.05 : 1.0) + mid * 0.12
+            let stretchY = (isDragging ? 1.06 : 1.0) - mid * 0.05
+
             ZStack(alignment: .leading) {
-                Capsule().fill(Color("AccentColor"))
+                Capsule()
+                    .fill(Color("AccentColor"))
+                    .shadow(color: Color("AccentColor").opacity(isDragging ? 0.35 : 0.15),
+                            radius: isDragging ? 8 : 3, y: isDragging ? 3 : 1)
                     .frame(width: segment, height: geo.size.height - inset * 2)
                     .scaleEffect(x: stretchX, y: stretchY)
-                    .offset(x: inset + segment * progress)
+                    .offset(x: inset + segment * effectiveProgress)
+
                 HStack(spacing: 0) {
                     ForEach(titles.indices, id: \.self) { i in
-                        // 离该页越近越白，越远越是主色。
-                        let nearness = max(0, 1 - abs(progress - CGFloat(i)))
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            onSelect(i)
-                        } label: {
-                            Text(titles[i])
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Color(UIColor.label).opacity(1 - nearness).mix(.white, nearness))
-                                .scaleEffect(1 + nearness * 0.03)
-                                .frame(width: segment, height: geo.size.height)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        let nearness = max(0, 1 - abs(effectiveProgress - CGFloat(i)))
+                        Text(titles[i])
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(UIColor.label).opacity(1 - nearness).mix(.white, nearness))
+                            .scaleEffect(1 + nearness * 0.04)
+                            .frame(width: segment, height: geo.size.height)
+                            .contentShape(Rectangle())
                     }
                 }
                 .padding(.horizontal, inset)
             }
-            .modifier(FloatingGlassCapsule())
+            .modifier(FloatingGlassCapsule(interactive: true))
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        let raw = (value.location.x - inset - segment / 2) / max(segment, 1)
+                        let clamped: CGFloat
+                        if raw < 0 {
+                            clamped = raw * 0.22
+                        } else if raw > maxIndex {
+                            clamped = maxIndex + (raw - maxIndex) * 0.22
+                        } else {
+                            clamped = raw
+                        }
+
+                        if !isDragging, abs(value.translation.width) > 4 {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
+                                isDragging = true
+                            }
+                        }
+                        if isDragging {
+                            dragProgress = clamped
+                            let nearest = min(max(Int(clamped.rounded()), 0), count - 1)
+                            if lastHapticIndex != nearest {
+                                lastHapticIndex = nearest
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                        }
+                    }
+                    .onEnded { value in
+                        let target: Int
+                        if isDragging, let p = dragProgress {
+                            target = min(max(Int(p.rounded()), 0), count - 1)
+                        } else {
+                            let tapped = Int(((value.location.x - inset) / max(segment, 1)).rounded(.down))
+                            target = min(max(tapped, 0), count - 1)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                        lastHapticIndex = nil
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                            isDragging = false
+                            dragProgress = nil
+                        }
+                        onSelect(target)
+                    }
+            )
         }
         .frame(height: 36)
         .accessibilityElement(children: .contain)
@@ -111,6 +163,7 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
     private var hosts: [UIHostingController<AnyView>]
     private var index = 0
     private var lastWidth: CGFloat = 0
+    private var isProgrammaticScroll = false
     var onProgress: (CGFloat) -> Void = { _ in }
     var onSettle: (Int) -> Void = { _ in }
 
@@ -189,26 +242,31 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         index = target
         let targetX = view.bounds.width * CGFloat(target)
         if animated {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
-                self.onProgress(CGFloat(target))
+            isProgrammaticScroll = true
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                    self.onProgress(CGFloat(target))
+                }
             }
             UIView.animate(
-                withDuration: 0.44,
+                withDuration: 0.42,
                 delay: 0,
-                usingSpringWithDamping: 0.76,
+                usingSpringWithDamping: 0.78,
                 initialSpringVelocity: 0.35,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
                 self.scroll.contentOffset = CGPoint(x: targetX, y: 0)
+            } completion: { _ in
+                self.isProgrammaticScroll = false
             }
         } else {
             scroll.contentOffset = CGPoint(x: targetX, y: 0)
-            onProgress(CGFloat(target))
+            DispatchQueue.main.async { self.onProgress(CGFloat(target)) }
         }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard view.bounds.width > 0 else { return }
+        guard !isProgrammaticScroll, view.bounds.width > 0 else { return }
         // 允许轻微越界回弹传递给滑块（0.08 阻尼），让弹簧过冲时滑块也有自然的 Q 弹感。
         let raw = scrollView.contentOffset.x / view.bounds.width
         let maxIndex = CGFloat(max(hosts.count - 1, 0))
@@ -372,6 +430,7 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
     private var outerCanScroll = true
     private var innerCanScroll = false
     private var isAdjusting = false
+    private var isProgrammaticScroll = false
 
     private var innerScrolls: [Int: UIScrollView] = [:]
     private var innerObservers: [Int: NSKeyValueObservation] = [:]
@@ -548,27 +607,32 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         syncScrollStateForActivePage()
         let targetX = view.bounds.width * CGFloat(target)
         if animated {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
-                self.state.progress = CGFloat(target)
+            isProgrammaticScroll = true
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                    self.state.progress = CGFloat(target)
+                }
             }
             UIView.animate(
-                withDuration: 0.44,
+                withDuration: 0.42,
                 delay: 0,
-                usingSpringWithDamping: 0.76,
+                usingSpringWithDamping: 0.78,
                 initialSpringVelocity: 0.35,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
                 self.pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
+            } completion: { _ in
+                self.isProgrammaticScroll = false
             }
         } else {
             pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
-            state.progress = CGFloat(target)
+            DispatchQueue.main.async { self.state.progress = CGFloat(target) }
         }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if scrollView === pagerScroll {
-            guard view.bounds.width > 0 else { return }
+            guard !isProgrammaticScroll, view.bounds.width > 0 else { return }
             let raw = scrollView.contentOffset.x / view.bounds.width
             let maxIndex = CGFloat(max(pageHosts.count - 1, 0))
             let p: CGFloat
