@@ -2,29 +2,31 @@ import Foundation
 import SwiftliliKit
 
 @MainActor
-final class SMSLoginViewModel: ObservableObject {
-    static let countryCodes: [(code: String, name: String)] = [
+public final class SMSLoginViewModel: ObservableObject {
+    public static let countryCodes: [(code: String, name: String)] = [
         ("86", "中国大陆"), ("852", "中国香港"), ("853", "中国澳门"), ("886", "中国台湾"),
         ("1", "美国/加拿大"), ("81", "日本"), ("82", "韩国"), ("65", "新加坡"), ("44", "英国"), ("61", "澳大利亚")
     ]
 
-    @Published var cid = "86"
-    @Published var phone = ""
-    @Published var code = ""
+    @Published public var cid = "86"
+    @Published public var phone = ""
+    @Published public var code = ""
     /// 非 nil 时显示极验验证页。
-    @Published var captcha: LoginCaptchaPayload?
-    @Published var isBusy = false
-    @Published var countdown = 0
-    @Published var message: String?
-    @Published var messageIsError = false
+    @Published public var captcha: LoginCaptchaPayload?
+    @Published public var isBusy = false
+    @Published public var countdown = 0
+    @Published public var message: String?
+    @Published public var messageIsError = false
 
     private var captchaKey: String?
     private var timer: Task<Void, Never>?
 
-    var canRequestCode: Bool { phone.count >= 5 && countdown == 0 && !isBusy }
-    var canLogin: Bool { captchaKey != nil && code.count >= 4 && !isBusy }
+    public init() {}
 
-    func requestCode() {
+    public var canRequestCode: Bool { phone.count >= 5 && countdown == 0 && !isBusy }
+    public var canLogin: Bool { captchaKey != nil && code.count >= 4 && !isBusy }
+
+    public func requestCode() {
         message = nil; messageIsError = false; isBusy = true
         Task {
             defer { isBusy = false }
@@ -33,7 +35,7 @@ final class SMSLoginViewModel: ObservableObject {
         }
     }
 
-    func captchaFinished(_ result: GeetestResult?) {
+    public func captchaFinished(_ result: GeetestResult?) {
         captcha = nil
         guard let result else { return }
         isBusy = true
@@ -47,7 +49,7 @@ final class SMSLoginViewModel: ObservableObject {
         }
     }
 
-    func login(onSuccess: @escaping (AuthenticatedUser) -> Void) {
+    public func login(onSuccess: @escaping (AuthenticatedUser) -> Void) {
         guard let key = captchaKey else { return }
         message = nil; messageIsError = false; isBusy = true
         Task {
@@ -72,5 +74,5 @@ final class SMSLoginViewModel: ObservableObject {
         }
     }
 
-    func stop() { timer?.cancel() }
+    public func stop() { timer?.cancel() }
 }

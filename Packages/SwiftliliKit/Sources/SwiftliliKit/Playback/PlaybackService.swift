@@ -2,16 +2,16 @@ import Foundation
 import SwiftliliKit
 
 @MainActor
-final class PlaybackService {
-    static let shared = PlaybackService()
+public final class PlaybackService {
+    public static let shared = PlaybackService()
 
     /// 一次取流的结果：**候选地址列表**（按节点优劣排好）+ 原始载荷。
-    struct StreamCandidates {
-        let video: [URL]
-        let audio: [URL]
-        let payload: PlayURLPayload
+    public struct StreamCandidates {
+        public let video: [URL]
+        public let audio: [URL]
+        public let payload: PlayURLPayload
 
-        var first: (URL, URL)? {
+        public var first: (URL, URL)? {
             guard let v = video.first, let a = audio.first else { return nil }
             return (v, a)
         }
@@ -22,7 +22,7 @@ final class PlaybackService {
     /// 之所以不只返回一条：B 站的 CDN 节点会间歇性拒服务（实测同一条 URL、
     /// 同一套请求头，curl 与独立播放器都正常，App 内约一半概率 400）。
     /// 把候选留全，加载失败才能换节点重试。
-    func streamCandidates(bvid: String, cid: Int64, quality: Int) async throws -> StreamCandidates {
+    public func streamCandidates(bvid: String, cid: Int64, quality: Int) async throws -> StreamCandidates {
         let envelope = try await APIClient.shared.send(PlayURLEndpoint(bvid: bvid, cid: cid, quality: quality))
         guard envelope.code == 0, let payload = envelope.data,
               let video = CodecSelector.video(from: payload.dash.video, quality: payload.quality),
@@ -38,7 +38,7 @@ final class PlaybackService {
     }
 
     /// 兼容用的便捷入口：只要每个流的首选地址。
-    func dashStreams(bvid: String, cid: Int64, quality: Int) async throws -> (URL, URL, PlayURLPayload) {
+    public func dashStreams(bvid: String, cid: Int64, quality: Int) async throws -> (URL, URL, PlayURLPayload) {
         let result = try await streamCandidates(bvid: bvid, cid: cid, quality: quality)
         guard let first = result.first else {
             throw APIError.server(code: -1, message: "没有可用的播放地址")
@@ -57,7 +57,7 @@ final class PlaybackService {
     /// 3. 剩下的（包括 mcdn / 带端口）
     ///
     /// 同一个 baseUrl 与 backupUrl 混在一起去重，避免重复试同一个节点。
-    func candidateURLs(for stream: DASHStream) -> [URL] {
+    public func candidateURLs(for stream: DASHStream) -> [URL] {
         let raw = ([stream.baseURL] + (stream.backupURL ?? [])).compactMap(URL.init(string:))
         var seen = Set<String>()
         let unique = raw.filter { seen.insert($0.absoluteString).inserted }

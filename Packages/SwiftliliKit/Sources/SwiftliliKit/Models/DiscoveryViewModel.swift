@@ -2,25 +2,25 @@ import Foundation
 import SwiftliliKit
 
 @MainActor
-final class DiscoveryViewModel: ObservableObject {
-    enum Mode { case recommended, popular }
-    static let recommendedStore = DiscoveryViewModel(mode: .recommended)
-    static let popularStore = DiscoveryViewModel(mode: .popular)
-    @Published private(set) var videos: [Video] = []
-    @Published private(set) var isLoading = false
-    @Published var errorMessage: String?
+public final class DiscoveryViewModel: ObservableObject {
+    public enum Mode { case recommended, popular }
+    public static let recommendedStore = DiscoveryViewModel(mode: .recommended)
+    public static let popularStore = DiscoveryViewModel(mode: .popular)
+    @Published public private(set) var videos: [Video] = []
+    @Published public private(set) var isLoading = false
+    @Published public var errorMessage: String?
     private let mode: Mode
     private var page = 0
     private var hasMore = true
 
-    init(mode: Mode) { self.mode = mode }
+    public init(mode: Mode) { self.mode = mode }
 
-    func loadInitialIfNeeded() async {
+    public func loadInitialIfNeeded() async {
         guard videos.isEmpty, page == 0 else { return }
         await loadMoreIfNeeded()
     }
 
-    func refresh() async {
+    public func refresh() async {
         guard !isLoading else { return }
         isLoading = true; errorMessage = nil
         defer { isLoading = false }
@@ -37,12 +37,12 @@ final class DiscoveryViewModel: ObservableObject {
     /// 关键点：`loadMoreIfNeeded` 在 `hasMore == false` 时会直接 return、
     /// **完全不碰 errorMessage**，所以"点击重试"如果用它，就会变成一个
     /// 永远按不掉的死横幅。这里强制走 `refresh()`。
-    func retry() async {
+    public func retry() async {
         errorMessage = nil
         await refresh()
     }
 
-    func loadMoreIfNeeded(current: Video? = nil) async {
+    public func loadMoreIfNeeded(current: Video? = nil) async {
         if let current, current.id != videos.last?.id { return }
         guard !isLoading, hasMore else { return }
         isLoading = true; errorMessage = nil

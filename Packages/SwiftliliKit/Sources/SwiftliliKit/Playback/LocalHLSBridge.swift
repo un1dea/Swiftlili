@@ -8,12 +8,12 @@ import SwiftliliKit
 /// 这里换成**本机 HLS 桥**：读出每条 `.m4s` 自带的 `sidx`（分片索引），生成一份 HLS 播放列表（`EXT-X-BYTERANGE`），
 /// 视频、音频作为同一个 master 下的两条轨道；分片请求由本机小服务器带着 Referer / Cookie 转发给 CDN。
 /// 这样 AVPlayer 走的就是它最擅长的**边下边播的 HLS**：秒开、按需缓冲、拖动只取需要的分片。
-final class LocalHLSBridge: @unchecked Sendable {
-    static let shared = LocalHLSBridge()
+public final class LocalHLSBridge: @unchecked Sendable {
+    public static let shared = LocalHLSBridge()
 
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    public struct Failure: LocalizedError {
+        public let message: String
+        public var errorDescription: String? { message }
     }
 
     private struct Session {
@@ -41,7 +41,7 @@ final class LocalHLSBridge: @unchecked Sendable {
     // MARK: - 对外
 
     /// 为一对 DASH 流准备好 HLS，返回 master 播放列表的本机地址。
-    func prepare(video: URL, audio: URL, headers: [String: String],
+    public func prepare(video: URL, audio: URL, headers: [String: String],
                  resolution: (Int, Int)? = nil, bandwidth: Int = 2_000_000) async throws -> URL {
         let port = try await ensureStarted()
         async let v = index(of: video, headers: headers)
@@ -79,7 +79,7 @@ final class LocalHLSBridge: @unchecked Sendable {
     /// B 站直播的 HLS 播放列表里分片是**相对路径、不带签名参数**（`...-123.ts`），
     /// 而 CDN 要求分片请求带着播放列表地址上的整串查询参数，否则 404。AVPlayer 按相对路径解析时会把查询参数丢掉，于是整个直播流一直卡在"加载中"。
     /// 这里把直播播放列表放到本机转一道：每次请求都回源取最新列表，把所有分片 / 子列表改写成带参数的绝对地址。
-    func registerLive(url: URL, headers: [String: String]) async throws -> URL {
+    public func registerLive(url: URL, headers: [String: String]) async throws -> URL {
         let port = try await ensureStarted()
         let id = UUID().uuidString.prefix(8).lowercased()
         queue.sync {
@@ -100,7 +100,7 @@ final class LocalHLSBridge: @unchecked Sendable {
         }.resume()
     }
 
-    static func rewriteLive(_ text: String, base: URL) -> String {
+    public static func rewriteLive(_ text: String, base: URL) -> String {
         let query = base.query
         func absolute(_ ref: String) -> String {
             guard let resolved = URL(string: ref, relativeTo: base)?.absoluteURL else { return ref }
@@ -122,10 +122,10 @@ final class LocalHLSBridge: @unchecked Sendable {
 
     // MARK: - sidx 解析
 
-    struct StreamIndex {
-        var initData: Data
-        var initLength: Int
-        var segments: [(offset: Int, size: Int, duration: Double)]
+    public struct StreamIndex {
+        public var initData: Data
+        public var initLength: Int
+        public var segments: [(offset: Int, size: Int, duration: Double)]
     }
 
     private func fetch(_ url: URL, headers: [String: String], range: ClosedRange<Int>) async throws -> Data {

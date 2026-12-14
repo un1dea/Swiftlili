@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 视频网格（首页 / 热门 / 收藏 / 历史 / 搜索 / UP 主主页共用）。
 ///

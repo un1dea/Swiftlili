@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 分段控件：一块选中底色在各段之间平移，文字颜色同步渐变；可按住拖动切换（与原生分段控件一致）。
 ///

@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 struct DetailRoot: View {
     @EnvironmentObject private var appState: AppState

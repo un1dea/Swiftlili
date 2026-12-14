@@ -2,10 +2,10 @@ import Foundation
 import SwiftliliKit
 
 @MainActor
-final class LoginViewModel: ObservableObject {
-    enum State: Equatable {
+public final class LoginViewModel: ObservableObject {
+    public enum State: Equatable {
         case loading, waiting, scanned, expired, success, failure(String)
-        var message: String {
+        public var message: String {
             switch self {
             case .loading: "正在获取二维码…"
             case .waiting: "请使用哔哩哔哩 App 扫码"
@@ -17,11 +17,13 @@ final class LoginViewModel: ObservableObject {
         }
     }
 
-    @Published var state: State = .loading
-    @Published var qrContent: String?
+    @Published public var state: State = .loading
+    @Published public var qrContent: String?
     private var pollTask: Task<Void, Never>?
 
-    func start(onSuccess: @escaping (AuthenticatedUser) -> Void) {
+    public init() {}
+
+    public func start(onSuccess: @escaping (AuthenticatedUser) -> Void) {
         pollTask?.cancel()
         state = .loading; qrContent = nil
         pollTask = Task {
@@ -50,6 +52,6 @@ final class LoginViewModel: ObservableObject {
         }
     }
 
-    func stop() { pollTask?.cancel() }
+    public func stop() { pollTask?.cancel() }
 }
 

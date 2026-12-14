@@ -1,8 +1,8 @@
 import Foundation
 import SwiftliliKit
 
-enum CodecSelector {
-    static func video(from streams: [DASHStream], quality: Int) -> DASHStream? {
+public enum CodecSelector {
+    public static func video(from streams: [DASHStream], quality: Int) -> DASHStream? {
         let availableQuality = streams
             .map(\.id)
             .filter { $0 <= quality }
@@ -15,7 +15,7 @@ enum CodecSelector {
         }.first
     }
 
-    static func audio(from streams: [DASHStream]) -> DASHStream? {
+    public static func audio(from streams: [DASHStream]) -> DASHStream? {
         streams.max(by: { $0.bandwidth < $1.bandwidth })
     }
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftliliKit
 
 /// 全屏"黑匣子"：把进入 / 退出视频全屏过程中的每一步**同步**写到磁盘。
 ///
