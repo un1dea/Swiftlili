@@ -104,47 +104,62 @@ struct PlayerGestureLayer: View {
     }
 }
 
-/// 手势提示：液态玻璃 / 毛玻璃胶囊，居中偏上。
+/// 手势提示：最通透的玻璃。
+/// - 进度：居中偏上的横向胶囊（目标时间 / 总时长 + 变化秒数）；
+/// - 亮度：贴在画面**左侧**的竖向玻璃条（从下往上填充）；音量：贴在**右侧**，和手势所在的半屏对应。
 struct PlayerHUDView: View {
     @ObservedObject var playback: PlaybackState
 
     var body: some View {
-        VStack {
+        ZStack {
             if let hud = playback.hud {
-                content(hud)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .modifier(FloatingGlassCapsule())
-                    .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    .padding(.top, 54)
+                switch hud.kind {
+                case let .seek(current, total, delta):
+                    VStack {
+                        VStack(spacing: 2) {
+                            Text("\(time(current)) / \(time(total))").font(.headline.monospacedDigit())
+                            Text("\(delta >= 0 ? "+" : "-")\(Int(abs(delta))) 秒").font(.caption.monospacedDigit()).opacity(0.75)
+                        }
+                        .glassForeground()
+                        .padding(.horizontal, 20).padding(.vertical, 12)
+                        .modifier(FloatingGlassCapsule(clear: true))
+                        .padding(.top, 54)
+                        Spacer(minLength: 0)
+                    }
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                case let .brightness(value):
+                    verticalBar(symbol: value < 0.05 ? "sun.min" : "sun.max.fill", value: value, leading: true)
+                case let .volume(value):
+                    verticalBar(symbol: value == 0 ? "speaker.slash.fill" : (value < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"),
+                                value: value, leading: false)
+                }
             }
-            Spacer(minLength: 0)
         }
         .animation(.easeOut(duration: 0.18), value: playback.hud)
         .allowsHitTesting(false)
-        .foregroundStyle(.white)
     }
 
-    @ViewBuilder private func content(_ hud: PlayerHUD) -> some View {
-        switch hud.kind {
-        case let .seek(current, total, delta):
-            VStack(spacing: 2) {
-                Text("\(time(current)) / \(time(total))").font(.headline.monospacedDigit())
-                Text("\(delta >= 0 ? "+" : "-")\(Int(abs(delta))) 秒").font(.caption.monospacedDigit()).opacity(0.8)
+    /// 竖向条：上面是填充柱（高度 = 数值），下面是图标；贴在左 / 右边缘。
+    private func verticalBar(symbol: String, value: Double, leading: Bool) -> some View {
+        let height: CGFloat = 168, width: CGFloat = 52
+        return HStack {
+            if !leading { Spacer(minLength: 0) }
+            VStack(spacing: 10) {
+                ZStack(alignment: .bottom) {
+                    Capsule().fill(Color.primary.opacity(0.18))
+                    Capsule().fill(Color.primary.opacity(0.85))
+                        .frame(height: max(6, (height - 66) * value))
+                }
+                .frame(width: 6, height: height - 66)
+                Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).frame(width: 24, height: 24)
             }
-        case let .brightness(value): level("sun.max.fill", value)
-        case let .volume(value): level(value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", value)
+            .glassForeground()
+            .frame(width: width, height: height)
+            .modifier(ClearGlassRounded(cornerRadius: width / 2))
+            .padding(leading ? .leading : .trailing, 24)
+            if leading { Spacer(minLength: 0) }
         }
-    }
-
-    private func level(_ symbol: String, _ value: Double) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).frame(width: 24)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 110, height: 5)
-                Capsule().fill(.white).frame(width: max(5, 110 * value), height: 5)
-            }
-            Text("\(Int(value * 100))%").font(.caption.monospacedDigit()).frame(width: 36, alignment: .trailing)
-        }
+        .transition(.scale(scale: 0.92).combined(with: .opacity))
     }
 
     private func time(_ seconds: Double) -> String {

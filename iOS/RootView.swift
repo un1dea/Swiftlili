@@ -212,9 +212,13 @@ struct PadRoot: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Video.self) { video in
-                    if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
+                    Group { if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) } }
+                        .environment(\.openVideo) { path.append($0) }
                 }
-            .navigationDestination(for: SearchRoute.self) { SearchScreen(initialQuery: $0.query) }
+            .navigationDestination(for: SearchRoute.self) { route in
+                SearchScreen(initialQuery: route.query)
+                    .environment(\.openVideo) { path.append($0) }
+            }
             #if DEBUG
             .onAppear {
                 let args = ProcessInfo.processInfo.arguments
@@ -314,10 +318,14 @@ struct SectionScreen: View {
             NavigationStack(path: $path) {
                 content
                     .navigationDestination(for: Video.self) { video in
-                        if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
+                        Group { if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) } }
+                        .environment(\.openVideo) { path.append($0) }
                     }
                     .environment(\.openVideo) { path.append($0) }
-                    .navigationDestination(for: SearchRoute.self) { SearchScreen(initialQuery: $0.query) }
+                    .navigationDestination(for: SearchRoute.self) { route in
+                SearchScreen(initialQuery: route.query)
+                    .environment(\.openVideo) { path.append($0) }
+            }
                     .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
             }
             #if DEBUG

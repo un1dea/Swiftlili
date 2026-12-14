@@ -151,10 +151,13 @@ func dismissKeyboard() {
 /// 液态玻璃胶囊（功能层控件专用，遵循 `liquid-glass.md`：iOS 26 用 `.glassEffect`，低版本回退毛玻璃）。
 struct FloatingGlassCapsule: ViewModifier {
     var interactive: Bool = false
+    /// 最通透的一档（`Glass.clear`）：压在视频上的提示用。
+    var clear: Bool = false
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
+            if clear { content.glassEffect(interactive ? .clear.interactive() : .clear, in: Capsule()) }
+            else { content.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule()) }
         } else {
             content
                 .background(.ultraThinMaterial, in: Capsule())
@@ -248,5 +251,63 @@ extension View {
     /// 请求被取消后界面就出现"已取消 / 重试"。独立的 `Task` 不受这个取消影响，会跑完。
     func shieldedRefreshable(_ action: @escaping @MainActor () async -> Void) -> some View {
         refreshable { await Task { @MainActor in await action() }.value }
+    }
+}
+
+
+/// 压在视频上的最通透玻璃（圆角矩形）。iOS 26：`Glass.clear`；更早：很薄的材质 + 细描边。
+struct ClearGlassRounded: ViewModifier {
+    var cornerRadius: CGFloat = 22
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.clear, in: shape)
+        } else {
+            content
+                .background(shape.fill(Color.white.opacity(0.10)))
+                .background(.ultraThinMaterial.opacity(0.4), in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6))
+        }
+    }
+}
+
+extension View {
+    /// 玻璃上的图标 / 文字颜色。
+    /// iOS 26：用层级色 `.primary`——系统会按玻璃底下的内容亮度自动在深 / 浅之间切换（和系统自带控件一样）；
+    /// 前提是外层没有强行写死颜色。更早的系统没有这种自适应，用白色（压在视频上最稳）。
+    @ViewBuilder func glassForeground() -> some View {
+        if #available(iOS 26.0, *) { self.foregroundStyle(.primary) } else { self.foregroundStyle(.white) }
+    }
+}
+
+/// 加载指示：玻璃圆盘 + 一圈转动的弧线（代替裸的 `ProgressView`），可带一行说明。
+struct GlassLoadingView: View {
+    var text: String? = nil
+    @State private var spinning = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: 0.28)
+                    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(spinning ? 360 : 0))
+            }
+            .frame(width: 26, height: 26)
+            .glassForeground()
+            .frame(width: 64, height: 64)
+            .modifier(ClearGlassRounded(cornerRadius: 32))
+            if let text {
+                Text(text)
+                    .font(.footnote.weight(.medium))
+                    .glassForeground()
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .modifier(FloatingGlassCapsule(clear: true))
+            }
+        }
+        .onAppear { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spinning = true } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text ?? "正在加载")
     }
 }

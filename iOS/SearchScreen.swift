@@ -363,6 +363,10 @@ struct SearchScreen: View {
             guard let i = args.firstIndex(of: "-debugSearch"), args.indices.contains(i + 1) else { return }
             if args.indices.contains(i + 2), let n = Int(args[i + 2]) { scopeIndex = n }
             submit(args[i + 1])
+            if args.contains("-debugSearchTap") {
+                // 调试：搜索结果出来后，走与点击格子相同的回调（onSelect → openVideo）打开第一条。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if let first = model.videos.first { openVideo(first) } }
+            }
             if args.contains("-debugSearchBack") { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { dismiss() } }
         }
         #endif

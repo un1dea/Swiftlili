@@ -21,7 +21,7 @@ struct PlayerControlsView: View {
 
             PlayerHUDView(playback: playback)
 
-            if playback.isBuffering { ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false) }
+            if playback.isBuffering { GlassLoadingView().allowsHitTesting(false).transition(.opacity) }
 
             // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
             LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
@@ -31,11 +31,11 @@ struct PlayerControlsView: View {
                 .allowsHitTesting(false)
 
             VStack(spacing: 0) {
-                topBar
+                topBar.foregroundStyle(.white)
                 Spacer(minLength: 0)
                 centerButtons
                 Spacer(minLength: 0)
-                bottomBar
+                bottomBar.foregroundStyle(.white)
             }
             .padding(.leading, isFullscreen ? safe.left : 0)
             .padding(.trailing, isFullscreen ? safe.right : 0)
@@ -45,7 +45,7 @@ struct PlayerControlsView: View {
             .allowsHitTesting(playback.controlsVisible || playback.isScrubbing)
         }
         .animation(.easeInOut(duration: 0.2), value: playback.controlsVisible)
-        .foregroundStyle(.white)
+        .animation(.easeOut(duration: 0.2), value: playback.isBuffering)
     }
 
     /// 全屏时外层忽略了安全区（画面要铺满），控制按钮自己避开刘海 / 灵动岛 / Home 指示条。
@@ -86,7 +86,7 @@ struct PlayerControlsView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(.white)
+                .glassForeground()
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
         }

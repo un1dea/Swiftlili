@@ -722,7 +722,7 @@ struct VideoScreen: View {
                 PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() })
             }
             if model.isPreparing || (model.playback == nil && model.errorMessage == nil) {
-                ProgressView().tint(.white)
+                GlassLoadingView(text: model.isPreparing ? "正在准备播放…" : "正在加载…")
             }
             if let message = model.errorMessage {
                 VStack(spacing: 8) {
@@ -820,6 +820,16 @@ struct PlayerHost: View {
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("-debugCompose") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) { playback.isComposing = true }
+            }
+            if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-debugHUD"), ProcessInfo.processInfo.arguments.indices.contains(i + 1) {
+                let kind = ProcessInfo.processInfo.arguments[i + 1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
+                    switch kind {
+                    case "brightness": playback.hud = PlayerHUD(kind: .brightness(0.6))
+                    case "volume": playback.hud = PlayerHUD(kind: .volume(0.35))
+                    default: playback.hud = PlayerHUD(kind: .seek(current: 83, total: 213, delta: 24))
+                    }
+                }
             }
             // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏，14 秒后退出（只触发一次）。
             guard ProcessInfo.processInfo.arguments.contains("-debugFullscreen"), !PlaybackState.debugFullscreenDone else { return }
