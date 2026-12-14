@@ -6,8 +6,8 @@ import SwiftliliKit
 /// 热门直播间一秒钟能来几十条消息（尤其是进场和点赞），所以**不是来一条刷新一次界面**：
 /// 先攒在缓冲里，每 0.25 秒集中处理一次，进场这类低价值消息在洪峰时直接丢掉一部分。
 @MainActor
-final class LiveChatModel: ObservableObject {
-    enum Kind: Equatable {
+public final class LiveChatModel: ObservableObject {
+    public enum Kind: Equatable {
         case danmaku(LiveDanmakuMessage)
         case gift(LiveGiftMessage)
         case superChat(LiveSuperChatMessage)
@@ -17,24 +17,26 @@ final class LiveChatModel: ObservableObject {
         case system(String)
     }
 
-    struct Item: Identifiable, Equatable {
-        let id: Int
-        let kind: Kind
+    public struct Item: Identifiable, Equatable {
+        public let id: Int
+        public let kind: Kind
     }
 
-    enum ConnectionState: Equatable {
+    public enum ConnectionState: Equatable {
         case idle, connecting, connected, reconnecting
     }
 
-    @Published private(set) var items: [Item] = []
-    @Published private(set) var watchedText: String?
-    @Published private(set) var onlineCount: Int?
-    @Published private(set) var state: ConnectionState = .idle
-    @Published private(set) var giftIcons: [Int: URL] = [:]
+    @Published public private(set) var items: [Item] = []
+    @Published public private(set) var watchedText: String?
+    @Published public private(set) var onlineCount: Int?
+    @Published public private(set) var state: ConnectionState = .idle
+    @Published public private(set) var giftIcons: [Int: URL] = [:]
     /// 服务端通知"开播 / 下播"时回调。
-    var onRoomStatusChange: ((Bool) -> Void)?
+    public var onRoomStatusChange: ((Bool) -> Void)?
     /// 每个刷新周期里到达的弹幕文字（纯文字弹幕），用来在画面上滚动显示。
-    var onDanmakuTexts: (([String]) -> Void)?
+    public var onDanmakuTexts: (([String]) -> Void)?
+
+    public init() {}
 
     private static let maximumItems = 200
     /// 一次刷新里最多保留多少条进场 / 关注，超出的丢掉。
@@ -50,7 +52,7 @@ final class LiveChatModel: ObservableObject {
 
     // MARK: - 生命周期
 
-    func start(roomID: Int64, uid: Int64) {
+    public func start(roomID: Int64, uid: Int64) {
         stop()
         state = .connecting
         startFlushTimer()
@@ -66,7 +68,7 @@ final class LiveChatModel: ObservableObject {
                     return
                 } catch {
                     attempt += 1
-                    PlayerLog.write("[live-chat] 连接断开：\(error.localizedDescription)（第 \(attempt) 次）")
+                    _ = attempt
                 }
                 if Task.isCancelled { return }
                 self.state = .reconnecting
@@ -77,7 +79,7 @@ final class LiveChatModel: ObservableObject {
         }
     }
 
-    func stop() {
+    public func stop() {
         connectionTask?.cancel()
         connectionTask = nil
         heartbeatTask?.cancel()

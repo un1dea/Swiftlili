@@ -62,6 +62,34 @@ final class DanmakuSession: ObservableObject {
         #endif
     }
 
+    // MARK: 直播：聊天消息当作弹幕滚动
+
+    private var liveCounter: UInt64 = 0
+
+    /// 直播间：弹幕时间轴就是播放器当前时间；聊天文字到达时按"此刻"发射。
+    func startLive(player: AVPlayer) {
+        stop()
+        self.player = player
+        all = []
+        canvas.messages = []
+        canvas.specialMessages = []
+        canvas.currentTime = { [weak player] in player?.currentTime().seconds.finiteOrZero ?? 0 }
+        canvas.isPlaying = { [weak player] in player?.timeControlStatus == .playing }
+    }
+
+    func appendLive(_ texts: [String]) {
+        guard !texts.isEmpty else { return }
+        let now = (player?.currentTime().seconds ?? 0).finiteOrZero
+        for text in texts {
+            liveCounter += 1
+            all.append(DanmakuMessage(id: 8_000_000_000 + liveCounter, time: now + 0.05, text: text, color: 0xFFFFFF,
+                                      mode: 1, pool: 0, weight: 0, attr: 0))
+        }
+        // 只在很长时才裁剪（裁剪会让画布重置一次）。
+        if all.count > 3000 { all.removeFirst(all.count - 1500) }
+        canvas.messages = all
+    }
+
     func stop() {
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
         timeObserver = nil

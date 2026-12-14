@@ -10,11 +10,14 @@ struct PlayerControlsView: View {
     /// 左上角按钮：内联时是"返回"，全屏时是"收起全屏"。
     let onLeading: () -> Void
     var topInset: CGFloat = 0
+    /// 直播：没有进度条 / 快进后退 / 倍速 / 发弹幕，底栏显示「直播」标记和清晰度菜单。
+    var isLive = false
+    var qualityMenu: AnyView?
 
     var body: some View {
         ZStack {
             // 点画面：显示 / 隐藏控制层；横向拖动调进度，左半屏竖向拖动调亮度，右半屏竖向拖动调音量。
-            PlayerGestureLayer(playback: playback)
+            PlayerGestureLayer(playback: playback, allowsSeek: !isLive)
 
             PlayerHUDView(playback: playback)
 
@@ -70,10 +73,10 @@ struct PlayerControlsView: View {
 
     private var centerButtons: some View {
         HStack(spacing: 28) {
-            glassButton("gobackward.10", label: "后退 10 秒", size: 22, diameter: 54) { playback.skip(-10) }
+            if !isLive { glassButton("gobackward.10", label: "后退 10 秒", size: 22, diameter: 54) { playback.skip(-10) } }
             glassButton(playback.isPlaying ? "pause.fill" : "play.fill",
                         label: playback.isPlaying ? "暂停" : "播放", size: 28, diameter: 68) { playback.togglePlay() }
-            glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) }
+            if !isLive { glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) } }
         }
         .opacity(playback.isBuffering ? 0.4 : 1)
     }
@@ -94,7 +97,28 @@ struct PlayerControlsView: View {
 
     // MARK: 底栏
 
-    private var bottomBar: some View {
+    @ViewBuilder private var bottomBar: some View {
+        if isLive { liveBottomBar } else { vodBottomBar }
+    }
+
+    private var liveBottomBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(Color("AccentColor")).frame(width: 8, height: 8)
+                Text("直播").font(.footnote.weight(.semibold))
+            }
+            .padding(.leading, 6)
+            Spacer(minLength: 0)
+            if let qualityMenu { qualityMenu }
+            roundButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: isFullscreen ? "退出全屏" : "全屏") {
+                playback.isFullscreen.toggle()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    private var vodBottomBar: some View {
         HStack(spacing: 10) {
             Text(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime))
                 .font(.caption.monospacedDigit())

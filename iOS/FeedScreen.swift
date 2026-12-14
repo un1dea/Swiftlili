@@ -5,9 +5,12 @@ import SwiftliliKit
 struct FeedScreen: View {
     let title: String
     @ObservedObject var store: DiscoveryViewModel
+    /// 顶部留白（上面有悬浮的切换器时用）。
+    var topInset: CGFloat = 0
 
     var body: some View {
         ScrollView {
+            if topInset > 0 { Color.clear.frame(height: topInset) }
             VideoGridView(videos: store.videos) { video in
                 Task { await store.loadMoreIfNeeded(current: video) }
             }

@@ -38,6 +38,7 @@ enum SystemVolume {
 /// - 左半屏上下拖动：屏幕亮度；右半屏上下拖动：系统音量
 struct PlayerGestureLayer: View {
     @ObservedObject var playback: PlaybackState
+    var allowsSeek = true
     private enum Axis { case seek, brightness, volume }
 
     @State private var axis: Axis?
@@ -63,6 +64,7 @@ struct PlayerGestureLayer: View {
             // 起手方向定性：偏横向 → 进度；偏竖向 → 看起点在左半还是右半。屏幕最左 24pt 留给系统的边缘返回手势。
             guard value.startLocation.x > 24 else { return }
             if abs(dx) > abs(dy) * 1.2 {
+                guard allowsSeek else { return }
                 axis = .seek
                 baseTime = playback.currentTime
                 playback.beginScrub()

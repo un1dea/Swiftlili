@@ -1,0 +1,497 @@
+import AVFoundation
+import Combine
+import SwiftUI
+import SwiftliliKit
+
+/// 直播间的数据与播放：房间信息 / 主播 / 取流（依次尝试候选地址）/ 聊天连接 / 弹幕。
+@MainActor
+final class LiveRoomModel: ObservableObject {
+    let roomID: Int64
+    let chat = LiveChatModel()
+    let danmaku = DanmakuSession()
+
+    @Published private(set) var info: LiveRoomInfo?
+    @Published private(set) var anchor: LiveAnchorPayload?
+    @Published private(set) var playback: PlaybackState?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var isLoading = true
+    @Published private(set) var qualities: [LiveQuality] = []
+    @Published private(set) var currentQN = 0
+    @Published var isFullscreen = false
+
+    private var desiredQN = 10000
+    private var isStarting = false
+    private var shouldResume = false
+    private var loadedOnce = false
+    private var orientationObserver: NSObjectProtocol?
+    private var wantsFullscreen = false
+
+    init(roomID: Int64) { self.roomID = roomID }
+
+    var isOffline: Bool { info.map { !$0.isLive } ?? false }
+
+    // MARK: 加载
+
+    func load(uid: Int64) async {
+        guard !loadedOnce || playback == nil else { return }
+        loadedOnce = true
+        isLoading = true; errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let response = try await APIClient.shared.send(LiveRoomInfoEndpoint(roomID: roomID))
+            guard response.code == 0, let info = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            self.info = info
+            if info.uid > 0 {
+                Task { [weak self] in
+                    let r = try? await APIClient.shared.send(LiveAnchorEndpoint(uid: info.uid))
+                    guard let self, r?.code == 0 else { return }
+                    self.anchor = r?.data
+                }
+            }
+            guard info.isLive else { return }
+            chat.onDanmakuTexts = { [weak self] texts in self?.danmaku.appendLive(texts) }
+            chat.onRoomStatusChange = { [weak self] live in
+                guard let self else { return }
+                if live, self.isOffline { Task { await self.reconnect(uid: uid) } }
+            }
+            chat.start(roomID: info.roomID, uid: uid)
+            await startStream()
+        } catch is CancellationError {
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func reconnect(uid: Int64) async {
+        loadedOnce = false
+        playback?.tearDown(); playback = nil
+        await load(uid: uid)
+    }
+
+    func changeQuality(_ qn: Int) async {
+        guard qn != currentQN, !isStarting else { return }
+        desiredQN = qn
+        await startStream()
+    }
+
+    private func startStream() async {
+        guard !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        do {
+            let response = try await APIClient.shared.send(LivePlayInfoEndpoint(roomID: roomID, qn: desiredQN))
+            guard response.code == 0, let payload = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let play = payload.makePlayInfo()
+            guard play.isLive, !play.candidateURLs.isEmpty else {
+                errorMessage = "主播暂时没有可用的直播流"
+                return
+            }
+            qualities = play.qualities
+            currentQN = play.currentQN
+            errorMessage = nil
+            // AVFoundation 只认 HLS：依次试每个候选地址，第一个能起播的就用。
+            for url in play.candidateURLs where url.pathExtension != "flv" {
+                if let player = await makePlayer(for: url) {
+                    attach(player)
+                    return
+                }
+            }
+            errorMessage = "直播流暂时无法播放"
+        } catch is CancellationError {
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func headers() -> [String: String] {
+        var h = [
+            "Referer": "https://live.bilibili.com/",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        ]
+        let cookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.domain.hasSuffix("bilibili.com") }
+        let value = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        if !cookies.isEmpty, !value.contains(",") { h["Cookie"] = value }
+        return h
+    }
+
+    /// 建播放器并等它进入 readyToPlay（最多 8 秒）；失败返回 nil 让调用方换下一个地址。
+    private func makePlayer(for url: URL) async -> AVPlayer? {
+        let headers = headers()
+        var assetURL = url
+        if url.pathExtension == "m3u8", url.query != nil {
+            // 直播 HLS 的分片是相对路径、不带签名参数：经本机桥转一道补上（与 macOS 版同一份实现）。
+            guard let local = try? await LocalHLSBridge.shared.registerLive(url: url, headers: headers) else { return nil }
+            assetURL = local
+        }
+        let asset = AVURLAsset(url: assetURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
+        return await withCheckedContinuation { (continuation: CheckedContinuation<AVPlayer?, Never>) in
+            var finished = false
+            var cancellable: AnyCancellable?
+            func finish(_ result: AVPlayer?) {
+                guard !finished else { return }
+                finished = true
+                cancellable?.cancel()
+                continuation.resume(returning: result)
+            }
+            cancellable = item.publisher(for: \.status).sink { status in
+                if status == .readyToPlay { finish(player) }
+                if status == .failed { finish(nil) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { finish(nil) }
+        }
+    }
+
+    private func attach(_ player: AVPlayer) {
+        playback?.pause(); playback?.tearDown()
+        let state = PlaybackState(player: player, fallbackDuration: 0)
+        state.onFullscreenChange = { [weak self] full in self?.setFullscreen(full) }
+        playback = state
+        danmaku.startLive(player: player)
+        if wantsFullscreen { state.isFullscreen = true }
+        state.play()
+    }
+
+    // MARK: 离开 / 回来
+
+    func pause() {
+        guard let playback, !playback.isFullscreen else { return }
+        shouldResume = playback.isPlaying
+        playback.pause()
+    }
+
+    func resume() {
+        guard shouldResume else { return }
+        shouldResume = false
+        playback?.play()
+    }
+
+    func stop() {
+        chat.onDanmakuTexts = nil; chat.onRoomStatusChange = nil
+        chat.stop()
+        danmaku.stop()
+        playback?.pause()
+        if isFullscreen { setFullscreen(false) }
+        stopOrientationTracking()
+        playback?.tearDown(); playback = nil
+    }
+
+    // MARK: 全屏 / 方向（与视频页同一套策略）
+
+    func startOrientationTracking() {
+        guard UIDevice.current.userInterfaceIdiom == .phone, orientationObserver == nil else { return }
+        OrientationPolicy.shared.retainLandscape()
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.applyDeviceOrientation() } }
+        applyDeviceOrientation()
+    }
+
+    func stopOrientationTracking() {
+        guard let token = orientationObserver else { return }
+        NotificationCenter.default.removeObserver(token)
+        orientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
+    }
+
+    private func applyDeviceOrientation() {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft, .landscapeRight: setAuto(true)
+        case .portrait: setAuto(false)
+        default: break
+        }
+    }
+
+    private func setAuto(_ value: Bool) {
+        wantsFullscreen = value
+        if let playback, playback.isFullscreen != value { playback.isFullscreen = value }
+    }
+
+    private func setFullscreen(_ full: Bool) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = full }
+        } else {
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { isFullscreen = full }
+        }
+        FullscreenCoordinator.shared.isFullscreen = full
+        StatusBarStyleCenter.shared.setHidden(full)
+        if full { OrientationRequest.landscape() } else { OrientationRequest.portrait() }
+    }
+}
+
+struct LiveRoomScreen: View {
+    let roomID: Int64
+    @StateObject private var model: LiveRoomModel
+    @EnvironmentObject private var session: SessionModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var safeTop: CGFloat = 0
+
+    init(roomID: Int64) {
+        self.roomID = roomID
+        _model = StateObject(wrappedValue: LiveRoomModel(roomID: roomID))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let full = model.isFullscreen
+            let W = geo.size.width, H = geo.size.height
+            let side = UIDevice.current.userInterfaceIdiom == .pad && W >= 960
+            let paneW = side ? min(400, max(340, W * 0.32)) : 0
+            let top = full ? 0 : safeTop
+            let pw = full ? W : W - paneW
+            let ph = full ? H : pw * 9 / 16
+            ZStack(alignment: .topLeading) {
+                Color(.systemBackground)
+                Color.black.frame(width: pw, height: top + ph)
+
+                Group {
+                    if side {
+                        VStack(spacing: 0) {
+                            header.padding(16)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(width: pw, height: max(0, H - top - ph), alignment: .top)
+                        .offset(y: top + ph)
+                        VStack(spacing: 0) {
+                            chatList
+                        }
+                        .padding(.top, safeTop)
+                        .frame(width: paneW, height: H)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .offset(x: pw)
+                    } else {
+                        VStack(spacing: 0) {
+                            header.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+                            Divider()
+                            chatList
+                        }
+                        .frame(width: W, height: max(0, H - top - ph), alignment: .top)
+                        .offset(y: top + ph)
+                    }
+                }
+                .opacity(full ? 0 : 1)
+                .allowsHitTesting(!full)
+
+                playerContent
+                    .frame(width: pw, height: ph)
+                    .clipped()
+                    .offset(y: top)
+            }
+            .frame(width: W, height: H, alignment: .topLeading)
+            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone { t.animation = nil } }
+            .animation(UIDevice.current.userInterfaceIdiom == .pad ? .easeInOut(duration: 0.35) : nil, value: full)
+            .onAppear { refreshInsets() }
+            .onChange(of: geo.size) { _ in refreshInsets() }
+        }
+        .ignoresSafeArea()
+        .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
+        .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .background(LightStatusBar())
+        .task { await model.load(uid: session.user?.id ?? 0) }
+        .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
+        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
+    }
+
+    private func refreshInsets() {
+        guard !model.isFullscreen,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
+        safeTop = window.safeAreaInsets.top
+    }
+
+    // MARK: 播放器
+
+    private var playerContent: some View {
+        ZStack {
+            Color.black
+            if let playback = model.playback {
+                ZStack {
+                    PlayerSurface(playback: playback, overlay: model.danmaku.canvas, attachesPiP: true)
+                    PlayerControlsView(playback: playback, danmaku: model.danmaku, isFullscreen: playback.isFullscreen,
+                                       onLeading: { if playback.isFullscreen { playback.isFullscreen = false } else { leave() } },
+                                       isLive: true, qualityMenu: AnyView(qualityMenu))
+                }
+            } else {
+                stateOverlay
+            }
+        }
+    }
+
+    private func leave() { model.stop(); dismiss() }
+
+    @ViewBuilder private var stateOverlay: some View {
+        ZStack(alignment: .topLeading) {
+            Group {
+                if model.isLoading {
+                    ProgressView().tint(.white)
+                } else if model.isOffline {
+                    VStack(spacing: 8) {
+                        Image(systemName: "moon.zzz").font(.system(size: 32, weight: .light))
+                        Text("主播还没有开播").font(.callout)
+                        Button("刷新") { Task { await model.reconnect(uid: session.user?.id ?? 0) } }
+                            .buttonStyle(.borderedProminent)
+                    }.foregroundStyle(.white)
+                } else {
+                    VStack(spacing: 8) {
+                        Text(model.errorMessage ?? "直播流暂时无法播放").font(.callout).foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                        Button("重试") { Task { await model.reconnect(uid: session.user?.id ?? 0) } }
+                            .buttonStyle(.borderedProminent)
+                    }.padding()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button { leave() } label: {
+                Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+            }
+            .padding(6)
+            .accessibilityLabel("返回")
+        }
+    }
+
+    private var qualityMenu: some View {
+        Menu {
+            Picker("清晰度", selection: Binding(get: { model.currentQN }, set: { qn in Task { await model.changeQuality(qn) } })) {
+                ForEach(model.qualities) { Text($0.title).tag($0.qn) }
+            }
+        } label: {
+            Text(model.qualities.first(where: { $0.qn == model.currentQN })?.title ?? "清晰度")
+                .font(.footnote.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("清晰度")
+    }
+
+    // MARK: 标题 / 主播
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.info?.title ?? "直播间").font(.title3.weight(.semibold)).lineLimit(2)
+            HStack(spacing: 8) {
+                CachedImage(url: model.anchor?.info.faceURL, placeholder: Color.secondary.opacity(0.2))
+                    .frame(width: 28, height: 28).clipShape(Circle())
+                Text(model.anchor?.info.name ?? "").font(.subheadline)
+                Spacer(minLength: 0)
+                if let info = model.info {
+                    Text(info.areaName).font(.caption.weight(.medium))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+            }
+            HStack(spacing: 12) {
+                if let online = model.chat.onlineCount ?? model.info?.online, online > 0 {
+                    Label("\(Formatters.count(online)) 在线", systemImage: "person.2")
+                }
+                if let watched = model.chat.watchedText { Text(watched) }
+                if let fans = model.anchor?.followerCount { Text("\(Formatters.count(fans)) 粉丝") }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: 聊天
+
+    private var chatList: some View {
+        LiveChatList(chat: model.chat)
+    }
+}
+
+/// 直播间互动消息：弹幕、礼物、醒目留言、进场 / 关注 / 舰长提示。新消息自动滚到底；手动上滑查看时暂停自动滚动。
+struct LiveChatList: View {
+    @ObservedObject var chat: LiveChatModel
+    @State private var stickToBottom = true
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(chat.items) { item in
+                        LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).id(item.id)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                        .onAppear { stickToBottom = true }
+                        .onDisappear { stickToBottom = false }
+                    Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 80 : 12)
+                }
+                .padding(.horizontal, 14).padding(.top, 8)
+            }
+            .overlay(alignment: .center) {
+                if chat.items.isEmpty {
+                    VStack(spacing: 6) {
+                        if chat.state == .connected { Text("还没有人说话").font(.footnote).foregroundStyle(.secondary) }
+                        else { ProgressView(); Text("正在连接弹幕…").font(.footnote).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !stickToBottom, !chat.items.isEmpty {
+                    Button {
+                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    } label: {
+                        Label("回到最新", systemImage: "arrow.down")
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14).frame(height: 34)
+                            .modifier(FloatingGlassCapsule(interactive: true))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 86 : 16)
+                }
+            }
+            .onChange(of: chat.items.last?.id) { _ in
+                if stickToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+        }
+    }
+}
+
+private struct LiveChatRow: View {
+    let kind: LiveChatModel.Kind
+    let giftIcons: [Int: URL]
+
+    var body: some View {
+        switch kind {
+        case .danmaku(let m):
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if let medal = m.medal {
+                    Text("\(medal.name) \(medal.level)")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color(rgb: UInt32(medal.color)), in: RoundedRectangle(cornerRadius: 4))
+                }
+                (Text(m.userName + "：").foregroundColor(.secondary) + Text(m.stickerURL == nil ? m.text : "[表情]"))
+                    .font(.subheadline)
+            }
+        case .gift(let g):
+            HStack(spacing: 6) {
+                if let url = giftIcons[g.giftID] {
+                    CachedImage(url: url).frame(width: 22, height: 22)
+                }
+                Text("\(g.userName) 送出 \(g.giftName) ×\(g.count)")
+                    .font(.footnote.weight(.medium)).foregroundStyle(Color("AccentColor"))
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color("AccentColor").opacity(0.1), in: Capsule())
+        case .superChat(let sc):
+            VStack(alignment: .leading, spacing: 3) {
+                Text("¥\(sc.price)  \(sc.text)").font(.subheadline.weight(.semibold))
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        case .enter(let name): Text("\(name) 进入直播间").font(.caption).foregroundStyle(.tertiary)
+        case .follow(let name): Text("\(name) 关注了主播").font(.caption).foregroundStyle(Color("AccentColor").opacity(0.8))
+        case .guardBuy(let name, let gift): Text("\(name) 开通了 \(gift)").font(.footnote.weight(.medium)).foregroundStyle(.orange)
+        case .system(let text): Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

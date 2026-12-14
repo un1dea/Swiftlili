@@ -188,7 +188,9 @@ struct PadRoot: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+            .navigationDestination(for: Video.self) { video in
+                    if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
+                }
             #if DEBUG
             .onAppear {
                 let args = ProcessInfo.processInfo.arguments
@@ -276,13 +278,23 @@ struct SectionScreen: View {
         if managesVideoStack {
             NavigationStack(path: $path) {
                 content
-                    .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+                    .navigationDestination(for: Video.self) { video in
+                        if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
+                    }
                     .environment(\.openVideo) { path.append($0) }
             }
             #if DEBUG
             .onAppear {
                 // 调试：`-debugOpenVideo BV…` 启动参数直接打开某个视频（模拟器里没法点按）。
                 let args = ProcessInfo.processInfo.arguments
+                if section == .home, let i = args.firstIndex(of: "-debugOpenLive"), args.indices.contains(i + 1), path.isEmpty,
+                   let room = Int64(args[i + 1]) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        var v = Video(id: "live:\(room)", title: "", creator: "", views: "", published: "", duration: "", thumbnailURL: nil, ownerID: nil)
+                        v.liveRoomID = room
+                        path.append(v)
+                    }
+                }
                 guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
                       path.isEmpty else { return }
                 let bvid = args[i + 1]
@@ -302,7 +314,7 @@ struct SectionScreen: View {
     @ViewBuilder private var content: some View {
         switch section {
         case .home: FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore)
-        case .popular: FeedScreen(title: "热门", store: DiscoveryViewModel.popularStore)
+        case .popular: PopularLiveScreen(popular: DiscoveryViewModel.popularStore)
         case .dynamic: DynamicScreen()
         case .search: SearchScreen()
         case .me: MeScreen()
