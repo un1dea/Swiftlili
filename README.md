@@ -37,6 +37,15 @@ AVFoundation 硬件解码播放；滚动弹幕、顶部 / 底部固定弹幕与�
 
 ![Swiftlili 直播间](https://resource.datagoer.com/res/swiftlili/live.png)
 
+### 登录
+
+支持扫码登录与手机号 + 短信验证码登录两种方式。短信登录会先弹出哔哩哔哩的安全验证，通过后才发送验证码。
+
+<p align="center">
+  <img src="docs/screenshots/login-qr.png" alt="扫码登录" width="32%" />
+  <img src="docs/screenshots/login-sms.png" alt="短信验证码登录" width="32%" />
+</p>
+
 ## 功能
 
 ### 浏览与内容
@@ -70,7 +79,7 @@ AVFoundation 硬件解码播放；滚动弹幕、顶部 / 底部固定弹幕与�
 
 - AppKit 窗口外壳（`NSSplitViewController` + `NSToolbar`）加 SwiftUI 内容，侧栏 / 内容 / 右侧栏三栏布局
 - 支持浅色、深色与跟随系统外观
-- 二维码登录与登录状态恢复
+- 扫码登录、手机号 + 短信验证码登录，以及登录状态恢复
 - 图片缓存
 - 可关闭卡片悬停效果
 - Universal Binary，同时支持 Apple Silicon 与 Intel Mac
@@ -159,7 +168,7 @@ xcodebuild \
 
 - 登录凭据保存在当前 Mac 的本地存储中，不会上传到项目作者的服务器。
 - 项目不会要求用户提交哔哩哔哩账号密码。
-- 登录通过哔哩哔哩二维码流程完成。
+- 登录通过哔哩哔哩官方的二维码或短信验证码流程完成，应用不会接触你的账号密码。
 - 第三方接口可能随哔哩哔哩服务调整而发生变化，因此部分功能可能暂时不可用。
 
 ## 免责声明
