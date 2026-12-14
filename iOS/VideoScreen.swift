@@ -16,11 +16,22 @@ final class VideoPageModel: ObservableObject {
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
     let danmaku = DanmakuSession()
+    let comments = MobileCommentsModel()
+    enum SideTab: Hashable { case related, comments }
+    @Published var sideTab: SideTab = .related
+    @Published var related: [Video] = []
+    @Published var isLoadingRelated = false
+    @Published var relatedFailed = false
     @Published var errorMessage: String?
     @Published var isPreparing = false
     private var statusObserver: AnyCancellable?
 
-    init(bvid: String) { self.bvid = bvid }
+    init(bvid: String) {
+        self.bvid = bvid
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-debugCommentsTab") { sideTab = .comments }
+        #endif
+    }
 
     func load() async {
         // 切到别的标签再回来：详情还在、播放器没了（或没起来）→ 只需要重新取流，不用重新拉详情。
@@ -34,6 +45,7 @@ final class VideoPageModel: ObservableObject {
                 throw APIError.server(code: response.code, message: response.message)
             }
             detail = data
+            Task { await loadRelated() }
             await play(pageIndex: 0)
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
@@ -41,6 +53,18 @@ final class VideoPageModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func loadRelated() async {
+        guard !isLoadingRelated else { return }
+        isLoadingRelated = true; relatedFailed = false
+        defer { isLoadingRelated = false }
+        do {
+            let response = try await APIClient.shared.send(RelatedVideosEndpoint(bvid: bvid))
+            guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+            related = response.data.map(Video.init)
+        } catch is CancellationError {
+        } catch { relatedFailed = true }
     }
 
     func play(pageIndex index: Int) async {
@@ -96,7 +120,7 @@ final class VideoPageModel: ObservableObject {
 
     func startOrientationTracking() {
         guard UIDevice.current.userInterfaceIdiom == .phone, orientationObserver == nil else { return }
-        OrientationPolicy.shared.setPhoneLandscapeAllowed(true)
+        OrientationPolicy.shared.retainLandscape()
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
@@ -111,8 +135,7 @@ final class VideoPageModel: ObservableObject {
         NotificationCenter.default.removeObserver(token)
         orientationObserver = nil
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
-        OrientationPolicy.shared.setPhoneLandscapeAllowed(false)
-        OrientationRequest.portrait()
+        if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
     }
 
     private func applyDeviceOrientation() {
@@ -177,22 +200,44 @@ struct VideoScreen: View {
         _model = StateObject(wrappedValue: VideoPageModel(bvid: video.bvid))
     }
 
+    /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
+    private var usesSidePane: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && windowSize.width > windowSize.height && !model.isFullscreen
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            playerArea.layoutPriority(1)
-            if !model.isFullscreen {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    info
-                    if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
-                    if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
-                        Text(desc).font(.callout).foregroundStyle(.secondary)
+        Group {
+            if usesSidePane {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        playerArea.layoutPriority(1)
+                        ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                    Divider()
+                    VStack(spacing: 0) {
+                        tabPicker.padding(.horizontal, 16).padding(.vertical, 10)
+                        ScrollView { tabContent }
+                    }
+                    .frame(width: 400)
+                    .background(Color(.systemBackground))
+                }
+            } else {
+                VStack(spacing: 0) {
+                    playerArea.layoutPriority(1)
+                    if !model.isFullscreen {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                                infoBlock.padding(16).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
+                                Section {
+                                    tabContent.frame(maxWidth: 820).frame(maxWidth: .infinity)
+                                } header: {
+                                    tabPicker.padding(.horizontal, 16).padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity).background(Color(.systemBackground))
+                                }
+                            }
+                        }
                     }
                 }
-                .padding(16)
-                .frame(maxWidth: 820, alignment: .leading)
-                .frame(maxWidth: .infinity)
-            }
             }
         }
         // 画面顶在状态栏下沿，状态栏压在黑色上（文字浅色由 `LightStatusBar` 负责）；页面本身跟随设备外观。
@@ -213,6 +258,43 @@ struct VideoScreen: View {
         .task { await model.load() }
         .onAppear { model.resume(); model.startOrientationTracking() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
+    }
+
+    private var infoBlock: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            info
+            if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
+            if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
+                Text(desc).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var tabPicker: some View {
+        Picker("内容", selection: $model.sideTab) {
+            Text("相关推荐").tag(VideoPageModel.SideTab.related)
+            Text(commentsTitle).tag(VideoPageModel.SideTab.comments)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var commentsTitle: String {
+        let count = model.detail?.stat.reply ?? 0
+        return count > 0 ? "评论 \(Formatters.count(count))" : "评论"
+    }
+
+    @ViewBuilder private var tabContent: some View {
+        switch model.sideTab {
+        case .related:
+            RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
+                        failed: model.relatedFailed) { Task { await model.loadRelated() } }
+        case .comments:
+            if let aid = model.detail?.aid {
+                CommentsList(model: model.comments, aid: aid)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(30)
+            }
+        }
     }
 
     private var playerArea: some View {

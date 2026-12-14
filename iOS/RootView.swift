@@ -89,6 +89,14 @@ struct PadRoot: View {
         _visibility = State(initialValue: initial)
     }
 
+    /// 以窗口的真实方向为准（启动时 `UIScreen` 的尺寸不一定跟着窗口方向走）。
+    private func applyOrientation(_ portrait: Bool) {
+        let changed = isPortrait != portrait
+        isPortrait = portrait
+        guard changed, !fullscreen.isFullscreen else { return }
+        visibility = portrait ? .detailOnly : .all
+    }
+
     var body: some View {
         GeometryReader { geo in
             let portrait = geo.size.width < geo.size.height
@@ -108,11 +116,8 @@ struct PadRoot: View {
                 SectionScreen(section: selection).id(selection)
                     .background(SplitBehaviorAdapter(overlay: portrait || fullscreen.isFullscreen))
             }
-            .onChange(of: portrait) { newValue in
-                guard isPortrait != newValue else { return }
-                isPortrait = newValue
-                if !fullscreen.isFullscreen { visibility = newValue ? .detailOnly : .all }
-            }
+            .onAppear { applyOrientation(portrait) }
+            .onChange(of: portrait) { applyOrientation($0) }
             // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
             .onReceive(FullscreenCoordinator.shared.$isFullscreen) { value in
                 if value { visibility = .detailOnly } else { visibility = isPortrait ? .detailOnly : .all }

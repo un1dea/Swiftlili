@@ -42,6 +42,17 @@ struct PlayerSurface: UIViewRepresentable {
 final class OrientationPolicy {
     static let shared = OrientationPolicy()
     private(set) var allowsLandscapeOnPhone = false
+    private var landscapeHolders = 0
+
+    /// 视频页可能叠着推入（相关推荐里再点一个视频）：按持有数计，最后一个离开才锁回竖屏。
+    func retainLandscape() { landscapeHolders += 1; setPhoneLandscapeAllowed(true) }
+    /// 返回：是否已没有任何视频页持有横屏许可。
+    func releaseLandscape() -> Bool {
+        landscapeHolders = max(0, landscapeHolders - 1)
+        guard landscapeHolders == 0 else { return false }
+        setPhoneLandscapeAllowed(false)
+        return true
+    }
 
     var mask: UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom != .phone { return .all }
