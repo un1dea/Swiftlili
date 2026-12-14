@@ -385,15 +385,14 @@ struct HomeScreen: View {
             let barWidth: CGFloat = isPad ? min(560, geo.size.width - 2 * max(16, 12 + sidebarInset)) : geo.size.width
             ZStack(alignment: .top) {
                 FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 66)
-                    .blur(radius: isSearching && !isPad ? 6 : 0)
                 TopScrim(height: SafeInsets.top + 68)
 
                 ZStack(alignment: .top) {
                     // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
-                    Color.black.opacity(isPad ? 0.12 : 0).ignoresSafeArea()
+                    Color.black.opacity(isPad ? 0.12 : 0.22).ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { endSearching() }
-                    panel(width: isPad ? barWidth : geo.size.width)
+                    panel(width: isPad ? barWidth : geo.size.width - 32)
                         .padding(.top, SafeInsets.top + 8 + 44 + 8)
                 }
                 .opacity(isSearching ? 1 : 0)
@@ -480,16 +479,12 @@ struct HomeScreen: View {
         }
         .scrollDismissesKeyboard(.interactively)
 
-        if isPad {
-            content
-                .frame(width: width)
-                .frame(maxHeight: 420)
-                .modifier(FloatingGlassPanel())
-        } else {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial)
-        }
+        // iPhone 与 iPad 同一种形式：悬浮的圆角玻璃卡片（高度随内容，最高占屏幕约一半），卡片外是压暗的首页，点一下收起。
+        content
+            .frame(width: width)
+            .frame(maxHeight: isPad ? 420 : 380)
+            .fixedSize(horizontal: false, vertical: false)
+            .modifier(FloatingGlassPanel())
     }
 
     @ViewBuilder private var historySection: some View {
