@@ -63,12 +63,14 @@ struct TabSwitcher: View {
             let activeIndex = min(max(Int(p.rounded()), 0), count - 1)
 
             ZStack(alignment: .leading) {
+                // 液态玻璃放在静止底轨上，避免滑块移动时每帧触发整块玻璃重绘。
+                Color.clear
+                    .modifier(FloatingGlassCapsule(interactive: true))
+
                 Capsule()
                     .fill(Color("AccentColor"))
-                    .shadow(color: Color("AccentColor").opacity(isDragging ? 0.35 : 0.14),
-                            radius: isDragging ? 8 : 3, y: isDragging ? 3 : 1)
                     .frame(width: segment, height: geo.size.height - inset * 2)
-                    .scaleEffect(isDragging ? 1.06 : 1.0)
+                    .scaleEffect(isDragging ? 1.05 : 1.0)
                     .offset(x: inset + segment * p)
 
                 HStack(spacing: 0) {
@@ -83,7 +85,6 @@ struct TabSwitcher: View {
                 }
                 .padding(.horizontal, inset)
             }
-            .modifier(FloatingGlassCapsule(interactive: true))
             .contentShape(Capsule())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
@@ -234,7 +235,8 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         for (host, page) in zip(hosts, pages) { host.rootView = page }
     }
 
-    /// 外部（点切换器）要求显示某一页。使用弹簧曲线带来原生 Q 弹动效；拖动 / 惯性滚动期间不打断。
+    /// 外部（点切换器）要求显示某一页。使用系统原生 `setContentOffset(animated: true)`（120Hz CADisplayLink），
+    /// 同时由 SwiftUI 弹簧驱动滑块 Q 弹移动；切忌用 `UIView.animate` 改 `contentOffset`（会与 UIScrollView 内部物理冲突掉帧）。
     func show(index target: Int, animated: Bool) {
         guard target != index, !scroll.isDragging, !scroll.isDecelerating, view.bounds.width > 0 else { return }
         index = target
@@ -242,30 +244,23 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         if animated {
             isProgrammaticScroll = true
             DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.70)) {
                     self.onProgress(CGFloat(target))
                 }
             }
-            UIView.animate(
-                withDuration: 0.42,
-                delay: 0,
-                usingSpringWithDamping: 0.78,
-                initialSpringVelocity: 0.35,
-                options: [.allowUserInteraction, .beginFromCurrentState]
-            ) {
-                self.scroll.contentOffset = CGPoint(x: targetX, y: 0)
-            } completion: { _ in
-                self.isProgrammaticScroll = false
-            }
+            scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
         } else {
             scroll.contentOffset = CGPoint(x: targetX, y: 0)
             DispatchQueue.main.async { self.onProgress(CGFloat(target)) }
         }
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isProgrammaticScroll = false
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !isProgrammaticScroll, view.bounds.width > 0 else { return }
-        // 允许轻微越界回弹传递给滑块（0.08 阻尼），让弹簧过冲时滑块也有自然的 Q 弹感。
         let raw = scrollView.contentOffset.x / view.bounds.width
         let maxIndex = CGFloat(max(hosts.count - 1, 0))
         let p: CGFloat
@@ -280,7 +275,10 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { settle() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        isProgrammaticScroll = false
+        settle()
+    }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { settle() } }
 
     private func settle() {
@@ -602,25 +600,19 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         if animated {
             isProgrammaticScroll = true
             DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.70)) {
                     self.state.value = CGFloat(target)
                 }
             }
-            UIView.animate(
-                withDuration: 0.42,
-                delay: 0,
-                usingSpringWithDamping: 0.78,
-                initialSpringVelocity: 0.35,
-                options: [.allowUserInteraction, .beginFromCurrentState]
-            ) {
-                self.pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
-            } completion: { _ in
-                self.isProgrammaticScroll = false
-            }
+            pagerScroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
         } else {
             pagerScroll.contentOffset = CGPoint(x: targetX, y: 0)
             DispatchQueue.main.async { self.state.value = CGFloat(target) }
         }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === pagerScroll { isProgrammaticScroll = false }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -682,7 +674,10 @@ private final class StickyPagedTabsController: UIViewController, UIScrollViewDel
         if scrollView === pagerScroll { settle() }
     }
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        if scrollView === pagerScroll { settle() }
+        if scrollView === pagerScroll {
+            isProgrammaticScroll = false
+            settle()
+        }
     }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if scrollView === pagerScroll, !decelerate { settle() }
