@@ -9,6 +9,8 @@ final class VideoPageModel: ObservableObject {
     let bvid: String
     @Published var detail: VideoDetailPayload?
     @Published var playback: PlaybackState?
+    /// 全屏：页面其余内容让位，播放器铺满屏幕。
+    @Published var isFullscreen = false
     private var shouldResume = false
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
@@ -67,6 +69,7 @@ final class VideoPageModel: ObservableObject {
             let next = AVPlayer(playerItem: item)
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
             playback = state
+            state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
             danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.play()
         } catch is CancellationError {
@@ -85,6 +88,13 @@ final class VideoPageModel: ObservableObject {
         playback.pause()
     }
 
+    private func setFullscreen(_ fullscreen: Bool) {
+        withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = fullscreen }
+        FullscreenCoordinator.shared.isFullscreen = fullscreen
+        StatusBarStyleCenter.shared.setHidden(fullscreen)
+        if fullscreen { OrientationRequest.landscape() } else { OrientationRequest.portrait() }
+    }
+
     func resume() {
         guard shouldResume else { return }
         shouldResume = false
@@ -94,6 +104,7 @@ final class VideoPageModel: ObservableObject {
     func stop() {
         danmaku.stop()
         playback?.pause()
+        if isFullscreen { setFullscreen(false) }
         playback?.tearDown()
         playback = nil
         shouldResume = false
@@ -127,6 +138,7 @@ struct VideoScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             playerArea
+            if !model.isFullscreen {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     info
@@ -139,24 +151,18 @@ struct VideoScreen: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            }
         }
-        // 画面顶到状态栏下沿：导航栏留着但完全透明（返回按钮用叠在画面上的自绘按钮），
-        // 这样页面外观仍跟随设备；状态栏压在黑色画面上，文字用浅色。
-        .ignoresSafeArea(.container, edges: .top)
+        // 画面顶在状态栏下沿，状态栏压在黑色上（文字浅色由 `LightStatusBar` 负责）；页面本身跟随设备外观。
+        .ignoresSafeArea(.container, edges: model.isFullscreen ? .all : [])
+        .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
+        .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
         .navigationBarBackButtonHidden(true)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .background(LightStatusBar())
         .task { await model.load() }
         .onAppear { model.resume() }
         .onDisappear { model.pause() }
-    }
-
-    /// 状态栏（灵动岛 / 刘海）高度：播放器要从它的下沿开始，上面这一条也涂黑。
-    private static var topInset: CGFloat {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.keyWindow?.safeAreaInsets.top ?? 0
     }
 
     private var playerArea: some View {
@@ -179,10 +185,16 @@ struct VideoScreen: View {
                 .padding()
             }
         }
-        .aspectRatio(model.aspectRatio, contentMode: .fit)
-        .frame(maxWidth: .infinity)
-        .padding(.top, Self.topInset)
+        .aspectRatio(model.isFullscreen ? nil : model.aspectRatio, contentMode: .fit)
+        .frame(maxWidth: .infinity, maxHeight: model.isFullscreen ? .infinity : nil)
         .background(Color.black)
+        // 播放器从状态栏下沿开始；状态栏那一条（安全区顶部）也涂黑。用 GeometryReader 读安全区，转屏后会自己更新。
+        .background(alignment: .top) {
+            GeometryReader { geo in
+                Color.black.frame(height: geo.safeAreaInsets.top).offset(y: -geo.safeAreaInsets.top)
+            }
+            .frame(height: 0)
+        }
         .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
     }
 
@@ -249,7 +261,7 @@ struct DanmakuMenu: View {
     }
 }
 
-/// 播放器 = 画面层 + 自绘控制层；全屏时弹出一个全屏页（同一个播放器、同一块弹幕画布）。
+/// 播放器 = 画面层 + 自绘控制层。全屏不是另开页面：就是这个视图自己放大铺满屏幕（并转到横屏）。
 struct PlayerHost: View {
     @ObservedObject var playback: PlaybackState
     let danmaku: DanmakuSession
@@ -257,83 +269,20 @@ struct PlayerHost: View {
 
     var body: some View {
         ZStack {
-            PlayerSurface(playback: playback, overlay: danmaku.canvas, claimsOverlay: !playback.isFullscreen, attachesPiP: true)
-            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: false, onLeading: onBack)
-        }
-        // 全屏用 UIKit 自己呈现：SwiftUI 的 fullScreenCover 拿不到"只允许横屏"的控制，进全屏转不了方向。
-        .onAppear {
-            playback.onFullscreenChange = { [weak playback] fullscreen in
-                guard let playback else { return }
-                if fullscreen {
-                    FullscreenPresenter.present(FullscreenPlayer(playback: playback, danmaku: danmaku))
-                } else {
-                    FullscreenPresenter.dismiss()
-                }
-            }
+            PlayerSurface(playback: playback, overlay: danmaku.canvas, attachesPiP: true)
+            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: playback.isFullscreen, onLeading: {
+                if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
+            })
         }
         #if DEBUG
         .onAppear {
-            // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏。
-            guard ProcessInfo.processInfo.arguments.contains("-debugFullscreen"), !FullscreenPresenter.debugDone else { return }
-            FullscreenPresenter.debugDone = true
+            // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏，14 秒后退出（只触发一次）。
+            guard ProcessInfo.processInfo.arguments.contains("-debugFullscreen"), !PlaybackState.debugFullscreenDone else { return }
+            PlaybackState.debugFullscreenDone = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { playback.isFullscreen = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { playback.isFullscreen = false }
         }
         #endif
-    }
-}
-
-struct FullscreenPlayer: View {
-    @ObservedObject var playback: PlaybackState
-    let danmaku: DanmakuSession
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            PlayerSurface(playback: playback, overlay: danmaku.canvas, claimsOverlay: true)
-                .ignoresSafeArea()
-            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: true,
-                               onLeading: { playback.isFullscreen = false })
-        }
-        .onAppear { playback.showControls() }
-    }
-}
-
-/// 全屏播放器的宿主：竖屏手机上只允许横屏（呈现时系统会自动转过去，关掉时转回来），隐藏状态栏和 Home 指示条。
-final class LandscapeHostingController: UIHostingController<AnyView> {
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        UIDevice.current.userInterfaceIdiom == .phone ? .landscape : .all
-    }
-    override var prefersStatusBarHidden: Bool { true }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
-}
-
-@MainActor
-enum FullscreenPresenter {
-    private static weak var presented: LandscapeHostingController?
-    #if DEBUG
-    static var debugDone = false
-    #endif
-
-    static func present<Content: View>(_ content: Content) {
-        guard presented == nil, let top = topViewController() else { return }
-        let host = LandscapeHostingController(rootView: AnyView(content))
-        host.modalPresentationStyle = .fullScreen
-        host.view.backgroundColor = .black
-        presented = host
-        top.present(host, animated: true)
-    }
-
-    static func dismiss() {
-        presented?.dismiss(animated: true) { OrientationRequest.portrait() }
-        presented = nil
-    }
-
-    private static func topViewController() -> UIViewController? {
-        var top = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.rootViewController
-        while let next = top?.presentedViewController { top = next }
-        return top
     }
 }
 
@@ -363,6 +312,12 @@ final class StatusBarStyleCenter {
     static let shared = StatusBarStyleCenter()
     private weak var container: StatusBarContainer?
     private var style: UIStatusBarStyle = .default
+    private var hidden = false
+
+    func setHidden(_ value: Bool) {
+        hidden = value
+        container?.isStatusBarHidden = value
+    }
 
     func set(_ newStyle: UIStatusBarStyle) {
         style = newStyle
@@ -375,6 +330,7 @@ final class StatusBarStyleCenter {
               !(hosting is StatusBarContainer) else { return }
         let box = StatusBarContainer(child: hosting)
         box.style = style
+        box.isStatusBarHidden = hidden
         container = box
         window.rootViewController = box
     }
@@ -401,7 +357,8 @@ final class StatusBarContainer: UIViewController {
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { style }
-    override var childForStatusBarHidden: UIViewController? { child }
+    var isStatusBarHidden = false { didSet { setNeedsStatusBarAppearanceUpdate() } }
+    override var prefersStatusBarHidden: Bool { isStatusBarHidden }
     // 根控制器必须明确放行横屏，否则全屏播放时请求横屏会被它拒绝。
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         UIDevice.current.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
@@ -431,4 +388,11 @@ extension UINavigationController: UIGestureRecognizerDelegate {
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         viewControllers.count > 1
     }
+}
+
+/// 全屏状态的全局旗标：iPad 的分栏在全屏时要把侧栏收起。
+@MainActor
+final class FullscreenCoordinator: ObservableObject {
+    static let shared = FullscreenCoordinator()
+    @Published var isFullscreen = false
 }

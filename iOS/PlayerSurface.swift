@@ -6,8 +6,6 @@ import UIKit
 struct PlayerSurface: UIViewRepresentable {
     let playback: PlaybackState
     let overlay: UIView
-    /// 这个 surface 当前是否应该持有弹幕画布（全屏时内联那个让出来，退出全屏后再收回）。
-    let claimsOverlay: Bool
     var attachesPiP = false
 
     final class SurfaceView: UIView {
@@ -31,7 +29,7 @@ struct PlayerSurface: UIViewRepresentable {
     }
 
     private func claim(_ view: SurfaceView) {
-        guard claimsOverlay, overlay.superview !== view else { return }
+        guard overlay.superview !== view else { return }
         overlay.removeFromSuperview()
         overlay.frame = view.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]

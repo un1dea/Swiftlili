@@ -104,6 +104,10 @@ struct PadRoot: View {
             }
             .splitViewStyle(portrait: portrait)
             .onChange(of: portrait) { applyOrientation($0) }
+            // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
+            .onReceive(FullscreenCoordinator.shared.$isFullscreen) { fullscreen in
+                if fullscreen { visibility = .detailOnly } else { visibility = isPortrait ? .detailOnly : .all }
+            }
         }
     }
 

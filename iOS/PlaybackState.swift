@@ -20,6 +20,9 @@ final class PlaybackState: ObservableObject {
     @Published var isFullscreen = false { didSet { if isFullscreen != oldValue { onFullscreenChange?(isFullscreen) } } }
     /// 进 / 出全屏的呈现由页面注册（UIKit 呈现，不依赖 SwiftUI 视图刷新——被全屏盖住的视图可能不再更新）。
     var onFullscreenChange: ((Bool) -> Void)?
+    #if DEBUG
+    static var debugFullscreenDone = false
+    #endif
     @Published private(set) var isPiPActive = false
 
     static let rates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]

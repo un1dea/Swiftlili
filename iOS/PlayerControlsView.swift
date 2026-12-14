@@ -30,11 +30,20 @@ struct PlayerControlsView: View {
                                startPoint: .top, endPoint: .bottom)
                     .allowsHitTesting(false)
             )
+            .padding(.leading, isFullscreen ? safe.left : 0)
+            .padding(.trailing, isFullscreen ? safe.right : 0)
+            .padding(.top, isFullscreen ? safe.top : 0)
+            .padding(.bottom, isFullscreen ? safe.bottom : 0)
             .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
             .allowsHitTesting(playback.controlsVisible || playback.isScrubbing)
         }
         .animation(.easeInOut(duration: 0.2), value: playback.controlsVisible)
         .foregroundStyle(.white)
+    }
+
+    /// 全屏时外层忽略了安全区（画面要铺满），控制按钮自己避开刘海 / 灵动岛 / Home 指示条。
+    private var safe: UIEdgeInsets {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets ?? .zero
     }
 
     // MARK: 顶栏
