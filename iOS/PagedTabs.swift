@@ -558,7 +558,15 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private let tabBarHeight: CGFloat = 50
     /// 吸顶时切换器离屏幕顶的距离（状态栏高度）：状态栏透明，内容从它下面滚过。
     var pinInset: CGFloat = 0 { didSet { if pinInset != oldValue { view.setNeedsLayout() } } }
-    private var pinY: CGFloat { max(headerHeight - pinInset, 0) }
+    /// 切换器 / 分页区在内容坐标里的 y：没吸顶时紧贴头部下方（上方 `pinInset` 是留给状态栏的透明区，与头部底部重叠）；
+    /// 吸顶后跟着滚动偏移走（始终贴在屏幕顶）。头部要继续滚到完全离开屏幕，所以滚动上限仍是 `headerHeight`。
+    private var stickyY: CGFloat { max(max(headerHeight - pinInset, 0), outerScroll.contentOffset.y) }
+
+    private func updateStickyFrames() {
+        let w = view.bounds.width
+        tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
+        pagerScroll.frame = CGRect(x: 0, y: stickyY, width: w, height: pagerScroll.bounds.height)
+    }
     private var headerHeight: CGFloat = 0
     private var index = 0
     private var lastWidth: CGFloat = 0
@@ -666,7 +674,7 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         view.layoutIfNeeded()
         if wasPinned {
             isAdjusting = true
-            outerScroll.contentOffset.y = pinY
+            outerScroll.contentOffset.y = headerHeight
             isAdjusting = false
         }
     }
@@ -692,11 +700,11 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         outerScroll.contentSize = CGSize(width: w, height: headerHeight + h)
 
         headerHost.view.frame = CGRect(x: 0, y: 0, width: w, height: headerHeight)
-        tabBarHost.view.frame = CGRect(x: 0, y: pinY, width: w, height: tabBarHeight + pinInset)
+        tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
 
         // 分页内容从 headerHeight 开始，顶部的 50pt 由列表自身留白，滚上去时内容直接透在悬浮液态玻璃标签下方。
         let pagerH = max(0, h)
-        pagerScroll.frame = CGRect(x: 0, y: pinY, width: w, height: pagerH)
+        pagerScroll.frame = CGRect(x: 0, y: stickyY, width: w, height: pagerH)
         pagerScroll.contentSize = CGSize(width: w * CGFloat(pageHosts.count), height: pagerH)
         outerScroll.bringSubviewToFront(tabBarHost.view)
 
@@ -795,7 +803,8 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         }
 
         guard scrollView === outerScroll, !isAdjusting else { return }
-        let maxY = pinY
+        defer { updateStickyFrames() }
+        let maxY = headerHeight
         if maxY <= 0 {
             outerCanScroll = false
             innerCanScroll = true
@@ -856,7 +865,7 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
 
     private func syncScrollStateForActivePage() {
         attachInnerScrollViewsIfNeeded()
-        if outerScroll.contentOffset.y < pinY - 0.5 {
+        if outerScroll.contentOffset.y < headerHeight - 0.5 {
             outerCanScroll = true
             innerCanScroll = false
             if let sv = innerScrolls[index], sv.contentOffset.y != 0 {
