@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// SwiftUI 只负责菜单栏命令。主窗口与设置窗口都由 `MainWindowController` 持有：
 /// 主窗口要用 `NSSplitViewController` + `NSToolbar`（`NavigationSplitView` 在侧栏动画时

@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 直播消息的数据（单例：直播间页面和右侧栏共用同一份）。
 @MainActor

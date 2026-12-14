@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 视频画面上的"按住加速"手势层。
 ///

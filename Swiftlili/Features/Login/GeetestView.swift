@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import SwiftliliKit
 
 /// 极验（Geetest）验证。通过后回调 `GeetestResult`；关闭 / 出错回调 nil。
 struct GeetestView: NSViewRepresentable {

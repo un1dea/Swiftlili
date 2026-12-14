@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system, light, dark

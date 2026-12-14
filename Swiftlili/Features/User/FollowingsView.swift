@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 「我的关注」。每个人是"头像 + 名字 + 签名"的一行：文字为主的内容用列表，而不是卡片网格
 /// （`lists-and-tables.md`："Prefer displaying text in a list or table"）。

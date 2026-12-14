@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import SwiftliliKit
 
 extension NSToolbarItem.Identifier {
     static let back = NSToolbarItem.Identifier("swiftlili.back")

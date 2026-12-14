@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import SwiftliliKit
 
 /// B 站点播是 DASH：视频、音频各一条 fMP4（`.m4s`），AVFoundation 不认。
 /// 之前把两条流用 `AVMutableComposition` 合起来，结果 AVFoundation 要**把整条文件下载完**才能建好索引 —— 长视频一直"加载中"。

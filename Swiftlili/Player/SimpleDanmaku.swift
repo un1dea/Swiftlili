@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 简洁弹幕：画面右侧的安静弹幕流 —— 只占约 30% 宽，最多 5 行小胶囊，新的淡入、旧的淡出，不遮挡画面中心；
 /// 弹幕高峰自动限流到可读的速度（1 秒最多 3 条）。

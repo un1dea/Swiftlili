@@ -1,6 +1,7 @@
 import AppKit
 import DanmakuKit
 import SwiftUI
+import SwiftliliKit
 
 /// 滚动弹幕的 DanmakuKit 实现（最初版本使用的第三方库）。是否使用由 `DanmakuEngine` 决定，见 `DanmakuOverlay`。
 /// 注意：和最初版本一致，不支持顶部 / 底部固定弹幕。

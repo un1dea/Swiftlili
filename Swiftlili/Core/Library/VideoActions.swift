@@ -1,4 +1,5 @@
 import AppKit
+import SwiftliliKit
 
 /// 卡片右键菜单里的业务动作（稍后再看 / 收藏 / 复制链接）。
 ///

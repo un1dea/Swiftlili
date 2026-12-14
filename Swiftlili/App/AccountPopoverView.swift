@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 头像弹层：上面是只读的账号信息（不是按钮），下面是可点的操作行（带 hover 高亮）。
 struct AccountPopoverView: View {

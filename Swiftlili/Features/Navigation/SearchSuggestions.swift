@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 工具栏里的搜索框。比 `NSSearchField` 多两件事：
 /// 1. 取得焦点时通知外部（弹出历史 / 联想）；已有焦点时再点一下也通知，因为弹层可能已被系统收起。

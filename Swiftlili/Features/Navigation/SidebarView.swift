@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 侧栏：系统 `List(.sidebar)`。选中态、悬停、折叠动画、玻璃材质（macOS 26+）都由系统提供，
 /// 这里只描述有哪些页面。底部固定一个设置入口（同 App 菜单里的 ⌘,）。

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftliliKit
 
 enum CommentSort: Int, CaseIterable, Identifiable {
     case hottest = 3

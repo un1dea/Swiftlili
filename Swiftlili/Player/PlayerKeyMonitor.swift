@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 播放器的键盘控制（方向键 + 音量）。
 ///

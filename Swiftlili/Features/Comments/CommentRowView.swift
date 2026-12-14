@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 struct CommentRowActions {
     var openUser: (String) -> Void = { _ in }

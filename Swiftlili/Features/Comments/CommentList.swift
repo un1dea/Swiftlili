@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 评论列表：`NSCollectionView` + 原生绘制的评论行（`CommentRowView`）。
 ///

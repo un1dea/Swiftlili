@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import ImageIO
+import SwiftliliKit
 
 @MainActor
 final class ImageRepository {

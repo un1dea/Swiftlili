@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftliliKit
 
 private struct CommentFeedback: Identifiable {
     let id = UUID()

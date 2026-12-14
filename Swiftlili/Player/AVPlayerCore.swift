@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Combine
+import SwiftliliKit
 
 /// 播放状态（对界面层的语义）。
 enum PlayerState: Equatable {

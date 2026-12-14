@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 播放控制条（视频页 / 直播间 / 全屏共用）。
 ///

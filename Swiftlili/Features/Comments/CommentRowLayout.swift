@@ -1,4 +1,5 @@
 import AppKit
+import SwiftliliKit
 
 /// 一条根评论（连同它的楼中楼回复）的**输入**。排版只取决于它和行宽。
 struct CommentRowInput {

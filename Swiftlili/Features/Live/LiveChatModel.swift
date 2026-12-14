@@ -1,4 +1,5 @@
 import Foundation
+import SwiftliliKit
 
 /// 直播间的实时消息：连 WebSocket、解析、合并成一条条可以显示的消息。
 ///

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000060 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000062 /* SwiftliliKit */; };
 		A10000000000000000000050 /* DanmakuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000052 /* DanmakuKit */; };
 /* End PBXBuildFile section */
 
@@ -41,6 +42,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000050 /* DanmakuKit in Frameworks */,
+				A10000000000000000000060 /* SwiftliliKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,6 +87,7 @@
 			name = Swiftlili;
 			packageProductDependencies = (
 				A10000000000000000000052 /* DanmakuKit */,
+				A10000000000000000000062 /* SwiftliliKit */,
 			);
 			productName = Swiftlili;
 			productReference = A10000000000000000000004 /* Swiftlili.app */;
@@ -117,6 +120,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */,
+				A10000000000000000000061 /* XCLocalSwiftPackageReference "Packages/SwiftliliKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000003 /* Products */;
@@ -265,6 +269,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		A10000000000000000000061 /* XCLocalSwiftPackageReference "Packages/SwiftliliKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SwiftliliKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -281,6 +292,10 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */;
 			productName = DanmakuKit;
+		};
+		A10000000000000000000062 /* SwiftliliKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftliliKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

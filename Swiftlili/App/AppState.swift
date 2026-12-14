@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 enum SearchKind: String, CaseIterable, Identifiable {
     case video

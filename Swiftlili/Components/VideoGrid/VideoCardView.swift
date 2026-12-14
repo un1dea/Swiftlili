@@ -1,4 +1,5 @@
 import AppKit
+import SwiftliliKit
 
 /// 视频卡片。**一个 NSView + 全部用 CALayer / CATextLayer**：没有子视图，
 /// 滚动时 AppKit 要遍历的视图树（tracking area、布局）和要重绘的文字框都降到最少。

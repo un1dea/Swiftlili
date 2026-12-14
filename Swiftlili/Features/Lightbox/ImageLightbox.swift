@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftliliKit
 
 /// 图片浏览状态：一组图片 + 当前第几张。
 struct LightboxState: Equatable {

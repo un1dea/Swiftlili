@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftliliKit
 
 /// 高级弹幕（mode 7）。正文是 JSON 数组：
 /// `[起点x, 起点y, "起始透明度-结束透明度", 存活秒数, "文字", Z轴旋转, Y轴旋转, 终点x, 终点y, 移动毫秒, 移动前停留毫秒, 描边(0/1), "字体", 线性(0/1)]`

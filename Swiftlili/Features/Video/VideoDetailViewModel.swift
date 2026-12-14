@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftliliKit
 
 @MainActor
 final class VideoDetailViewModel: ObservableObject {

@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftliliKit
 
 /// 仅 Debug 构建：自动化测试用的命令通道。
 ///

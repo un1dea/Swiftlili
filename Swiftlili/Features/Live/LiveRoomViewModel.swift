@@ -1,4 +1,5 @@
 import Foundation
+import SwiftliliKit
 
 /// 直播间页面的数据与播放控制。
 ///

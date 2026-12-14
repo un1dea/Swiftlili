@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftliliKit
 
 /// 过滤结果缓存：签名（条数、首尾 ID、过滤设置）没变就直接返回上次的结果。
 ///

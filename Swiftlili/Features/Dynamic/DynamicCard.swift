@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftliliKit
 
 /// 一条动态。「动态」页（我关注的 UP 主）和 UP 主主页的「动态」标签页共用。
 ///

@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 右侧栏的内容。窗口的第三个分栏项（见 `MainWindowController`），不是悬浮的卡片：
 /// 可以拖分隔线调宽、可以折叠（工具栏按钮 / ⌥⌘I），宽度会记住。
