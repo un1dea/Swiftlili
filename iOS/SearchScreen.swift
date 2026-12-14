@@ -277,13 +277,15 @@ struct SearchScreen: View {
             .animation(.snappy(duration: 0.22), value: isFocused || model.hasSearched)
 
             if model.hasSearched && !showingSuggestions {
-                Picker("搜索范围", selection: Binding(
-                    get: { model.scope },
-                    set: { next in Task { await model.switchScope(next) } }
-                )) {
-                    ForEach(MobileSearchScope.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                BiliSegmentedPicker(
+                    items: MobileSearchScope.allCases,
+                    title: \.rawValue,
+                    selection: Binding(
+                        get: { model.scope },
+                        set: { next in Task { await model.switchScope(next) } }
+                    )
+                )
+                .frame(height: 32)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 4)
             }
@@ -335,6 +337,7 @@ struct SearchScreen: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isFocused = false; dismissKeyboard() }
     }
 
     // MARK: - 搜索落地页（最近搜索 + 空态引导）
@@ -401,6 +404,7 @@ struct SearchScreen: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isFocused = false; dismissKeyboard() }
     }
 
     // MARK: - 搜索结果
@@ -447,6 +451,7 @@ struct SearchScreen: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isFocused = false; dismissKeyboard() }
     }
 
     private var userGrid: some View {

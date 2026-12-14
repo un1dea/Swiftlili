@@ -163,12 +163,14 @@ struct CommentsList: View {
             .padding(.bottom, 4)
 
             HStack {
-                Picker("排序", selection: Binding(get: { model.sort }, set: { value in
-                    Task { await model.reload(sort: value) }
-                })) {
-                    ForEach(CommentSort.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).frame(width: 140)
+                BiliSegmentedPicker(
+                    items: CommentSort.allCases,
+                    title: \.title,
+                    selection: Binding(get: { model.sort }, set: { value in
+                        Task { await model.reload(sort: value) }
+                    })
+                )
+                .frame(width: 140, height: 32)
                 Spacer()
                 if model.total > 0 { Text("\(Formatters.count(model.total)) 条").font(.footnote).foregroundStyle(.secondary) }
             }
