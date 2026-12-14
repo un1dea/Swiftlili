@@ -55,6 +55,9 @@ final class SearchModel: ObservableObject {
         history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []
     }
 
+    func reloadHistory() { history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? [] }
+    func record(_ keyword: String) { recordHistory(keyword) }
+
     func updateSuggestions(for text: String) {
         suggestionTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,6 +305,8 @@ final class SearchModel: ObservableObject {
 /// 搜索页：按 Apple HIG（`searching.md` / `search-fields.md` / `liquid-glass.md`）设计——
 /// 顶部无通栏背景，液态玻璃搜索框与分类切换器直接悬浮在内容上方，支持跟手左右滑动切换「视频 / UP 主」。
 struct SearchScreen: View {
+    /// 从首页带进来的搜索词：进入后直接搜索，不再弹键盘。
+    var initialQuery = ""
     @StateObject private var model = SearchModel()
     @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
@@ -349,8 +354,7 @@ struct SearchScreen: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-debugSearch") { return }
             #endif
-            // 从首页推入后直接弹出键盘。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { isFocused = true }
+            if !initialQuery.isEmpty, !model.hasSearched { submit(initialQuery) }
         }
         #if DEBUG
         .onAppear {
@@ -426,8 +430,10 @@ struct SearchScreen: View {
                     .buttonStyle(.plain)
             }
             .clipped()
+            .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 560 : .infinity)
             .padding(.leading, max(16, 12 + sidebarInset))
             .padding(.trailing, 16)
+            .frame(maxWidth: .infinity)
             .padding(.top, 8 + SafeInsets.top)
             .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
 
@@ -436,6 +442,7 @@ struct SearchScreen: View {
                     titles: MobileSearchScope.allCases.map(\.title),
                     progress: scopeProgress
                 ) { scopeIndex = $0 }
+                .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 420 : .infinity)
                 .padding(.horizontal, 16)
             }
         }

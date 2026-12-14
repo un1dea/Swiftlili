@@ -189,7 +189,7 @@ struct PadRoot: View {
             .navigationDestination(for: Video.self) { video in
                     if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
                 }
-            .navigationDestination(for: SearchRoute.self) { _ in SearchScreen() }
+            .navigationDestination(for: SearchRoute.self) { SearchScreen(initialQuery: $0.query) }
             #if DEBUG
             .onAppear {
                 let args = ProcessInfo.processInfo.arguments
@@ -204,7 +204,7 @@ struct PadRoot: View {
             #endif
         }
         .environment(\.openVideo) { path.append($0) }
-        .environment(\.openSearch) { path.append(SearchRoute()) }
+        .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
     }
 }
 
@@ -282,8 +282,8 @@ struct SectionScreen: View {
                         if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
                     }
                     .environment(\.openVideo) { path.append($0) }
-                    .navigationDestination(for: SearchRoute.self) { _ in SearchScreen() }
-                    .environment(\.openSearch) { path.append(SearchRoute()) }
+                    .navigationDestination(for: SearchRoute.self) { SearchScreen(initialQuery: $0.query) }
+                    .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
             }
             #if DEBUG
             .onAppear {
@@ -298,7 +298,7 @@ struct SectionScreen: View {
                     }
                 }
                 if section == .home, args.contains("-debugSearch"), path.isEmpty {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { path.append(SearchRoute()) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { path.append(SearchRoute(query: "x")) }
                 }
                 guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
                       path.isEmpty else { return }
@@ -352,47 +352,247 @@ extension EnvironmentValues {
 
 
 /// 搜索页是从首页推入的（不再是独立标签）。
-struct SearchRoute: Hashable {}
+struct SearchRoute: Hashable { var query = "" }
 
 private struct OpenSearchKey: EnvironmentKey {
-    static let defaultValue: @Sendable () -> Void = {}
+    static let defaultValue: @Sendable (String) -> Void = { _ in }
 }
 
 extension EnvironmentValues {
-    var openSearch: @Sendable () -> Void {
+    var openSearch: @Sendable (String) -> Void {
         get { self[OpenSearchKey.self] }
         set { self[OpenSearchKey.self] = newValue }
     }
 }
 
-/// 首页：推荐视频流 + 顶部悬浮的液态玻璃搜索入口（点一下进搜索页）。
+/// 首页：推荐视频流 + 顶部悬浮的液态玻璃搜索框。
+/// 点搜索框就地进入输入状态（不跳页）：键盘升起、列表下面淡入"搜索历史 / 实时联想"，回车后推入结果页。
+/// - iPhone：搜索框占满宽度，右边出现「取消」，面板铺满搜索框下方整个区域。
+/// - iPad：搜索框是居中的定宽胶囊（不撑满整屏），面板是同宽的悬浮玻璃卡片（像 Mac 的下拉候选），点卡片外收起。
 struct HomeScreen: View {
     @Environment(\.openSearch) private var openSearch
     @Environment(\.padSidebarButtonInset) private var sidebarInset
+    @StateObject private var model = SearchModel()
+    @State private var text = ""
+    @State private var isSearching = false
+    @FocusState private var focused: Bool
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 66)
-            TopScrim(height: SafeInsets.top + 68)
-            Button { openSearch() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
-                    Text("搜索视频、UP 主、直播间").font(.body)
+        GeometryReader { geo in
+            let barWidth: CGFloat = isPad ? min(560, geo.size.width - 2 * max(16, 12 + sidebarInset)) : geo.size.width
+            ZStack(alignment: .top) {
+                FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 66)
+                    .blur(radius: isSearching && !isPad ? 6 : 0)
+                TopScrim(height: SafeInsets.top + 68)
+
+                ZStack(alignment: .top) {
+                    // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
+                    Color.black.opacity(isPad ? 0.12 : 0).ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { endSearching() }
+                    panel(width: isPad ? barWidth : geo.size.width)
+                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
+                }
+                .opacity(isSearching ? 1 : 0)
+                .allowsHitTesting(isSearching)
+                .zIndex(1)
+
+                searchBar(width: barWidth)
+                    .padding(.top, 8 + SafeInsets.top)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+        .ignoresSafeArea()
+        .animation(.easeOut(duration: 0.22), value: isSearching)
+        #if DEBUG
+        .onAppear {
+            // 调试：`-debugHomeSearch [关键词]` —— 2 秒后进入搜索输入态（可带输入内容）。
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-debugHomeSearch") else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                beginSearching()
+                if args.indices.contains(i + 1) { text = args[i + 1] }
+                if args.contains("-debugHomeSubmit") { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { submit(text) } }
+            }
+        }
+        #endif
+        .onChange(of: text) { new in
+            if new.trimmingCharacters(in: .whitespaces).isEmpty { model.suggestions = [] } else { model.updateSuggestions(for: new) }
+        }
+    }
+
+    // MARK: 搜索框
+
+    private func searchBar(width: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
+                TextField("搜索视频、UP 主、直播间", text: $text)
+                    .font(.body)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { submit(text) }
+                if !text.isEmpty {
+                    Button { text = ""; focused = true } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(.tertiary)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除")
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .modifier(FloatingGlassCapsule(interactive: true))
+            .onTapGesture { beginSearching() }
+
+            if isSearching && !isPad {
+                Button("取消") { endSearching() }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color("AccentColor"))
+                    .fixedSize()
+                    .padding(.horizontal, 14).frame(height: 44)
+                    .modifier(FloatingGlassCapsule(interactive: true))
+                    .buttonStyle(.plain)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .padding(.leading, isPad ? 0 : max(16, 12 + sidebarInset))
+        .padding(.trailing, isPad ? 0 : 16)
+        .frame(width: isPad ? width : nil)
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.22), value: isSearching)
+    }
+
+    // MARK: 面板：搜索历史 + 实时联想
+
+    @ViewBuilder private func panel(width: CGFloat) -> some View {
+        let content = ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if trimmed.isEmpty { historySection } else { suggestionSection }
+            }
+            .padding(.vertical, 6)
+        }
+        .scrollDismissesKeyboard(.interactively)
+
+        if isPad {
+            content
+                .frame(width: width)
+                .frame(maxHeight: 420)
+                .modifier(FloatingGlassPanel())
+        } else {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.ultraThinMaterial)
+        }
+    }
+
+    @ViewBuilder private var historySection: some View {
+        if model.history.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 30, weight: .light)).foregroundStyle(.tertiary)
+                Text("搜索视频、UP 主和直播间").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 40)
+        } else {
+            HStack {
+                Text("搜索历史").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button("清空") { withAnimation(.easeOut(duration: 0.2)) { model.clearHistory() } }
+                    .font(.footnote).foregroundStyle(.secondary).frame(minHeight: 28)
+            }
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+            ForEach(model.history, id: \.self) { item in
+                row(symbol: "clock.arrow.circlepath", title: item, trailing: "xmark") {
+                    submit(item)
+                } onTrailing: {
+                    withAnimation(.easeOut(duration: 0.2)) { model.removeHistory(item) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var suggestionSection: some View {
+        // 第一行永远是"搜索 xxx"：没有联想结果时也能直接回车搜。
+        row(symbol: "magnifyingglass", title: trimmed, trailing: nil) { submit(trimmed) } onTrailing: {}
+        ForEach(model.suggestions, id: \.self) { item in
+            row(symbol: "magnifyingglass", title: item, trailing: "arrow.up.left") {
+                submit(item)
+            } onTrailing: {
+                text = item      // 只填入输入框继续编辑
+            }
+        }
+    }
+
+    private func row(symbol: String, title: String, trailing: String?, action: @escaping () -> Void,
+                     onTrailing: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 22)
+                    Text(title).font(.body).lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .contentShape(Capsule())
-                .modifier(FloatingGlassCapsule(interactive: true))
+                .padding(.leading, 16).frame(minHeight: 46).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.leading, max(16, 12 + sidebarInset))
-            .padding(.trailing, 16)
-            .padding(.top, 8 + SafeInsets.top)
-            .accessibilityLabel("搜索")
+            if let trailing {
+                Button(action: onTrailing) {
+                    Image(systemName: trailing).font(.system(size: 13, weight: .medium)).foregroundStyle(.tertiary)
+                        .frame(width: 46, height: 46).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(trailing == "xmark" ? "删除这条记录" : "填入搜索框")
+            } else {
+                Color.clear.frame(width: 16)
+            }
         }
-        // 整层忽略系统安全区，位置全由 `SafeInsets.top` 自己算：从搜索页返回后导航栏状态会变，系统安全区不可靠。
-        .ignoresSafeArea()
+    }
+
+    // MARK: 行为
+
+    private func beginSearching() {
+        guard !isSearching else { focused = true; return }
+        model.reloadHistory()
+        isSearching = true
+        focused = true
+    }
+
+    private func endSearching() {
+        focused = false
+        isSearching = false
+        text = ""
+        model.suggestions = []
+    }
+
+    private func submit(_ keyword: String) {
+        let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        model.record(q)
+        focused = false
+        isSearching = false
+        text = ""
+        model.suggestions = []
+        openSearch(q)
+    }
+}
+
+/// iPad 搜索候选面板：悬浮的圆角玻璃卡片。
+struct FloatingGlassPanel: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+        }
     }
 }
