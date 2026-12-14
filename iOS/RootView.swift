@@ -26,7 +26,6 @@ enum AppSection: String, CaseIterable, Identifiable {
 /// 与 macOS 版的"侧栏 / 内容"结构一致。
 struct RootView: View {
     // （状态栏容器的安装见 `StatusBarContainerInstaller`）
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: AppSection = {
         #if DEBUG
         // 调试：`-debugTab me` 直接进某个栏目。
@@ -50,7 +49,9 @@ struct RootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if sizeClass == .compact {
+        // 用设备类型而不是尺寸类选外壳：iPhone 横屏（Max / Plus 会变成常规宽度）时若换成 iPad 外壳，
+        // 整棵视图树会重建，页面回到初始状态并重新加载。
+        if UIDevice.current.userInterfaceIdiom == .phone {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in
                     SectionScreen(section: section)
@@ -64,57 +65,98 @@ struct RootView: View {
     }
 }
 
+/// iPad 侧栏的显隐状态（自己管，不用 `NavigationSplitView`：它换样式 / 显隐时会重建详情页，
+/// 旋转一下页面就回到初始状态并重新加载；全屏时详情区也收不满整个窗口）。
+@MainActor
+final class PadSidebarState: ObservableObject {
+    /// 横屏：侧栏是否并排显示（默认显示）。
+    @Published var dockedVisible = true
+    /// 竖屏：侧栏是否浮在内容上方（默认收起）。
+    @Published var overlayOpen = false
+    @Published var isPortrait = false
+
+    func toggle() {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            if isPortrait { overlayOpen.toggle() } else { dockedVisible.toggle() }
+        }
+    }
+
+    func closeOverlay() {
+        guard overlayOpen else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { overlayOpen = false }
+    }
+}
+
 /// iPad：与系统应用一致——横屏时侧栏与内容并排；竖屏时侧栏默认收起，唤出后**浮在内容上方**，不推着内容走。
 struct PadRoot: View {
     @Binding var selection: AppSection
-    @State private var visibility: NavigationSplitViewVisibility
-    @State private var isPortrait: Bool
+    @StateObject private var sidebar = PadSidebarState()
+    @ObservedObject private var fullscreen = FullscreenCoordinator.shared
 
-    init(selection: Binding<AppSection>) {
-        _selection = selection
-        // 一开始就按当前方向给初值：事后再改，系统会忽略第一次的可见性变更。
-        let size = UIScreen.main.bounds.size     // 启动时窗口还没建好，用屏幕尺寸（iPad 的方向与窗口一致）
-        let portrait = size.width < size.height
-        _isPortrait = State(initialValue: portrait)
-        var initial: NavigationSplitViewVisibility = portrait ? .detailOnly : .all
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-debugSidebar") { initial = .all }
-        #endif
-        _visibility = State(initialValue: initial)
-    }
+    private let sidebarWidth: CGFloat = 320
 
     var body: some View {
         GeometryReader { geo in
             let portrait = geo.size.width < geo.size.height
-            NavigationSplitView(columnVisibility: $visibility) {
-                List(AppSection.allCases, selection: Binding<AppSection?>(
-                    get: { selection },
-                    set: { newValue in
-                        guard let newValue else { return }
-                        selection = newValue
-                        // 竖屏下选完栏目就把浮着的侧栏收回去。
-                        if portrait { visibility = .detailOnly }
+            let docked = !portrait && sidebar.dockedVisible && !fullscreen.isFullscreen
+            let floating = portrait && sidebar.overlayOpen && !fullscreen.isFullscreen
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    if docked {
+                        sidebarList.frame(width: sidebarWidth).transition(.move(edge: .leading))
                     }
-                )) { section in
-                    Label(section.title, systemImage: section.symbol).tag(section)
+                    SectionScreen(section: selection).id(selection)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .navigationTitle("Swiftlili")
-            } detail: {
-                SectionScreen(section: selection).id(selection)
+                if floating {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                        .onTapGesture { sidebar.closeOverlay() }
+                        .transition(.opacity)
+                    sidebarList
+                        .frame(width: sidebarWidth)
+                        .background(.regularMaterial)
+                        .shadow(color: .black.opacity(0.18), radius: 16, x: 4)
+                        .transition(.move(edge: .leading))
+                }
             }
-            .splitViewStyle(portrait: portrait)
-            .onChange(of: portrait) { applyOrientation($0) }
-            // 视频全屏时把侧栏收起，让画面真正铺满整个窗口。
-            .onReceive(FullscreenCoordinator.shared.$isFullscreen) { fullscreen in
-                if fullscreen { visibility = .detailOnly } else { visibility = isPortrait ? .detailOnly : .all }
+            .environmentObject(sidebar)
+            .onAppear { sidebar.isPortrait = portrait }
+            .onChange(of: portrait) { newValue in
+                sidebar.isPortrait = newValue
+                sidebar.overlayOpen = false
             }
+            .animation(.easeInOut(duration: 0.25), value: docked)
         }
     }
 
-    private func applyOrientation(_ portrait: Bool) {
-        guard isPortrait != portrait else { return }
-        isPortrait = portrait
-        visibility = portrait ? .detailOnly : .all
+    private var sidebarList: some View {
+        VStack(spacing: 0) {
+            Text("Swiftlili").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
+            List(AppSection.allCases, selection: Binding<AppSection?>(
+                get: { selection },
+                set: { newValue in
+                    guard let newValue else { return }
+                    selection = newValue
+                    sidebar.closeOverlay()      // 竖屏下选完栏目就把浮着的侧栏收回去
+                }
+            )) { section in
+                Label(section.title, systemImage: section.symbol).tag(section)
+            }
+            .listStyle(.sidebar)
+        }
+    }
+}
+
+/// 导航栏左上角的侧栏按钮（只在 iPad 上有）。
+struct PadSidebarToggle: ToolbarContent {
+    @EnvironmentObject private var sidebar: PadSidebarState
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            Button { sidebar.toggle() } label: { Image(systemName: "sidebar.leading") }
+                .accessibilityLabel("侧栏")
+        }
     }
 }
 
@@ -127,6 +169,7 @@ struct SectionScreen: View {
         NavigationStack(path: $path) {
             content
                 .navigationDestination(for: Video.self) { VideoScreen(video: $0) }
+                .modifier(PadToolbarModifier())
         }
         #if DEBUG
         .onAppear {
@@ -154,13 +197,13 @@ struct SectionScreen: View {
     }
 }
 
-private extension View {
-    /// 竖屏：侧栏浮在内容上方（内容不动，`.prominentDetail`）；横屏：并排（内容让出位置，`.balanced`）。
-    @ViewBuilder func splitViewStyle(portrait: Bool) -> some View {
-        if portrait {
-            navigationSplitViewStyle(.prominentDetail)
+/// iPad 才有侧栏按钮；iPhone 用底部标签栏。
+private struct PadToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content.toolbar { PadSidebarToggle() }
         } else {
-            navigationSplitViewStyle(.balanced)
+            content
         }
     }
 }

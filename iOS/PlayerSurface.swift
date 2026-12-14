@@ -37,7 +37,25 @@ struct PlayerSurface: UIViewRepresentable {
     }
 }
 
-/// 请求设备方向（全屏时切横屏，退出时切回竖屏）。iPad 不强制。
+/// 方向策略。iPhone：只有视频详情页允许横屏，其它页面锁竖屏；iPad：所有页面都能旋转。
+@MainActor
+final class OrientationPolicy {
+    static let shared = OrientationPolicy()
+    private(set) var allowsLandscapeOnPhone = false
+
+    var mask: UIInterfaceOrientationMask {
+        if UIDevice.current.userInterfaceIdiom != .phone { return .all }
+        return allowsLandscapeOnPhone ? .allButUpsideDown : .portrait
+    }
+
+    func setPhoneLandscapeAllowed(_ allowed: Bool) {
+        guard allowsLandscapeOnPhone != allowed else { return }
+        allowsLandscapeOnPhone = allowed
+        StatusBarStyleCenter.shared.orientationPolicyChanged()
+    }
+}
+
+/// 请求界面方向（全屏时切横屏，退出时切回竖屏）。iPad 不强制。
 @MainActor
 enum OrientationRequest {
     static func landscape() { request(.landscape) }

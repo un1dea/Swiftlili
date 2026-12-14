@@ -70,6 +70,7 @@ final class VideoPageModel: ObservableObject {
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
             playback = state
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
+            if wantsFullscreen { state.isFullscreen = true }
             danmaku.start(cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.play()
         } catch is CancellationError {
@@ -86,6 +87,45 @@ final class VideoPageModel: ObservableObject {
         guard let playback, !playback.isFullscreen else { return }
         shouldResume = playback.isPlaying
         playback.pause()
+    }
+
+    // MARK: iPhone 方向：横握自动全屏，竖握自动退出（iPad 不做）
+
+    private var orientationObserver: NSObjectProtocol?
+    private var wantsFullscreen = false
+
+    func startOrientationTracking() {
+        guard UIDevice.current.userInterfaceIdiom == .phone, orientationObserver == nil else { return }
+        OrientationPolicy.shared.setPhoneLandscapeAllowed(true)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyDeviceOrientation() }
+        }
+        applyDeviceOrientation()
+    }
+
+    func stopOrientationTracking() {
+        guard let token = orientationObserver else { return }
+        NotificationCenter.default.removeObserver(token)
+        orientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        OrientationPolicy.shared.setPhoneLandscapeAllowed(false)
+        OrientationRequest.portrait()
+    }
+
+    private func applyDeviceOrientation() {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft, .landscapeRight: setAutoFullscreen(true)
+        case .portrait: setAutoFullscreen(false)
+        default: break      // 倒置 / 平放 / 未知：保持现状
+        }
+    }
+
+    private func setAutoFullscreen(_ value: Bool) {
+        wantsFullscreen = value
+        if let playback { if playback.isFullscreen != value { playback.isFullscreen = value } }
     }
 
     private func setFullscreen(_ fullscreen: Bool) {
@@ -105,6 +145,7 @@ final class VideoPageModel: ObservableObject {
         danmaku.stop()
         playback?.pause()
         if isFullscreen { setFullscreen(false) }
+        stopOrientationTracking()
         playback?.tearDown()
         playback = nil
         shouldResume = false
@@ -129,6 +170,7 @@ struct VideoScreen: View {
     @StateObject private var model: VideoPageModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dismiss) private var dismiss
+    @State private var windowSize = CGSize(width: 16, height: 9)
 
     init(video: Video) {
         self.video = video
@@ -137,7 +179,7 @@ struct VideoScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            playerArea
+            playerArea.layoutPriority(1)
             if !model.isFullscreen {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -160,9 +202,17 @@ struct VideoScreen: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .background(LightStatusBar())
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { windowSize = geo.size }
+                    .onChange(of: geo.size) { if $0.width > 0 { windowSize = $0 } }
+            }
+            .ignoresSafeArea()
+        )
         .task { await model.load() }
-        .onAppear { model.resume() }
-        .onDisappear { model.pause() }
+        .onAppear { model.resume(); model.startOrientationTracking() }
+        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
     }
 
     private var playerArea: some View {
@@ -185,7 +235,8 @@ struct VideoScreen: View {
                 .padding()
             }
         }
-        .aspectRatio(model.isFullscreen ? nil : model.aspectRatio, contentMode: .fit)
+        // 全屏时的比例 = 整个窗口的比例（不能传 nil：那会按内容的理想尺寸取比例，画面就缩在中间，长边铺不满）。
+        .aspectRatio(model.isFullscreen ? max(windowSize.width, 1) / max(windowSize.height, 1) : model.aspectRatio, contentMode: .fit)
         .frame(maxWidth: .infinity, maxHeight: model.isFullscreen ? .infinity : nil)
         .background(Color.black)
         // 播放器从状态栏下沿开始；状态栏那一条（安全区顶部）也涂黑。用 GeometryReader 读安全区，转屏后会自己更新。
@@ -314,6 +365,10 @@ final class StatusBarStyleCenter {
     private var style: UIStatusBarStyle = .default
     private var hidden = false
 
+    func orientationPolicyChanged() {
+        container?.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
     func setHidden(_ value: Bool) {
         hidden = value
         container?.isStatusBarHidden = value
@@ -361,7 +416,7 @@ final class StatusBarContainer: UIViewController {
     override var prefersStatusBarHidden: Bool { isStatusBarHidden }
     // 根控制器必须明确放行横屏，否则全屏播放时请求横屏会被它拒绝。
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        UIDevice.current.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
+        MainActor.assumeIsolated { OrientationPolicy.shared.mask }
     }
 }
 
