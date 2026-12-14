@@ -70,12 +70,67 @@ final class MobileCommentsModel: ObservableObject {
         }
     }
 
+    @Published var isSubmitting = false
+
+    func post(message text: String, replyingTo target: Comment?) async -> Bool {
+        guard let subject, !isSubmitting else { return false }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            try await vm.postComment(subject: subject, message: text, replyingTo: target)
+            if target == nil, let inserted = vm.comments.first, !items.contains(where: { $0.id == inserted.id }) {
+                items.insert(inserted, at: 0)
+            } else {
+                let latest = Dictionary(uniqueKeysWithValues: vm.comments.map { ($0.id, $0) })
+                items = items.map { latest[$0.id] ?? $0 }
+            }
+            objectWillChange.send()
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    func delete(_ comment: Comment) async {
+        guard let subject else { return }
+        do {
+            try await vm.deleteComment(subject: subject, comment: comment)
+            if comment.root == 0 {
+                items.removeAll { $0.rpid == comment.rpid }
+            } else {
+                let latest = Dictionary(uniqueKeysWithValues: vm.comments.map { ($0.id, $0) })
+                items = items.map { item in
+                    if let updated = latest[item.id] { return updated }
+                    var copy = item
+                    if copy.rpid == comment.root {
+                        copy.replies.removeAll { $0.rpid == comment.rpid }
+                        copy.replyCount = max(0, copy.replyCount - 1)
+                    }
+                    return copy
+                }
+            }
+            objectWillChange.send()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     var errorText: String? { vm.errorMessage }
 }
 
 struct CommentsList: View {
     @ObservedObject var model: MobileCommentsModel
     let aid: Int64
+    let currentUserID: Int64?
+
+    @State private var composerRequest: ComposerRequest?
+    @State private var pendingDelete: Comment?
+
+    struct ComposerRequest: Identifiable {
+        let id = UUID()
+        let replyingTo: Comment?
+    }
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -91,18 +146,78 @@ struct CommentsList: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
 
+            // 发评论入口：点开半屏输入面板，避免内嵌滚动视图与键盘冲突。
+            Button {
+                if currentUserID == nil {
+                    model.message = "请先登录后再发表评论"
+                } else {
+                    composerRequest = ComposerRequest(replyingTo: nil)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.subheadline)
+                        .foregroundStyle(Color("AccentColor"))
+                    Text(currentUserID == nil ? "登录后发表评论…" : "发一条友善的评论…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.1), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+
             ForEach(model.items) { comment in
-                CommentRowView(model: model, comment: comment)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .onAppear {
-                        if comment.id == model.items.last?.id { Task { await model.loadMore() } }
+                CommentRowView(
+                    model: model,
+                    comment: comment,
+                    currentUserID: currentUserID,
+                    onReply: { target in
+                        if currentUserID == nil {
+                            model.message = "请先登录后再回复评论"
+                        } else {
+                            composerRequest = ComposerRequest(replyingTo: target)
+                        }
+                    },
+                    onDelete: { target in
+                        pendingDelete = target
                     }
+                )
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .onAppear {
+                    if comment.id == model.items.last?.id { Task { await model.loadMore() } }
+                }
                 Divider().padding(.leading, 64)
             }
             footer
         }
         .task { await model.load(aid: aid) }
-        .alert("提示", isPresented: Binding(get: { model.message != nil && !model.items.isEmpty },
+        .sheet(item: $composerRequest) { req in
+            CommentComposerSheet(
+                replyingTo: req.replyingTo,
+                isSubmitting: model.isSubmitting
+            ) { text in
+                await model.post(message: text, replyingTo: req.replyingTo)
+            }
+            .presentationDetents([.height(230), .medium])
+            .presentationDragIndicator(.visible)
+        }
+        .alert("删除评论", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            Button("删除", role: .destructive) {
+                if let target = pendingDelete {
+                    pendingDelete = nil
+                    Task { await model.delete(target) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("确定要删除这条评论吗？")
+        }
+        .alert("提示", isPresented: Binding(get: { model.message != nil },
                                           set: { if !$0 { model.message = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(model.message ?? "") }
@@ -129,7 +244,15 @@ struct CommentsList: View {
 struct CommentRowView: View {
     @ObservedObject var model: MobileCommentsModel
     let comment: Comment
+    let currentUserID: Int64?
+    let onReply: (Comment) -> Void
+    let onDelete: (Comment) -> Void
     @State private var showAllReplies = false
+
+    private var isOwnComment: Bool {
+        guard let currentUserID else { return false }
+        return String(currentUserID) == comment.member.mid
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -142,6 +265,21 @@ struct CommentRowView: View {
                 HStack(spacing: 16) {
                     Text(timeText).font(.caption).foregroundStyle(.tertiary)
                     Spacer()
+                    if isOwnComment {
+                        Button { onDelete(comment) } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除评论")
+                    }
+                    Button { onReply(comment) } label: {
+                        Label("回复", systemImage: "bubble.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                     Button { Task { await model.like(comment) } } label: {
                         Label(comment.like > 0 ? Formatters.count(comment.like) : "赞",
                               systemImage: comment.action == 1 ? "hand.thumbsup.fill" : "hand.thumbsup")
@@ -172,13 +310,29 @@ struct CommentRowView: View {
     }
 
     private var repliesBox: some View {
-        let shown = showAllReplies ? model.replies(comment) : Array(comment.replies.prefix(3))
+        let shown = showAllReplies ? model.replies(comment) : Array(model.replies(comment).prefix(3))
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(shown) { reply in
-                (Text(reply.member.uname).font(.footnote.weight(.semibold)).foregroundColor(Color("AccentColor"))
-                 + Text("：").font(.footnote)
-                 + Text(reply.content.message).font(.footnote))
-                    .fixedSize(horizontal: false, vertical: true)
+                let isOwnReply = currentUserID.map { String($0) == reply.member.mid } ?? false
+                Button { onReply(reply) } label: {
+                    (Text(reply.member.uname).font(.footnote.weight(.semibold)).foregroundColor(Color("AccentColor"))
+                     + Text("：").font(.footnote).foregroundColor(.primary)
+                     + Text(reply.content.message).font(.footnote).foregroundColor(.primary))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button { onReply(reply) } label: {
+                        Label("回复", systemImage: "bubble.right")
+                    }
+                    if isOwnReply {
+                        Button(role: .destructive) { onDelete(reply) } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
             }
             if model.isLoadingReplies(comment) {
                 ProgressView().controlSize(.small)
@@ -194,6 +348,77 @@ struct CommentRowView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// 发表评论 / 回复评论的输入面板。
+private struct CommentComposerSheet: View {
+    let replyingTo: Comment?
+    let isSubmitting: Bool
+    let onSubmit: (String) async -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var isFocused: Bool
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                if let target = replyingTo {
+                    HStack(spacing: 6) {
+                        Text("回复 @\(target.member.uname)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color("AccentColor"))
+                        Text(target.content.message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                TextField(
+                    replyingTo == nil ? "发一条友善的评论…" : "回复 @\(replyingTo!.member.uname)…",
+                    text: $text,
+                    axis: .vertical
+                )
+                .lineLimit(3...6)
+                .focused($isFocused)
+                .padding(12)
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            .navigationTitle(replyingTo == nil ? "发表评论" : "回复评论")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task {
+                            if await onSubmit(text) {
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if isSubmitting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("发送").fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(trimmed.isEmpty || isSubmitting)
+                }
+            }
+            .onAppear { isFocused = true }
+        }
     }
 }
 

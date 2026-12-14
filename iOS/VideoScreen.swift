@@ -24,6 +24,14 @@ final class VideoPageModel: ObservableObject {
     @Published var relatedFailed = false
     @Published var errorMessage: String?
     @Published var isPreparing = false
+    @Published private(set) var isLiked = false
+    @Published private(set) var isFavorited = false
+    @Published private(set) var userCoinCount = 0
+    @Published private(set) var likeCount = 0
+    @Published private(set) var coinCount = 0
+    @Published private(set) var favoriteCount = 0
+    @Published private(set) var shareCount = 0
+    @Published var isPerformingAction = false
     private var statusObserver: AnyCancellable?
 
     init(bvid: String) {
@@ -45,6 +53,11 @@ final class VideoPageModel: ObservableObject {
                 throw APIError.server(code: response.code, message: response.message)
             }
             detail = data
+            likeCount = data.stat.like
+            coinCount = data.stat.coin
+            favoriteCount = data.stat.favorite
+            shareCount = data.stat.share
+            Task { await loadInteractionState() }
             Task { await loadRelated() }
             await play(pageIndex: 0)
         } catch is CancellationError {
@@ -174,6 +187,147 @@ final class VideoPageModel: ObservableObject {
         shouldResume = false
     }
 
+    // MARK: 互动（点赞 / 投币 / 收藏 / 一键三连）
+
+    func loadInteractionState() async {
+        guard let aid = detail?.aid else { return }
+        guard let relation = try? await fetchRelation(aid: aid) else { return }
+        apply(relation)
+    }
+
+    func toggleLike() async throws -> Bool {
+        guard let aid = detail?.aid else { throw APIError.invalidResponse }
+        let csrf = try await AuthService.shared.authenticatedCSRFToken()
+        let relation = try await fetchRelation(aid: aid)
+        let newValue = !relation.like
+        let response = try await APIClient.shared.send(LikeVideoEndpoint(aid: aid, isLike: newValue, csrf: csrf))
+        guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+        isLiked = newValue
+        likeCount = max(0, likeCount + (newValue ? 1 : -1))
+        return newValue
+    }
+
+    func addCoins(_ count: Int) async throws {
+        guard count == 1 || count == 2 else { throw APIError.server(code: -1, message: "投币数量无效") }
+        guard let aid = detail?.aid else { throw APIError.invalidResponse }
+        let csrf = try await AuthService.shared.authenticatedCSRFToken()
+        let response = try await APIClient.shared.send(CoinVideoEndpoint(aid: aid, count: count, csrf: csrf))
+        guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+        userCoinCount += count
+        coinCount += count
+        if let relation = try? await fetchRelation(aid: aid) { apply(relation) }
+    }
+
+    func toggleFavorite(user: AuthenticatedUser) async throws -> Bool {
+        guard let aid = detail?.aid else { throw APIError.invalidResponse }
+        let csrf = try await AuthService.shared.authenticatedCSRFToken()
+        let foldersResponse = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id, rid: aid))
+        guard foldersResponse.code == 0, let folders = foldersResponse.data?.list else {
+            throw APIError.server(code: foldersResponse.code, message: foldersResponse.message)
+        }
+        let selectedFolderIDs = folders.filter { $0.favState == 1 }.map(\.id)
+        if !selectedFolderIDs.isEmpty {
+            let response = try await APIClient.shared.send(
+                RemoveFromFavoriteFoldersEndpoint(aid: aid, folderIDs: selectedFolderIDs, csrf: csrf)
+            )
+            guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+            isFavorited = false
+            favoriteCount = max(0, favoriteCount - 1)
+        } else {
+            guard let folder = folders.first else {
+                throw APIError.server(code: -1, message: "没有可用的收藏夹")
+            }
+            let response = try await APIClient.shared.send(
+                AddToFavoriteEndpoint(aid: aid, folderID: folder.id, csrf: csrf)
+            )
+            guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+            isFavorited = true
+            favoriteCount += 1
+        }
+        return isFavorited
+    }
+
+    /// 一键三连：只补齐未完成的（点赞 + 投币 2 枚/不足退 1 枚 + 收藏），三步互相独立。
+    func tripleAction(user: AuthenticatedUser) async throws -> String {
+        guard let aid = detail?.aid else { throw APIError.invalidResponse }
+        let csrf = try await AuthService.shared.authenticatedCSRFToken()
+        let relation = try? await fetchRelation(aid: aid)
+
+        var liked = false
+        var coined = false
+        var favorited = false
+        var errors: [String] = []
+
+        if relation?.like != true {
+            do {
+                let response = try await APIClient.shared.send(LikeVideoEndpoint(aid: aid, isLike: true, csrf: csrf))
+                guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+                isLiked = true
+                likeCount += 1
+                liked = true
+            } catch {
+                errors.append("点赞失败：\(error.localizedDescription)")
+            }
+        }
+
+        if (relation?.coin ?? 0) == 0 {
+            let balance = try? await APIClient.shared.send(CurrentUserEndpoint()).data?.money
+            if let balance, balance <= 0 {
+                errors.append("投币失败：硬币不足")
+            } else {
+                for attempt in [2, 1] {
+                    if let balance, balance < Double(attempt) { continue }
+                    do {
+                        try await addCoins(attempt)
+                        coined = true
+                        break
+                    } catch {
+                        if attempt == 1 { errors.append("投币失败：\(error.localizedDescription)") }
+                    }
+                }
+                if !coined, balance == nil {
+                    errors.append("投币失败：无法确认硬币余额")
+                }
+            }
+        }
+
+        if relation?.favorite != true {
+            do {
+                _ = try await toggleFavorite(user: user)
+                favorited = true
+            } catch {
+                errors.append("收藏失败：\(error.localizedDescription)")
+            }
+        }
+
+        if let latest = try? await fetchRelation(aid: aid) { apply(latest) }
+
+        var parts: [String] = []
+        if liked { parts.append("已点赞") }
+        if coined { parts.append("已投币") }
+        if favorited { parts.append("已收藏") }
+        if parts.isEmpty, errors.isEmpty { return "已经三连过了" }
+        var text = parts.joined(separator: "、")
+        if !errors.isEmpty {
+            text += text.isEmpty ? errors.joined(separator: "；") : "（\(errors.joined(separator: "；"))）"
+        }
+        return text
+    }
+
+    private func fetchRelation(aid: Int64) async throws -> VideoRelationPayload {
+        let response = try await APIClient.shared.send(VideoRelationEndpoint(aid: aid))
+        guard response.code == 0, let relation = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        return relation
+    }
+
+    private func apply(_ relation: VideoRelationPayload) {
+        isLiked = relation.like
+        isFavorited = relation.favorite
+        userCoinCount = relation.coin
+    }
+
     /// 取流要带会话 Cookie（登录态下是高码率流，服务端会校验）。只带 bilibili 域，且值里有逗号就不带。
     private static func streamHeaders() -> [String: String] {
         let cookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.domain.hasSuffix("bilibili.com") }
@@ -191,6 +345,7 @@ final class VideoPageModel: ObservableObject {
 struct VideoScreen: View {
     let video: Video
     @StateObject private var model: VideoPageModel
+    @EnvironmentObject private var session: SessionModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dismiss) private var dismiss
 
@@ -207,6 +362,9 @@ struct VideoScreen: View {
     @State private var safeTop: CGFloat = 0
     @Environment(\.openVideo) private var openVideo
     @State private var safeBottom: CGFloat = 0
+    @State private var showCoinDialog = false
+    @State private var toastText: String?
+    @State private var toastTask: Task<Void, Never>?
 
     /// 播放器、详情、右栏是**同一棵视图里的几层**，各自按"普通 / 全屏"两套矩形摆放：
     /// 进出全屏时只有矩形在变，播放器从原位置放大并位移到整个屏幕（系统相册 / 视频类 App 的做法），
@@ -255,15 +413,49 @@ struct VideoScreen: View {
                     .frame(width: pw, height: ph)
                     .clipped()
                     .offset(y: top)
+
+                // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）。
+                if let toastText {
+                    Text(toastText)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.78), in: Capsule())
+                        .frame(width: W, height: H, alignment: .bottom)
+                        .padding(.bottom, (UIDevice.current.userInterfaceIdiom == .phone ? 96 : 36) + safeBottom)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
             .frame(width: W, height: H, alignment: .topLeading)
             .animation(.easeInOut(duration: 0.35), value: full)
             .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
+            .animation(.easeInOut(duration: 0.2), value: toastText)
             .onAppear { refreshInsets() }
             .onChange(of: geo.size) { _ in refreshInsets() }
         }
         // 版面自己按安全区算（上面 `safeTop`），所以整体忽略系统安全区。
         .ignoresSafeArea()
+        .confirmationDialog(
+            model.userCoinCount > 0 ? "已投 \(model.userCoinCount) 枚硬币，继续投币" : "投币支持一下",
+            isPresented: $showCoinDialog,
+            titleVisibility: .visible
+        ) {
+            Button("投 1 枚硬币") {
+                performAction { _ in
+                    try await model.addCoins(1)
+                    return "已投 1 枚硬币"
+                }
+            }
+            Button("投 2 枚硬币") {
+                performAction { _ in
+                    try await model.addCoins(2)
+                    return "已投 2 枚硬币"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
         .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
         .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
         .navigationBarBackButtonHidden(true)
@@ -285,10 +477,138 @@ struct VideoScreen: View {
     private var infoBlock: some View {
         VStack(alignment: .leading, spacing: 14) {
             info
+            actionBar
             if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
             if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
                 ExpandableText(text: desc, lineLimit: 3)
             }
+        }
+    }
+
+    private var shareURL: URL {
+        URL(string: "https://www.bilibili.com/video/\(video.bvid)")!
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            LikeTripleButton(
+                isLiked: model.isLiked,
+                countText: model.likeCount > 0 ? Formatters.count(model.likeCount) : "点赞",
+                isDisabled: model.isPerformingAction || model.detail == nil,
+                onTap: {
+                    performAction { _ in
+                        let liked = try await model.toggleLike()
+                        return liked ? "已点赞" : "已取消点赞"
+                    }
+                },
+                onTriple: {
+                    performAction { user in
+                        try await model.tripleAction(user: user)
+                    }
+                }
+            )
+            .frame(maxWidth: .infinity)
+
+            actionItem(
+                icon: model.userCoinCount > 0 ? "b.circle.fill" : "b.circle",
+                label: model.coinCount > 0 ? Formatters.count(model.coinCount) : "投币",
+                active: model.userCoinCount > 0
+            ) {
+                guard session.user != nil else {
+                    showToast("请先登录后再投币")
+                    return
+                }
+                showCoinDialog = true
+            }
+
+            actionItem(
+                icon: model.isFavorited ? "star.fill" : "star",
+                label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
+                active: model.isFavorited
+            ) {
+                performAction { user in
+                    let favorited = try await model.toggleFavorite(user: user)
+                    return favorited ? "已添加到收藏" : "已取消收藏"
+                }
+            }
+
+            ShareLink(
+                item: shareURL,
+                subject: Text(model.detail?.title ?? video.title),
+                message: Text(model.detail?.title ?? video.title)
+            ) {
+                VStack(spacing: 4) {
+                    Image(systemName: "arrowshape.turn.up.right")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(height: 24)
+                    Text(model.shareCount > 0 ? Formatters.count(model.shareCount) : "转发")
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            actionItem(
+                icon: (model.isLiked && model.userCoinCount > 0 && model.isFavorited) ? "sparkles" : "sparkles",
+                label: "三连",
+                active: model.isLiked && model.userCoinCount > 0 && model.isFavorited
+            ) {
+                performAction { user in
+                    try await model.tripleAction(user: user)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .disabled(model.detail == nil)
+    }
+
+    private func actionItem(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(height: 24)
+                Text(label)
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+            }
+            .foregroundStyle(active ? Color("AccentColor") : .secondary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isPerformingAction)
+    }
+
+    private func performAction(_ work: @escaping (AuthenticatedUser) async throws -> String) {
+        guard let user = session.user else {
+            showToast("请先登录后再操作")
+            return
+        }
+        guard !model.isPerformingAction else { return }
+        model.isPerformingAction = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            defer { model.isPerformingAction = false }
+            do {
+                let message = try await work(user)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showToast(message)
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func showToast(_ text: String) {
+        toastTask?.cancel()
+        toastText = text
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            if !Task.isCancelled { toastText = nil }
         }
     }
 
@@ -320,7 +640,7 @@ struct VideoScreen: View {
             ScrollView {
                 Group {
                     if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, aid: aid)
+                        CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(30)
                     }
@@ -355,7 +675,7 @@ struct VideoScreen: View {
             ScrollView {
                 Group {
                     if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, aid: aid)
+                        CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(30)
                     }
@@ -654,5 +974,69 @@ struct ExpandableText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 点赞按钮：短按点赞/取消点赞，长按 0.75 秒蓄力触发一键三连（带圆环进度动效）。
+private struct LikeTripleButton: View {
+    let isLiked: Bool
+    let countText: String
+    let isDisabled: Bool
+    let onTap: () -> Void
+    let onTriple: () -> Void
+
+    @State private var isPressing = false
+    @State private var progress: CGFloat = 0
+    @State private var holdTask: Task<Void, Never>?
+    @State private var triggeredTriple = false
+
+    private let holdDuration: Double = 0.75
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                if progress > 0 {
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(Color("AccentColor"), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 30, height: 30)
+                }
+                Image(systemName: isLiked || isPressing ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    .font(.system(size: 19, weight: .medium))
+                    .scaleEffect(isPressing ? 1.15 : 1.0)
+                    .frame(height: 24)
+            }
+            Text(isPressing ? "长按三连" : countText)
+                .font(.caption2.monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundStyle(isLiked || isPressing ? Color("AccentColor") : .secondary)
+        .contentShape(Rectangle())
+        .opacity(isDisabled ? 0.5 : 1)
+        .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 30, pressing: { pressing in
+            guard !isDisabled else { return }
+            if pressing {
+                triggeredTriple = false
+                isPressing = true
+                withAnimation(.linear(duration: holdDuration)) { progress = 1 }
+            } else {
+                isPressing = false
+                withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
+            }
+        }, perform: {
+            guard !isDisabled else { return }
+            triggeredTriple = true
+            isPressing = false
+            progress = 0
+            onTriple()
+        })
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                guard !isDisabled, !triggeredTriple else { return }
+                onTap()
+            }
+        )
+        .accessibilityLabel(isLiked ? "取消点赞，长按一键三连" : "点赞，长按一键三连")
     }
 }
