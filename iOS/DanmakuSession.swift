@@ -53,6 +53,13 @@ final class DanmakuSession: ObservableObject {
             MainActor.assumeIsolated { self?.ensureLoaded(around: time.seconds.finiteOrZero) }
         }
         ensureLoaded(around: 0)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-debugSpecial") {
+            // 调试：注入一条高级弹幕（0.2,0.3 → 0.7,0.6，旋转 -15°，存活 30 秒）。
+            merge([DanmakuMessage(id: 9_000_001, time: 1, text: "[0.2,0.3,\"1-0.6\",30,\"高级弹幕测试\",-15,0,0.7,0.6,6000,0,1,\"\",1]",
+                                  color: 0xFFD302, mode: 7, pool: 0, weight: 0, attr: 0)])
+        }
+        #endif
     }
 
     func stop() {
@@ -110,9 +117,11 @@ final class DanmakuSession: ObservableObject {
         let known = Set(all.map(\.id))
         all.append(contentsOf: new.filter { !known.contains($0.id) })
         all.sort { $0.time < $1.time }
-        // 这一版只画滚动 / 顶部 / 底部弹幕；高级弹幕、字幕池、特殊池先不显示。
-        let settings = DanmakuFilterSettings(allowsAdvanced: false, allowsSubtitle: false, allowsSpecial: false)
-        canvas.messages = DanmakuFilter.apply(settings, to: all)
+        // 滚动 / 顶部 / 底部走画布；高级弹幕（mode 7）单独一层；代码 / BAS 弹幕（8、9）不支持。
+        let settings = DanmakuFilterSettings(allowsAdvanced: true, allowsSubtitle: false, allowsSpecial: true)
+        let filtered = DanmakuFilter.apply(settings, to: all)
+        canvas.messages = filtered.filter { !DanmakuMode.isAdvanced($0.mode) }
+        canvas.specialMessages = filtered.filter { $0.mode == 7 }
     }
 }
 

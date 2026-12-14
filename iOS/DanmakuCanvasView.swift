@@ -40,6 +40,9 @@ final class DanmakuCanvasView: UIView {
     }
 
     private var items: [Item] = []
+    private lazy var special = SpecialDanmakuLayer(host: layer)
+    /// 高级弹幕（mode 7）：单独一层，每帧按视频时间算位置。
+    var specialMessages: [DanmakuMessage] = [] { didSet { special.setMessages(specialMessages) } }
     private var displayLink: CADisplayLink?
     private var nextIndex = 0
     private var lastTime = 0.0
@@ -103,10 +106,15 @@ final class DanmakuCanvasView: UIView {
         }
         lastTime = now
         place(at: now)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        special.update(at: now, bounds: bounds, fontScale: fontScale)
+        CATransaction.commit()
     }
 
     private func rebuild(at now: Double) {
         needsReset = false
+        special.clear()
         items.forEach { $0.layer.removeFromSuperlayer() }
         items.removeAll()
         nextIndex = firstIndex(after: now)
