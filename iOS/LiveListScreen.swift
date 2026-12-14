@@ -97,6 +97,8 @@ struct LiveListScreen: View {
                 }
                 .padding(.horizontal, 14)
             }
+            // 与全局规则一致：上一层悬浮控件到这一行 10pt，这一行到网格 10pt（网格自带 8pt，再补 2pt）。
+            .padding(.top, 10).padding(.bottom, 2)
             VideoGridView(videos: model.rooms.map(MobileLiveModel.card(for:))) { video in
                 if let room = model.rooms.first(where: { $0.roomID == video.liveRoomID }) {
                     Task { await model.loadMoreIfNeeded(current: room) }
@@ -125,7 +127,13 @@ struct PopularLiveScreen: View {
     @StateObject private var live = MobileLiveModel.shared
     @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
-    @State private var tabIndex = 0
+    @State private var tabIndex: Int = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-debugLiveTab") ? 1 : 0
+        #else
+        0
+        #endif
+    }()
     @StateObject private var progress = PagerProgress()
 
     var body: some View {

@@ -401,12 +401,14 @@ private struct ProfileView: View {
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.primary)
-                .frame(minHeight: 44)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("筛选")
         }
         .padding(.horizontal, 14)
+        // 行内文字上下各约 10pt 空隙：和其它页「控件到内容 10pt」一致（网格自带的 8pt 已计入）。
+        .padding(.bottom, -6)
     }
 
     private var historyFilterStrip: some View {
