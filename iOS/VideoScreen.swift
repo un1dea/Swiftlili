@@ -193,7 +193,6 @@ struct VideoScreen: View {
     @StateObject private var model: VideoPageModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dismiss) private var dismiss
-    @State private var windowSize = CGSize(width: 16, height: 9)
 
     init(video: Video) {
         self.video = video
@@ -204,30 +203,46 @@ struct VideoScreen: View {
     /// 按**可用宽度**决定（layout.md：依据可用空间，而不是设备或方向）：够宽才放右栏，
     /// 否则右栏会把画面挤得很窄。iPad 横屏时视频页会收起侧栏，腾出整块窗口宽度。
     private static let sidePaneMinWidth: CGFloat = 960
-    private var usesSidePane: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && windowSize.width >= Self.sidePaneMinWidth && !model.isFullscreen
-    }
-    private var sidePaneWidth: CGFloat { min(420, max(340, windowSize.width * 0.32)) }
 
+    @State private var safeTop: CGFloat = 0
+    @State private var safeBottom: CGFloat = 0
+
+    /// 播放器、详情、右栏是**同一棵视图里的几层**，各自按"普通 / 全屏"两套矩形摆放：
+    /// 进出全屏时只有矩形在变，播放器从原位置放大并位移到整个屏幕（系统相册 / 视频类 App 的做法），
+    /// 而不是换一棵视图树。
     var body: some View {
-        Group {
-            if usesSidePane {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        playerArea.layoutPriority(1)
+        GeometryReader { geo in
+            let full = model.isFullscreen
+            let W = geo.size.width, H = geo.size.height
+            let side = UIDevice.current.userInterfaceIdiom == .pad && W >= Self.sidePaneMinWidth
+            let paneW = side ? min(420, max(340, W * 0.32)) : 0
+            let top = full ? 0 : safeTop
+            let pw = full ? W : W - paneW
+            let ph = full ? H : pw / max(model.aspectRatio, 0.1)
+            let phoneTabBar: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0
+            let belowH = max(0, H - top - ph)
+
+            ZStack(alignment: .topLeading) {
+                Color(.systemBackground)
+
+                // 状态栏（刘海 / 灵动岛）那一条也涂黑：播放器顶在它的下沿。
+                Color.black.frame(width: pw, height: top + ph)
+
+                // 详情 / 评论：全屏时淡出。
+                Group {
+                    if side {
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
-                    }
-                    VStack(spacing: 0) {
-                        tabPicker.padding(.horizontal, 16).padding(.vertical, 10)
-                        ScrollView { tabContent }
-                    }
-                    .frame(width: sidePaneWidth)
-                    .background(Color(.secondarySystemGroupedBackground))
-                }
-            } else {
-                VStack(spacing: 0) {
-                    playerArea.layoutPriority(1)
-                    if !model.isFullscreen {
+                            .frame(width: pw, height: belowH)
+                            .offset(y: top + ph)
+                        VStack(spacing: 0) {
+                            tabPicker.padding(.horizontal, 16).padding(.vertical, 10)
+                            ScrollView { tabContent }
+                        }
+                        .padding(.top, safeTop)
+                        .frame(width: paneW, height: H)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .offset(x: pw)
+                    } else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                                 infoBlock.padding(16).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
@@ -238,26 +253,34 @@ struct VideoScreen: View {
                                         .frame(maxWidth: .infinity).background(Color(.systemBackground))
                                 }
                             }
+                            Color.clear.frame(height: phoneTabBar + safeBottom)
                         }
+                        .frame(width: W, height: belowH)
+                        .offset(y: top + ph)
                     }
                 }
+                .opacity(full ? 0 : 1)
+                .allowsHitTesting(!full)
+
+                // 播放器：位置和大小随全屏变化（动画）。
+                playerContent
+                    .frame(width: pw, height: ph)
+                    .clipped()
+                    .offset(y: top)
             }
+            .frame(width: W, height: H, alignment: .topLeading)
+            .animation(.easeInOut(duration: 0.35), value: full)
+            .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
+            .onAppear { refreshInsets() }
+            .onChange(of: geo.size) { _ in refreshInsets() }
         }
-        // 画面顶在状态栏下沿，状态栏压在黑色上（文字浅色由 `LightStatusBar` 负责）；页面本身跟随设备外观。
-        .ignoresSafeArea(.container, edges: model.isFullscreen ? .all : [])
+        // 版面自己按安全区算（上面 `safeTop`），所以整体忽略系统安全区。
+        .ignoresSafeArea()
         .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
         .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .background(LightStatusBar())
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { windowSize = geo.size }
-                    .onChange(of: geo.size) { if $0.width > 0 { windowSize = $0 } }
-            }
-            .ignoresSafeArea()
-        )
         .task { await model.load() }
         .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
@@ -300,7 +323,15 @@ struct VideoScreen: View {
         }
     }
 
-    private var playerArea: some View {
+    /// 进全屏后状态栏隐藏，窗口的安全区会变成 0：只在非全屏时更新缓存。
+    private func refreshInsets() {
+        guard !model.isFullscreen,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
+        safeTop = window.safeAreaInsets.top
+        safeBottom = window.safeAreaInsets.bottom
+    }
+
+    private var playerContent: some View {
         ZStack {
             Color.black
             if let playback = model.playback {
@@ -320,18 +351,6 @@ struct VideoScreen: View {
                 .padding()
             }
         }
-        // 全屏时的比例 = 整个窗口的比例（不能传 nil：那会按内容的理想尺寸取比例，画面就缩在中间，长边铺不满）。
-        .aspectRatio(model.isFullscreen ? max(windowSize.width, 1) / max(windowSize.height, 1) : model.aspectRatio, contentMode: .fit)
-        .frame(maxWidth: .infinity, maxHeight: model.isFullscreen ? .infinity : nil)
-        .background(Color.black)
-        // 播放器从状态栏下沿开始；状态栏那一条（安全区顶部）也涂黑。用 GeometryReader 读安全区，转屏后会自己更新。
-        .background(alignment: .top) {
-            GeometryReader { geo in
-                Color.black.frame(height: geo.safeAreaInsets.top).offset(y: -geo.safeAreaInsets.top)
-            }
-            .frame(height: 0)
-        }
-        .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
     }
 
     private var info: some View {
