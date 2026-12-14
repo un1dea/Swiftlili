@@ -152,7 +152,6 @@ struct VideoScreen: View {
         }
         .aspectRatio(model.aspectRatio, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .frame(maxHeight: sizeClass == .regular ? 640 : nil)
         .background(Color.black)
         .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
         .overlay(alignment: .topLeading) { backButton }
