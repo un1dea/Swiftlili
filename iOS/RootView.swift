@@ -120,7 +120,12 @@ struct PadRoot: View {
                 }
             }
             .environmentObject(sidebar)
-            .onAppear { sidebar.isPortrait = portrait }
+            .onAppear {
+                sidebar.isPortrait = portrait
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-debugSidebar") { sidebar.overlayOpen = true }
+                #endif
+            }
             .onChange(of: portrait) { newValue in
                 sidebar.isPortrait = newValue
                 sidebar.overlayOpen = false
@@ -129,22 +134,39 @@ struct PadRoot: View {
         }
     }
 
+    /// 自绘的侧栏：像系统侧栏那样——无卡片、圆角整行高亮、背景是侧栏底色。
+    /// （`List(.sidebar)` 脱离 `NavigationSplitView` 后会画成"分组卡片"。）
     private var sidebarList: some View {
-        VStack(spacing: 0) {
-            Text("Swiftlili").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
-            List(AppSection.allCases, selection: Binding<AppSection?>(
-                get: { selection },
-                set: { newValue in
-                    guard let newValue else { return }
-                    selection = newValue
-                    sidebar.closeOverlay()      // 竖屏下选完栏目就把浮着的侧栏收回去
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Swiftlili")
+                    .font(.title2.weight(.bold))
+                    .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
+                ForEach(AppSection.allCases) { section in
+                    let selected = section == selection
+                    Button {
+                        selection = section
+                        sidebar.closeOverlay()      // 竖屏下选完栏目就把浮着的侧栏收回去
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: section.symbol).frame(width: 24)
+                            Text(section.title)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.body)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .padding(.horizontal, 12).frame(height: 44)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(selected ? Color.accentColor : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            )) { section in
-                Label(section.title, systemImage: section.symbol).tag(section)
             }
-            .listStyle(.sidebar)
+            .padding(.horizontal, 12)
         }
+        .background(Color(.secondarySystemBackground).ignoresSafeArea())
     }
 }
 
