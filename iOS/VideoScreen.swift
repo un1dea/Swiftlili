@@ -205,6 +205,7 @@ struct VideoScreen: View {
     private static let sidePaneMinWidth: CGFloat = 960
 
     @State private var safeTop: CGFloat = 0
+    @State private var tabForward = true
     @State private var safeBottom: CGFloat = 0
 
     /// 播放器、详情、右栏是**同一棵视图里的几层**，各自按"普通 / 全屏"两套矩形摆放：
@@ -282,6 +283,14 @@ struct VideoScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .background(LightStatusBar())
         .task { await model.load() }
+        #if DEBUG
+        .onAppear {
+            // 调试：`-debugSwipeTab` —— 8 秒后用与滑动手势相同的入口切到评论，再 4 秒后切回。
+            guard ProcessInfo.processInfo.arguments.contains("-debugSwipeTab") else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { tabSwipeHandler(true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { tabSwipeHandler(false) }
+        }
+        #endif
         .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
     }
@@ -291,13 +300,13 @@ struct VideoScreen: View {
             info
             if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
             if let desc = model.detail?.desc, !desc.isEmpty, desc != "-" {
-                Text(desc).font(.callout).foregroundStyle(.secondary)
+                ExpandableText(text: desc, lineLimit: 3)
             }
         }
     }
 
     private var tabPicker: some View {
-        Picker("内容", selection: $model.sideTab) {
+        Picker("内容", selection: tabSelection) {
             Text("相关推荐").tag(VideoPageModel.SideTab.related)
             Text(commentsTitle).tag(VideoPageModel.SideTab.comments)
         }
@@ -309,7 +318,32 @@ struct VideoScreen: View {
         return count > 0 ? "评论 \(Formatters.count(count))" : "评论"
     }
 
+    /// 切换标签（点分段控件或左右滑动）：内容朝滑动方向推入。
+    private var tabSelection: Binding<VideoPageModel.SideTab> {
+        Binding(get: { model.sideTab }, set: { selectTab($0) })
+    }
+
+    private func selectTab(_ tab: VideoPageModel.SideTab) {
+        guard tab != model.sideTab else { return }
+        tabForward = tab == .comments
+        withAnimation(.easeInOut(duration: 0.25)) { model.sideTab = tab }
+    }
+
+    /// 横向滑动：向左滑 → 评论，向右滑 → 相关推荐。
+    private var tabSwipeHandler: (Bool) -> Void {
+        { toLeft in selectTab(toLeft ? .comments : .related) }
+    }
+
     @ViewBuilder private var tabContent: some View {
+        tabBody
+            .id(model.sideTab)
+            .horizontalSwipe(tabSwipeHandler)
+            .transition(.asymmetric(
+                insertion: .move(edge: tabForward ? .trailing : .leading).combined(with: .opacity),
+                removal: .move(edge: tabForward ? .leading : .trailing).combined(with: .opacity)))
+    }
+
+    @ViewBuilder private var tabBody: some View {
         switch model.sideTab {
         case .related:
             RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
@@ -559,4 +593,118 @@ final class FullscreenCoordinator: ObservableObject {
     private var immersiveHolders = 0
     func retainImmersive() { immersiveHolders += 1; videoPageActive = true }
     func releaseImmersive() { immersiveHolders = max(0, immersiveHolders - 1); videoPageActive = immersiveHolders > 0 }
+}
+
+/// 简介：默认最多 `lineLimit` 行，超出时末尾给"展开"，展开后可"收起"。
+/// 是否被截断用一份不限行数的隐藏文本量高度来判断（`Text` 不直接告诉你"是否被截断"）。
+struct ExpandableText: View {
+    let text: String
+    let lineLimit: Int
+    @State private var expanded = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var clippedHeight: CGFloat = 0
+
+    private var isTruncated: Bool { fullHeight > clippedHeight + 1 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text)
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(expanded ? nil : lineLimit)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(GeometryReader { geo in
+                    Color.clear.onAppear { clippedHeight = expanded ? clippedHeight : geo.size.height }
+                        .onChange(of: geo.size.height) { if !expanded { clippedHeight = $0 } }
+                })
+                .background(
+                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true).hidden()
+                        .background(GeometryReader { geo in
+                            Color.clear.onAppear { fullHeight = geo.size.height }
+                                .onChange(of: geo.size.height) { fullHeight = $0 }
+                        })
+                )
+            if isTruncated || expanded {
+                Button(expanded ? "收起" : "展开") {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(Color("AccentColor"))
+                .buttonStyle(.plain)
+                .frame(minHeight: 28)
+                .accessibilityLabel(expanded ? "收起简介" : "展开简介")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 横向滑动识别：挂一个 `UIPanGestureRecognizer`，**只在起手明显偏横向时才开始**，
+/// 所以不会和竖向滚动、列表里的点击抢（SwiftUI 的 `DragGesture` 在 `ScrollView` 里会被滚动手势取消）。
+extension View {
+    func horizontalSwipe(_ onSwipe: @escaping (_ toLeft: Bool) -> Void) -> some View {
+        background(HorizontalSwipeRecognizer(onSwipe: onSwipe))
+    }
+}
+
+struct HorizontalSwipeRecognizer: UIViewRepresentable {
+    let onSwipe: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = PassthroughView()
+        view.backgroundColor = .clear
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.onSwipe = onSwipe }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onSwipe: (Bool) -> Void = { _ in }
+        weak var attached: UIView?
+        private lazy var pan: UIPanGestureRecognizer = {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            recognizer.delegate = self
+            recognizer.cancelsTouchesInView = true
+            return recognizer
+        }()
+
+        /// 把识别器装到宿主 `ScrollView` 的 UIKit 视图上（背景视图的父级）。
+        func attach(to host: UIView?) {
+            guard let host, attached !== host else { return }
+            attached?.removeGestureRecognizer(pan)
+            host.addGestureRecognizer(pan)
+            attached = host
+        }
+
+        @objc private func handle(_ recognizer: UIPanGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            let t = recognizer.translation(in: recognizer.view)
+            guard abs(t.x) > 60 else { return }
+            onSwipe(t.x < 0)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y) * 1.6
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+
+    final class PassthroughView: UIView {
+        weak var coordinator: Coordinator?
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            // 沿父级往上找最近的 UIScrollView（SwiftUI 的 ScrollView 底层）。
+            var view: UIView? = superview
+            while let current = view, !(current is UIScrollView) { view = current.superview }
+            coordinator?.attach(to: view)
+        }
+    }
 }
