@@ -159,6 +159,8 @@ enum DebugCommands {
             controller.debugSetInspectorWidth(CGFloat(Double(arg) ?? 360))
         case "report":      // 把分栏状态写到 /tmp/swiftlili-layout.txt
             controller.debugReport()
+        case "login":       // 打开登录 sheet
+            state.isShowingLogin = true
         case "settings":
             controller.showSettings()
         case "refresh":

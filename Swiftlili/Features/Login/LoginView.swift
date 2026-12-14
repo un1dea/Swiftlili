@@ -10,89 +10,166 @@ struct LoginView: View {
     @StateObject private var viewModel = LoginViewModel()
     @StateObject private var sms = SMSLoginViewModel()
     @State private var mode: Mode = .qr
+    @FocusState private var focus: Field?
+    @Environment(\.dismiss) private var dismiss
     let onSuccess: (AuthenticatedUser) -> Void
 
+    private enum Field { case phone, code }
+
     var body: some View {
-        VStack(spacing: 16) {
-            Picker("", selection: $mode) {
+        VStack(spacing: 0) {
+            VStack(spacing: 4) {
+                Text("登录哔哩哔哩").font(.title2.weight(.semibold))
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+            }
+            .padding(.top, 28)
+
+            Picker("登录方式", selection: $mode) {
                 ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
+            .padding(.horizontal, 32).padding(.top, 20)
+            .disabled(sms.captcha != nil)
 
-            switch mode {
-            case .qr: qrBody
-            case .sms: smsBody
+            Group {
+                switch mode {
+                case .qr: qrBody
+                case .sms: smsBody
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 32)
+
+            HStack {
+                Button("取消") { cancel() }.keyboardShortcut(.cancelAction)
+                Spacer()
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
         }
-        .padding(32).frame(width: 360, height: 400)
+        .frame(width: 380, height: 440)
         .onAppear { viewModel.start(onSuccess: onSuccess) }
         .onDisappear { viewModel.stop(); sms.stop() }
         .onChange(of: mode) { value in
-            if value == .qr { viewModel.start(onSuccess: onSuccess) } else { viewModel.stop() }
+            if value == .qr { viewModel.start(onSuccess: onSuccess) } else { viewModel.stop(); focus = .phone }
         }
+    }
+
+    private var subtitle: String {
+        if sms.captcha != nil { return "完成安全验证后，将向你的手机发送验证码" }
+        return mode == .qr ? "使用哔哩哔哩 App 扫描二维码" : "未注册的手机号验证后将自动创建账号"
+    }
+
+    private func cancel() {
+        if sms.captcha != nil { sms.captchaFinished(nil) } else { onCancel() }
+    }
+
+    private func onCancel() {
+        // 登录窗口是 sheet：交给 AppState 关闭，这里只发通知。
+        NotificationCenter.default.post(name: .loginSheetCancelled, object: nil)
     }
 
     // MARK: 扫码
 
     private var qrBody: some View {
-        VStack(spacing: 18) {
-            Group {
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white)
                 if let content = viewModel.qrContent, let image = qrImage(content) {
-                    Image(nsImage: image).interpolation(.none).resizable().frame(width: 220, height: 220)
+                    Image(nsImage: image).interpolation(.none).resizable().padding(14)
+                        .opacity(isQRDimmed ? 0.12 : 1)
                 } else {
-                    ProgressView().frame(width: 220, height: 220)
+                    ProgressView()
+                }
+                if isQRDimmed {
+                    Button(isExpired ? "刷新二维码" : "重试") { viewModel.start(onSuccess: onSuccess) }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
                 }
             }
-            Text(viewModel.state.message).foregroundStyle(.secondary)
-            if case .expired = viewModel.state {
-                Button("刷新二维码") { viewModel.start(onSuccess: onSuccess) }.buttonStyle(.borderedProminent)
-            } else if case .failure = viewModel.state {
-                Button("重试") { viewModel.start(onSuccess: onSuccess) }.buttonStyle(.borderedProminent)
-            }
+            .frame(width: 200, height: 200)
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+            Label(viewModel.state.message, systemImage: statusSymbol)
+                .font(.callout).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxHeight: .infinity)
+    }
+
+    private var isExpired: Bool { if case .expired = viewModel.state { true } else { false } }
+    private var isQRDimmed: Bool {
+        if case .expired = viewModel.state { return true }
+        if case .failure = viewModel.state { return true }
+        return false
+    }
+    private var statusSymbol: String {
+        switch viewModel.state {
+        case .scanned, .success: "checkmark.circle.fill"
+        case .expired, .failure: "exclamationmark.circle"
+        default: "qrcode.viewfinder"
+        }
     }
 
     // MARK: 短信
 
     @ViewBuilder private var smsBody: some View {
         if let captcha = sms.captcha {
-            VStack(spacing: 10) {
-                Text("请完成安全验证").foregroundStyle(.secondary)
-                GeetestView(captcha: captcha) { sms.captchaFinished($0) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button("取消") { sms.captchaFinished(nil) }
-            }
+            GeetestView(captcha: captcha) { sms.captchaFinished($0) }
+                .padding(.top, 12)
         } else {
-            VStack(spacing: 14) {
-                HStack(spacing: 8) {
-                    Picker("", selection: $sms.cid) {
-                        ForEach(SMSLoginViewModel.countryCodes, id: \.code) { Text("+\($0.code)  \($0.name)").tag($0.code) }
+            VStack(spacing: 16) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Picker("区号", selection: $sms.cid) {
+                                ForEach(SMSLoginViewModel.countryCodes, id: \.code) {
+                                    Text("\($0.name)  +\($0.code)").tag($0.code)
+                                }
+                            }
+                        } label: {
+                            Text("+\(sms.cid)").monospacedDigit()
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("国家或地区区号")
+                        Divider().frame(height: 16)
+                        TextField("手机号", text: $sms.phone)
+                            .textFieldStyle(.plain).focused($focus, equals: .phone)
+                            .onSubmit { focus = .code }
+                            .onChange(of: sms.phone) { sms.phone = String($0.filter(\.isNumber).prefix(15)) }
                     }
-                    .labelsHidden().frame(width: 84)
-                    TextField("请输入手机号", text: $sms.phone)
-                        .textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, 12).frame(height: 40)
+                    Divider()
+                    HStack(spacing: 8) {
+                        TextField("验证码", text: $sms.code)
+                            .textFieldStyle(.plain).focused($focus, equals: .code)
+                            .onSubmit { if sms.canLogin { sms.login(onSuccess: onSuccess) } }
+                            .onChange(of: sms.code) { sms.code = String($0.filter(\.isNumber).prefix(6)) }
+                        Button(sms.countdown > 0 ? "\(sms.countdown) 秒后重发" : "获取验证码") { sms.requestCode() }
+                            .buttonStyle(.link).disabled(!sms.canRequestCode)
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 12).frame(height: 40)
                 }
-                HStack(spacing: 8) {
-                    TextField("请输入验证码", text: $sms.code)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { if sms.canLogin { sms.login(onSuccess: onSuccess) } }
-                    Button(sms.countdown > 0 ? "\(sms.countdown)s 后重发" : "获取验证码") { sms.requestCode() }
-                        .disabled(!sms.canRequestCode)
-                }
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+
                 Button {
                     sms.login(onSuccess: onSuccess)
                 } label: {
-                    Text("登录 / 注册").frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        if sms.isBusy { ProgressView().controlSize(.small) }
+                        Text("登录 / 注册")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!sms.canLogin)
 
-                Text(sms.message ?? " ").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Text(sms.message ?? " ")
+                    .font(.callout).foregroundStyle(sms.messageIsError ? Color.red : .secondary)
+                    .multilineTextAlignment(.center).lineLimit(2).frame(minHeight: 36, alignment: .top)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 24)
+            .padding(.top, 28)
         }
     }
 
@@ -106,3 +183,5 @@ struct LoginView: View {
         return NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
     }
 }
+
+extension Notification.Name { static let loginSheetCancelled = Notification.Name("SwiftliliLoginSheetCancelled") }

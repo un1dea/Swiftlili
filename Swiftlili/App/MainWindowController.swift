@@ -655,6 +655,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     // MARK: Login sheet
 
+    private var loginCancelObserver: NSObjectProtocol?
+
     private func refreshLoginSheet() {
         if appState.isShowingLogin, loginSheet == nil {
             let host = NSHostingController(rootView: LoginView { [weak self] user in
@@ -663,6 +665,9 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             })
             let sheet = NSWindow(contentViewController: host)
             sheet.styleMask = [.titled]
+            loginCancelObserver = NotificationCenter.default.addObserver(forName: .loginSheetCancelled, object: nil, queue: .main) { [weak self] _ in
+                self?.appState.isShowingLogin = false
+            }
             loginSheet = sheet
             window.beginSheet(sheet) { [weak self] _ in
                 self?.loginSheet = nil

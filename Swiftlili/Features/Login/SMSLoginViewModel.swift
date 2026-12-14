@@ -15,6 +15,7 @@ final class SMSLoginViewModel: ObservableObject {
     @Published var isBusy = false
     @Published var countdown = 0
     @Published var message: String?
+    @Published var messageIsError = false
 
     private var captchaKey: String?
     private var timer: Task<Void, Never>?
@@ -23,11 +24,11 @@ final class SMSLoginViewModel: ObservableObject {
     var canLogin: Bool { captchaKey != nil && code.count >= 4 && !isBusy }
 
     func requestCode() {
-        message = nil; isBusy = true
+        message = nil; messageIsError = false; isBusy = true
         Task {
             defer { isBusy = false }
             do { captcha = try await AuthService.shared.loginCaptcha() }
-            catch { message = error.localizedDescription }
+            catch { fail(error) }
         }
     }
 
@@ -39,23 +40,25 @@ final class SMSLoginViewModel: ObservableObject {
             defer { isBusy = false }
             do {
                 captchaKey = try await AuthService.shared.sendSMS(cid: cid, tel: phone, captcha: result)
-                message = "验证码已发送"
+                message = "验证码已发送，请查看短信"; messageIsError = false
                 startCountdown()
-            } catch { message = error.localizedDescription }
+            } catch { fail(error) }
         }
     }
 
     func login(onSuccess: @escaping (AuthenticatedUser) -> Void) {
         guard let key = captchaKey else { return }
-        message = nil; isBusy = true
+        message = nil; messageIsError = false; isBusy = true
         Task {
             defer { isBusy = false }
             do {
                 let user = try await AuthService.shared.loginWithSMS(cid: cid, tel: phone, code: code, captchaKey: key)
                 onSuccess(user)
-            } catch { message = error.localizedDescription }
+            } catch { fail(error) }
         }
     }
+
+    private func fail(_ error: Error) { message = error.localizedDescription; messageIsError = true }
 
     private func startCountdown() {
         timer?.cancel()
