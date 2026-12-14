@@ -25,6 +25,7 @@ enum AppSection: String, CaseIterable, Identifiable {
 /// 外壳：iPhone（紧凑宽度）用底部标签栏；iPad（常规宽度）用侧栏 + 详情，
 /// 与 macOS 版的"侧栏 / 内容"结构一致。
 struct RootView: View {
+    // （状态栏容器的安装见 `StatusBarContainerInstaller`）
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: AppSection = {
         #if DEBUG
@@ -37,6 +38,10 @@ struct RootView: View {
     }()
 
     var body: some View {
+        content.background(StatusBarContainerInstaller())
+    }
+
+    @ViewBuilder private var content: some View {
         if sizeClass == .compact {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in

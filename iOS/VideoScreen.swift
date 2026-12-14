@@ -109,13 +109,22 @@ struct VideoScreen: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        // 画面顶到屏幕最上沿（状态栏下面就是视频），返回按钮叠在画面上。
-        .toolbar(.hidden, for: .navigationBar)
-        // 画面顶进状态栏：状态栏文字要变浅色，只能让这一页走深色外观。
-        .preferredColorScheme(.dark)
-        .statusBarHidden(false)
+        // 画面顶到状态栏下沿：导航栏留着但完全透明（返回按钮用叠在画面上的自绘按钮），
+        // 这样页面外观仍跟随设备；状态栏压在黑色画面上，文字用浅色。
+        .ignoresSafeArea(.container, edges: .top)
+        .navigationBarBackButtonHidden(true)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .background(LightStatusBar())
         .task { await model.load() }
         .onDisappear { model.stop() }
+    }
+
+    /// 状态栏（灵动岛 / 刘海）高度：播放器要从它的下沿开始，上面这一条也涂黑。
+    private static var topInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.keyWindow?.safeAreaInsets.top ?? 0
     }
 
     private var backButton: some View {
@@ -152,9 +161,10 @@ struct VideoScreen: View {
         }
         .aspectRatio(model.aspectRatio, contentMode: .fit)
         .frame(maxWidth: .infinity)
+        .padding(.top, Self.topInset)
         .background(Color.black)
         .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
-        .overlay(alignment: .topLeading) { backButton }
+        .overlay(alignment: .topLeading) { backButton.padding(.top, Self.topInset) }
     }
 
     private var info: some View {
@@ -213,6 +223,86 @@ struct SystemPlayerView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
     }
+}
+
+
+/// 状态栏压在黑色画面上时要浅色文字，但页面本身仍跟随设备外观，所以不能用 `preferredColorScheme`。
+/// 做法见 `StatusBarStyleCenter`：进入页面时要求浅色状态栏，离开时还原。
+struct LightStatusBar: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            StatusBarStyleCenter.shared.set(.lightContent)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            StatusBarStyleCenter.shared.set(.default)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+}
+
+/// SwiftUI 没有"这一页的状态栏用浅色文字、页面外观不变"的接口。
+/// 这里把窗口的根控制器包进一层容器，由容器提供 `preferredStatusBarStyle`。
+@MainActor
+final class StatusBarStyleCenter {
+    static let shared = StatusBarStyleCenter()
+    private weak var container: StatusBarContainer?
+    private var style: UIStatusBarStyle = .default
+
+    func set(_ newStyle: UIStatusBarStyle) {
+        style = newStyle
+        container?.style = newStyle
+    }
+
+    /// 把窗口当前的根控制器（SwiftUI 的 hosting controller）装进容器；只做一次。
+    func install(in window: UIWindow?) {
+        guard let window, container == nil, let hosting = window.rootViewController,
+              !(hosting is StatusBarContainer) else { return }
+        let box = StatusBarContainer(child: hosting)
+        box.style = style
+        container = box
+        window.rootViewController = box
+    }
+}
+
+final class StatusBarContainer: UIViewController {
+    var style: UIStatusBarStyle = .default { didSet { setNeedsStatusBarAppearanceUpdate() } }
+    private let child: UIViewController
+
+    init(child: UIViewController) {
+        self.child = child
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(child)
+        child.view.frame = view.bounds
+        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(child.view)
+        child.didMove(toParent: self)
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { style }
+}
+
+/// 放在根视图背景里，拿到所在窗口后装上状态栏容器。
+struct StatusBarContainerInstaller: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            StatusBarStyleCenter.shared.install(in: view.window)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
 }
 
 /// 隐藏导航栏后系统会关掉"边缘右滑返回"；把它重新打开。
