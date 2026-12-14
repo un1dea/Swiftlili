@@ -39,6 +39,37 @@ actor AuthService {
         return data
     }
 
+    func loginCaptcha() async throws -> LoginCaptchaPayload {
+        try await ensureDeviceIdentity()
+        let response = try await client.send(LoginCaptchaEndpoint())
+        guard response.code == 0, let data = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        return data
+    }
+
+    func sendSMS(cid: String, tel: String, captcha: GeetestResult) async throws -> String {
+        let response = try await client.send(SMSSendEndpoint(cid: cid, tel: tel, captcha: captcha))
+        guard response.code == 0, let key = response.data?.captchaKey else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        return key
+    }
+
+    func loginWithSMS(cid: String, tel: String, code: String, captchaKey: String) async throws -> AuthenticatedUser {
+        let response = try await client.send(SMSLoginEndpoint(cid: cid, tel: tel, code: code, captchaKey: captchaKey))
+        guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
+        if let status = response.data?.status, status != 0 {
+            throw APIError.server(code: status, message: response.data?.message ?? "该账号需要额外验证，请改用扫码登录")
+        }
+        try await ensureDeviceIdentity()
+        try await persistCurrentCookies()
+        guard let user = try await currentUser() else {
+            throw APIError.server(code: -1, message: "登录失败，请改用扫码登录")
+        }
+        return user
+    }
+
     func pollQRCode(key: String) async throws -> QRCodePollPayload {
         let response = try await client.send(QRCodePollEndpoint(key: key))
         guard response.code == 0, let data = response.data else {
