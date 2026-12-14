@@ -12,6 +12,7 @@ final class VideoPageModel: ObservableObject {
     /// 全屏：页面其余内容让位，播放器铺满屏幕。
     @Published var isFullscreen = false
     private var shouldResume = false
+    private var reporter: PlaybackReporter?
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
@@ -108,6 +109,11 @@ final class VideoPageModel: ObservableObject {
             playback = state
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
             if wantsFullscreen { state.isFullscreen = true }
+            reporter?.stop()
+            reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state)
+            // 上次看到的位置：不到开头 / 结尾 5 秒才续播。
+            let saved = PlaybackReporter.savedProgress(for: bvid)
+            if index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
             danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.play()
         } catch is CancellationError {
@@ -122,6 +128,7 @@ final class VideoPageModel: ObservableObject {
     func pause() {
         // 进全屏会让下面的页面触发 onDisappear：那不是离开页面，不能暂停。
         guard let playback, !playback.isFullscreen else { return }
+        reporter?.flush()
         shouldResume = playback.isPlaying
         playback.pause()
     }
@@ -185,6 +192,7 @@ final class VideoPageModel: ObservableObject {
     }
 
     func stop() {
+        reporter?.stop(); reporter = nil
         danmaku.stop()
         playback?.pause()
         if isFullscreen { setFullscreen(false) }
