@@ -239,6 +239,8 @@ private struct ProfileView: View {
             )
             .ignoresSafeArea()
 
+            TopScrim(height: SafeInsets.top + 130)
+
             VStack(spacing: 6) {
                 profileHeader
                 TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }

@@ -263,6 +263,8 @@ struct SearchScreen: View {
                 .ignoresSafeArea()
             }
 
+            TopScrim(height: SafeInsets.top + (model.hasSearched ? 112 : 68))
+
             searchHeader
         }
         .ignoresSafeArea(edges: .top)

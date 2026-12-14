@@ -190,3 +190,27 @@ enum SafeInsets {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets.top ?? 0
     }
 }
+
+
+/// 顶部渐变遮罩：状态栏和悬浮控件后面铺一层"背景色 → 透明"的渐变，内容从下面滚过时不会和文字 / 头像叠在一起看不清，
+/// 又没有生硬的通栏边界（`liquid-glass.md`：功能层悬浮、内容层保持连续）。
+struct TopScrim: View {
+    var height: CGFloat
+    var color: Color = Color(.systemBackground)
+
+    var body: some View {
+        LinearGradient(
+            stops: [
+                .init(color: color.opacity(0.97), location: 0),
+                .init(color: color.opacity(0.92), location: 0.45),
+                .init(color: color.opacity(0.55), location: 0.78),
+                .init(color: color.opacity(0), location: 1)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+    }
+}
