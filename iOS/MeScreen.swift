@@ -292,51 +292,28 @@ private struct ProfileView: View {
         let hasMore = library.hasMoreTabs[tab] ?? false
         let error = library.errors[tab]
 
-        return ScrollView {
-            Color.clear.frame(height: 90 + SafeInsets.top)
-            if tab == .favorites, !library.folders.isEmpty {
-                folderStrip
+        let footer: VideoCollectionFooter = {
+            if videos.isEmpty {
+                if isLoading { return .loading }
+                if let error { return .message(error, retryable: true) }
+                return .message(emptyText(for: tab), retryable: false)
             }
-            if tab == .history { historyFilterStrip }
-            if isLoading && videos.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 50)
-            } else if let error, videos.isEmpty {
-                VStack(spacing: 10) {
-                    Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("重试") { Task { await library.reload(tab, user: user) } }.buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 50)
-                .padding(.horizontal, 24)
-            } else if videos.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: emptyIcon(for: tab))
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(emptyText(for: tab))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 60)
-            } else {
-                VideoGridView(videos: videos) { video in
-                    Task { await library.loadMoreIfNeeded(tab, current: video) }
-                }
-                if isLoadingMore {
-                    ProgressView().padding(20)
-                } else if !hasMore {
-                    Text("没有更多了")
-                        .font(.footnote)
-                        .foregroundStyle(.tertiary)
-                        .padding(20)
-                }
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
-        }
-        .shieldedRefreshable { await library.reload(tab, user: user, isRefresh: true) }
+            if isLoadingMore { return .loading }
+            return hasMore ? .none : .end("没有更多了")
+        }()
+        let strip: AnyView? = tab == .favorites && !library.folders.isEmpty ? AnyView(folderStrip)
+            : (tab == .history ? AnyView(historyFilterStrip) : nil)
+        return VideoCollection(
+            videos: videos,
+            topInset: 90 + SafeInsets.top,
+            header: strip,
+            footer: footer,
+            onNearEnd: { video in Task { await library.loadMoreIfNeeded(tab, current: video) } },
+            onSelect: { openVideo($0) },
+            onRetry: { Task { await library.reload(tab, user: user) } },
+            onRefresh: { await library.reload(tab, user: user, isRefresh: true) }
+        )
+        .ignoresSafeArea()
     }
 
     private var profileHeader: some View {

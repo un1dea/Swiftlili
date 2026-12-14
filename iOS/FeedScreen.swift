@@ -7,30 +7,27 @@ struct FeedScreen: View {
     @ObservedObject var store: DiscoveryViewModel
     /// 顶部留白（上面有悬浮的切换器时用）。
     var topInset: CGFloat = 0
+    @Environment(\.openVideo) private var openVideo
 
     var body: some View {
-        ScrollView {
-            if topInset > 0 { Color.clear.frame(height: topInset) }
-            VideoGridView(videos: store.videos) { video in
-                Task { await store.loadMoreIfNeeded(current: video) }
-            }
-            footer
-        }
+        VideoCollection(
+            videos: store.videos,
+            topInset: topInset,
+            footer: footer,
+            onNearEnd: { video in Task { await store.loadMoreIfNeeded(current: video) } },
+            onSelect: { openVideo($0) },
+            onRetry: { Task { await store.retry() } },
+            onRefresh: { await store.refresh() }
+        )
+        .ignoresSafeArea()
         .toolbar(.hidden, for: .navigationBar)
-        .shieldedRefreshable { await store.refresh() }
         .task { await store.loadInitialIfNeeded() }
     }
 
-    @ViewBuilder private var footer: some View {
-        if let message = store.errorMessage {
-            VStack(spacing: 8) {
-                Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("重试") { Task { await store.retry() } }.buttonStyle(.bordered)
-            }
-            .padding()
-        } else if store.isLoading {
-            ProgressView().padding()
-        }
+    private var footer: VideoCollectionFooter {
+        if let message = store.errorMessage { return .message(message, retryable: true) }
+        if store.isLoading { return .loading }
+        return .none
     }
 }
 

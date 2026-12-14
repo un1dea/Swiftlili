@@ -77,47 +77,53 @@ struct LiveListScreen: View {
     @ObservedObject var model: MobileLiveModel
     let topInset: CGFloat
 
+    @Environment(\.openVideo) private var openVideo
+
     var body: some View {
-        ScrollView {
-            Color.clear.frame(height: topInset)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(LiveParentArea.all) { area in
-                        let selected = model.area == area
-                        Button { Task { await model.select(area) } } label: {
-                            Text(area.title)
-                                .font(.footnote.weight(selected ? .semibold : .regular))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(selected ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
-                                .foregroundStyle(selected ? Color.white : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 14)
-            }
-            // 与全局规则一致：上一层悬浮控件到这一行 10pt，这一行到网格 10pt（网格自带 8pt，再补 2pt）。
-            .padding(.top, 8).padding(.bottom, -6)
-            VideoGridView(videos: model.rooms.map(MobileLiveModel.card(for:))) { video in
+        VideoCollection(
+            videos: model.rooms.map(MobileLiveModel.card(for:)),
+            topInset: topInset,
+            header: AnyView(areaStrip),
+            footer: footer,
+            onNearEnd: { video in
                 if let room = model.rooms.first(where: { $0.roomID == video.liveRoomID }) {
                     Task { await model.loadMoreIfNeeded(current: room) }
                 }
-            }
-            if let message = model.errorMessage {
-                VStack(spacing: 8) {
-                    Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
-                }.padding()
-            } else if model.isLoading {
-                ProgressView().padding()
-            } else if model.rooms.isEmpty {
-                Text("这个分区现在没有直播").font(.callout).foregroundStyle(.secondary).padding(40)
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
-        }
-        .shieldedRefreshable { await model.refresh() }
+            },
+            onSelect: { openVideo($0) },
+            onRetry: { Task { await model.refresh() } },
+            onRefresh: { await model.refresh() }
+        )
+        .ignoresSafeArea()
         .task { await model.loadInitialIfNeeded() }
+    }
+
+    private var footer: VideoCollectionFooter {
+        if let message = model.errorMessage { return .message(message, retryable: true) }
+        if model.isLoading { return .loading }
+        if model.rooms.isEmpty { return .message("这个分区现在没有直播", retryable: false) }
+        return .none
+    }
+
+    private var areaStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(LiveParentArea.all) { area in
+                    let selected = model.area == area
+                    Button { Task { await model.select(area) } } label: {
+                        Text(area.title)
+                            .font(.footnote.weight(selected ? .semibold : .regular))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(selected ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.top, 0)
     }
 }
 

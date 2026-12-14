@@ -566,49 +566,43 @@ struct SearchScreen: View {
     // MARK: - 搜索结果双页（支持跟手左右滑动切换）
 
     private var videoResultsScroll: some View {
-        ScrollView {
-            Color.clear.frame(height: 92 + SafeInsets.top)
-            if model.isLoadingVideos && model.videos.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 50)
-            } else if let error = model.videoError, model.videos.isEmpty {
-                errorView(error) { Task { await model.retry(scope: .video) } }
-            } else if model.hasLoadedVideos, model.videos.isEmpty {
-                emptyResultView("没有找到与「\(model.activeQuery)」相关的视频")
-            } else {
-                VideoGridView(videos: model.videos) { video in
-                    if video.id == model.videos.last?.id {
-                        Task { await model.loadMoreVideosIfNeeded() }
-                    }
-                }
-                loadMoreFooter(isLoadingMore: model.isLoadingMoreVideos, hasMore: model.hasMoreVideos)
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .onTapGesture { isFocused = false; dismissKeyboard() }
+        VideoCollection(
+            videos: model.videos,
+            topInset: 92 + SafeInsets.top,
+            footer: resultFooter(isLoading: model.isLoadingVideos, isLoadingMore: model.isLoadingMoreVideos, error: model.videoError,
+                                 isEmpty: model.videos.isEmpty, hasLoaded: model.hasLoadedVideos, hasMore: model.hasMoreVideos,
+                                 emptyText: "没有找到与「\(model.activeQuery)」相关的视频"),
+            onNearEnd: { _ in Task { await model.loadMoreVideosIfNeeded() } },
+            onSelect: { openVideo($0) },
+            onRetry: { Task { await model.retry(scope: .video) } }
+        )
+        .ignoresSafeArea()
     }
 
     private var liveResultsScroll: some View {
-        ScrollView {
-            Color.clear.frame(height: 92 + SafeInsets.top)
-            if model.isLoadingLive && model.liveRooms.isEmpty {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 50)
-            } else if let error = model.liveError, model.liveRooms.isEmpty {
-                errorView(error) { Task { await model.retry(scope: .live) } }
-            } else if model.hasLoadedLive, model.liveRooms.isEmpty {
-                emptyResultView("没有找到与「\(model.activeQuery)」相关的直播间")
-            } else {
-                VideoGridView(videos: model.liveRooms) { video in
-                    if video.id == model.liveRooms.last?.id { Task { await model.loadMoreLiveIfNeeded() } }
-                }
-                loadMoreFooter(isLoadingMore: model.isLoadingMoreLive, hasMore: model.hasMoreLive)
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
+        VideoCollection(
+            videos: model.liveRooms,
+            topInset: 92 + SafeInsets.top,
+            footer: resultFooter(isLoading: model.isLoadingLive, isLoadingMore: model.isLoadingMoreLive, error: model.liveError,
+                                 isEmpty: model.liveRooms.isEmpty, hasLoaded: model.hasLoadedLive, hasMore: model.hasMoreLive,
+                                 emptyText: "没有找到与「\(model.activeQuery)」相关的直播间"),
+            onNearEnd: { _ in Task { await model.loadMoreLiveIfNeeded() } },
+            onSelect: { openVideo($0) },
+            onRetry: { Task { await model.retry(scope: .live) } }
+        )
+        .ignoresSafeArea()
+    }
+
+    private func resultFooter(isLoading: Bool, isLoadingMore: Bool, error: String?, isEmpty: Bool, hasLoaded: Bool,
+                              hasMore: Bool, emptyText: String) -> VideoCollectionFooter {
+        if isEmpty {
+            if isLoading { return .loading }
+            if let error { return .message(error, retryable: true) }
+            if hasLoaded { return .message(emptyText, retryable: false) }
+            return .none
         }
-        .scrollDismissesKeyboard(.interactively)
-        .onTapGesture { isFocused = false; dismissKeyboard() }
+        if isLoadingMore { return .loading }
+        return hasMore ? .none : .end("没有更多了")
     }
 
     private var userResultsScroll: some View {
