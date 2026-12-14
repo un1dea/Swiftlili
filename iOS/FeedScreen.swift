@@ -13,8 +13,7 @@ struct FeedScreen: View {
             }
             footer
         }
-        .navigationTitle(title)
-        .toolbar(UIDevice.current.userInterfaceIdiom == .phone ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable { await store.refresh() }
         .task { await store.loadInitialIfNeeded() }
     }

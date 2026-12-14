@@ -137,11 +137,33 @@ struct PadRoot: View {
                     // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。
                     .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
                 } detail: {
-                    SectionScreen(section: selection, managesVideoStack: false).id(selection)
-                        .background(SplitBehaviorAdapter(
-                            overlay: portrait,
-                            hidePrimaryOnAppear: portrait
-                        ))
+                    ZStack(alignment: .topLeading) {
+                        SectionScreen(section: selection, managesVideoStack: false).id(selection)
+                            .environment(\.padSidebarButtonInset, visibility == .detailOnly ? 52 : 0)
+                            .background(SplitBehaviorAdapter(
+                                overlay: portrait,
+                                hidePrimaryOnAppear: portrait
+                            ))
+
+                        if visibility == .detailOnly {
+                            Button {
+                                withAnimation(.snappy(duration: 0.25)) {
+                                    visibility = .all
+                                }
+                            } label: {
+                                Image(systemName: "sidebar.left")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .modifier(FloatingGlassCircle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.leading, 12)
+                            .padding(.top, 8)
+                            .accessibilityLabel("显示侧边栏")
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        }
+                    }
                 }
                 // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
                 // 样式本身从不切换，所以不会重建页面。
@@ -272,6 +294,31 @@ struct SectionScreen: View {
         case .popular: FeedScreen(title: "热门", store: DiscoveryViewModel.popularStore)
         case .search: SearchScreen()
         case .me: MeScreen()
+        }
+    }
+}
+
+private struct PadSidebarButtonInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// iPad 侧栏收起时，左上角悬浮玻璃按钮占用的前导安全留白（供搜索栏等顶栏控件避让）。
+    var padSidebarButtonInset: CGFloat {
+        get { self[PadSidebarButtonInsetKey.self] }
+        set { self[PadSidebarButtonInsetKey.self] = newValue }
+    }
+}
+
+private struct FloatingGlassCircle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
         }
     }
 }

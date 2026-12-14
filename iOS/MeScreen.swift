@@ -15,7 +15,7 @@ struct MeScreen: View {
                 LoginScreen()
             }
         }
-        .navigationTitle("我的")
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
