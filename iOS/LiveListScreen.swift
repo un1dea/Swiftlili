@@ -48,8 +48,8 @@ final class MobileLiveModel: ObservableObject {
                 throw APIError.server(code: response.code, message: response.message)
             }
             page = next
-            let known = Set(rooms.map(\.id))
-            rooms.append(contentsOf: items.filter { !known.contains($0.id) })
+            var known = Set(rooms.map(\.id))
+            rooms.append(contentsOf: items.filter { known.insert($0.id).inserted })
             hasMore = !items.isEmpty
         } catch is CancellationError {
         } catch {
@@ -114,7 +114,7 @@ struct LiveListScreen: View {
             }
             Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
         }
-        .refreshable { await model.refresh() }
+        .shieldedRefreshable { await model.refresh() }
         .task { await model.loadInitialIfNeeded() }
     }
 }

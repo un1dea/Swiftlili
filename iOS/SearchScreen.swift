@@ -196,8 +196,9 @@ final class SearchModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let known = Set(videos.map(\.id))
-            let fresh = data.videos.map(Video.init).filter { !known.contains($0.id) }
+            var known = Set(videos.map(\.id))
+            // 同一页里也可能有重复的稿件（ForEach 遇到重复 id 会把格子画乱），所以边过滤边登记。
+            let fresh = data.videos.map(Video.init).filter { known.insert($0.id).inserted }
             videos.append(contentsOf: fresh)
             videoPage = targetPage
             hasLoadedVideos = true
@@ -225,8 +226,8 @@ final class SearchModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let known = Set(liveRooms.map(\.id))
-            let fresh = data.rooms.map(Self.liveCard).filter { !known.contains($0.id) }
+            var known = Set(liveRooms.map(\.id))
+            let fresh = data.rooms.map(Self.liveCard).filter { known.insert($0.id).inserted }
             liveRooms.append(contentsOf: fresh)
             livePage = targetPage
             hasLoadedLive = true
@@ -283,8 +284,8 @@ final class SearchModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let known = Set(users.map(\.id))
-            let fresh = data.users.filter { !known.contains($0.id) }
+            var known = Set(users.map(\.id))
+            let fresh = data.users.filter { known.insert($0.id).inserted }
             users.append(contentsOf: fresh)
             userPage = targetPage
             hasLoadedUsers = true
@@ -308,6 +309,7 @@ struct SearchScreen: View {
     @State private var scopeIndex = 0
     @StateObject private var scopeProgress = PagerProgress()
     @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
 
     private var currentScope: MobileSearchScope {
         MobileSearchScope(rawValue: scopeIndex) ?? .video
@@ -343,6 +345,13 @@ struct SearchScreen: View {
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-debugSearch") { return }
+            #endif
+            // 从首页推入后直接弹出键盘。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { isFocused = true }
+        }
         #if DEBUG
         .onAppear {
             // 调试：`-debugSearch 关键词 [scope序号]`
@@ -403,14 +412,10 @@ struct SearchScreen: View {
                 .frame(height: 44)
                 .modifier(FloatingGlassCapsule(interactive: true))
 
-                if isFocused || model.hasSearched {
-                    Button("取消") {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            isFocused = false
-                            text = ""
-                            model.clearSearch()
-                        }
-                    }
+                Button("取消") {
+                    isFocused = false
+                    dismiss()
+                }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color("AccentColor"))
                     .fixedSize()
@@ -418,11 +423,6 @@ struct SearchScreen: View {
                     .frame(height: 44)
                     .modifier(FloatingGlassCapsule(interactive: true))
                     .buttonStyle(.plain)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .opacity
-                    ))
-                }
             }
             .clipped()
             .padding(.leading, max(16, 12 + sidebarInset))

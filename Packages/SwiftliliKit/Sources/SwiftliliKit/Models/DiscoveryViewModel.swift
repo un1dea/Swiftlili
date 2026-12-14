@@ -29,6 +29,8 @@ public final class DiscoveryViewModel: ObservableObject {
             videos = firstPage
             page = 1
             hasMore = !firstPage.isEmpty
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -50,7 +52,7 @@ public final class DiscoveryViewModel: ObservableObject {
         do {
             page += 1
             let next = try await fetch(page: page)
-            let known = Set(videos.map(\.id)); videos.append(contentsOf: next.filter { !known.contains($0.id) })
+            var known = Set(videos.map(\.id)); videos.append(contentsOf: next.filter { known.insert($0.id).inserted })
             hasMore = hasMore && !next.isEmpty
         } catch is CancellationError {
             // 卡片滚出可视区时 SwiftUI 会取消这个 task，这是**预期行为**。

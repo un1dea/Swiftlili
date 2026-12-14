@@ -17,7 +17,7 @@ struct FeedScreen: View {
             footer
         }
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable { await store.refresh() }
+        .shieldedRefreshable { await store.refresh() }
         .task { await store.loadInitialIfNeeded() }
     }
 

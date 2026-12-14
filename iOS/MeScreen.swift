@@ -79,7 +79,8 @@ private final class MobileLibraryModel: ObservableObject {
         await reload(.favorites, user: user, keepFolders: true)
     }
 
-    func reload(_ tab: MeLibraryTab, user: AuthenticatedUser, keepFolders: Bool = false) async {
+    /// `isRefresh`：下拉刷新时保留旧内容直到新的第一页回来（不先清空列表，避免闪一下空白 / 触发取消）。
+    func reload(_ tab: MeLibraryTab, user: AuthenticatedUser, keepFolders: Bool = false, isRefresh: Bool = false) async {
         guard !loadingTabs.contains(tab) else { return }
         loadingTabs.insert(tab)
         errors.removeValue(forKey: tab)
@@ -89,11 +90,11 @@ private final class MobileLibraryModel: ObservableObject {
             switch tab {
             case .history:
                 historyMax = 0; historyViewAt = 0; historyBusiness = ""
-                historyVideos = []
+                if !isRefresh { historyVideos = [] }
                 hasMoreTabs[.history] = true
                 try await fetchHistoryPage()
             case .watchLater:
-                watchLaterVideos = []
+                if !isRefresh { watchLaterVideos = [] }
                 let resp = try await APIClient.shared.send(WatchLaterEndpoint())
                 guard resp.code == 0, let data = resp.data else {
                     throw APIError.server(code: resp.code, message: resp.message)
@@ -125,12 +126,13 @@ private final class MobileLibraryModel: ObservableObject {
                     }
                 }
                 favoritePage = 0
-                favoriteVideos = []
+                if !isRefresh { favoriteVideos = [] }
                 hasMoreTabs[.favorites] = true
                 try await fetchFavoritesPage()
             }
             loadedTabs.insert(tab)
         } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             errors[tab] = error.localizedDescription
         }
@@ -187,6 +189,8 @@ private final class MobileLibraryModel: ObservableObject {
                 ownerID: item.authorMid
             )
         }
+        // 第一页（游标为空）整个替换；后续页追加。
+        if oldMax == 0, oldViewAt == 0, oldBiz.isEmpty { historyVideos = [] }
         var known = Set(historyVideos.map(\.id))
         historyVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
         historyMax = data.cursor.max
@@ -217,6 +221,7 @@ private final class MobileLibraryModel: ObservableObject {
                 danmaku: item.cntInfo.danmaku
             )
         }
+        if nextPage == 1 { favoriteVideos = [] }
         var known = Set(favoriteVideos.map(\.id))
         favoriteVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
         favoritePage = nextPage
@@ -331,7 +336,7 @@ private struct ProfileView: View {
             }
             Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
         }
-        .refreshable { await library.reload(tab, user: user) }
+        .shieldedRefreshable { await library.reload(tab, user: user, isRefresh: true) }
     }
 
     private var profileHeader: some View {
@@ -377,46 +382,46 @@ private struct ProfileView: View {
         .padding(.top, 6)
     }
 
-    private var historyFilterStrip: some View {
+    /// 列表头：左边一行安静的说明文字，右边一个下拉菜单按钮（`pull-down-buttons.md`：用菜单承载"同一列表的筛选"，
+    /// 而不是再摆一排胶囊——那样会和上面的标签切换器抢同一种视觉形式）。
+    private func listHeader<Option: Hashable>(
+        caption: String, current: String, options: [(Option, String)], selected: Option, choose: @escaping (Option) -> Void
+    ) -> some View {
         HStack(spacing: 8) {
-            ForEach([("all", "全部"), ("archive", "视频"), ("live", "直播")], id: \.0) { item in
-                let active = library.historyFilter == item.0
-                Button { Task { await library.selectHistoryFilter(item.0, user: user) } } label: {
-                    Text(item.1)
-                        .font(.footnote.weight(active ? .semibold : .regular))
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(active ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
-                        .foregroundStyle(active ? Color.white : Color.primary)
+            Text(caption).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 8)
+            Menu {
+                Picker(selection: Binding(get: { selected }, set: { choose($0) })) {
+                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+                } label: { EmptyView() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(current).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.primary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            Spacer()
+            .accessibilityLabel("筛选")
         }
-        .padding(.horizontal, 16).padding(.bottom, 8)
+        .padding(.horizontal, 16)
+    }
+
+    private var historyFilterStrip: some View {
+        let options = [("all", "全部"), ("archive", "视频"), ("live", "直播")]
+        let current = options.first { $0.0 == library.historyFilter }?.1 ?? "全部"
+        return listHeader(caption: "观看记录", current: current, options: options, selected: library.historyFilter) { value in
+            Task { await library.selectHistoryFilter(value, user: user) }
+        }
     }
 
     private var folderStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(library.folders) { folder in
-                    let active = folder.id == library.selectedFolderID
-                    Button {
-                        Task { await library.selectFolder(folder.id, user: user) }
-                    } label: {
-                        Text("\(folder.title) (\(folder.mediaCount))")
-                            .font(.footnote.weight(active ? .semibold : .regular))
-                            .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(active ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
-                            .foregroundStyle(active ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+        let options = library.folders.map { ($0.id, "\($0.title)（\($0.mediaCount)）") }
+        let current = options.first { $0.0 == library.selectedFolderID }?.1 ?? "选择收藏夹"
+        return listHeader(caption: "收藏夹", current: current, options: options, selected: library.selectedFolderID ?? 0) { value in
+            Task { await library.selectFolder(value, user: user) }
         }
     }
 

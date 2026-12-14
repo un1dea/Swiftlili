@@ -2,14 +2,13 @@ import SwiftUI
 import SwiftliliKit
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case home, popular, dynamic, search, me
+    case home, popular, dynamic, me
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: "首页"
         case .popular: "热门"
         case .dynamic: "动态"
-        case .search: "搜索"
         case .me: "我的"
         }
     }
@@ -18,7 +17,6 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .home: "house"
         case .popular: "flame"
         case .dynamic: "rectangle.stack"
-        case .search: "magnifyingglass"
         case .me: "person.crop.circle"
         }
     }
@@ -191,6 +189,7 @@ struct PadRoot: View {
             .navigationDestination(for: Video.self) { video in
                     if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
                 }
+            .navigationDestination(for: SearchRoute.self) { _ in SearchScreen() }
             #if DEBUG
             .onAppear {
                 let args = ProcessInfo.processInfo.arguments
@@ -205,6 +204,7 @@ struct PadRoot: View {
             #endif
         }
         .environment(\.openVideo) { path.append($0) }
+        .environment(\.openSearch) { path.append(SearchRoute()) }
     }
 }
 
@@ -282,6 +282,8 @@ struct SectionScreen: View {
                         if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) }
                     }
                     .environment(\.openVideo) { path.append($0) }
+                    .navigationDestination(for: SearchRoute.self) { _ in SearchScreen() }
+                    .environment(\.openSearch) { path.append(SearchRoute()) }
             }
             #if DEBUG
             .onAppear {
@@ -294,6 +296,9 @@ struct SectionScreen: View {
                         v.liveRoomID = room
                         path.append(v)
                     }
+                }
+                if section == .home, args.contains("-debugSearch"), path.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { path.append(SearchRoute()) }
                 }
                 guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
                       path.isEmpty else { return }
@@ -313,10 +318,9 @@ struct SectionScreen: View {
 
     @ViewBuilder private var content: some View {
         switch section {
-        case .home: FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore)
+        case .home: HomeScreen()
         case .popular: PopularLiveScreen(popular: DiscoveryViewModel.popularStore)
         case .dynamic: DynamicScreen()
-        case .search: SearchScreen()
         case .me: MeScreen()
         }
     }
@@ -345,3 +349,49 @@ extension EnvironmentValues {
     }
 }
 
+
+
+/// 搜索页是从首页推入的（不再是独立标签）。
+struct SearchRoute: Hashable {}
+
+private struct OpenSearchKey: EnvironmentKey {
+    static let defaultValue: @Sendable () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var openSearch: @Sendable () -> Void {
+        get { self[OpenSearchKey.self] }
+        set { self[OpenSearchKey.self] = newValue }
+    }
+}
+
+/// 首页：推荐视频流 + 顶部悬浮的液态玻璃搜索入口（点一下进搜索页）。
+struct HomeScreen: View {
+    @Environment(\.openSearch) private var openSearch
+    @Environment(\.padSidebarButtonInset) private var sidebarInset
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 66)
+                .ignoresSafeArea(edges: .top)
+            TopScrim(height: SafeInsets.top + 68)
+            Button { openSearch() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
+                    Text("搜索视频、UP 主、直播间").font(.body)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .contentShape(Capsule())
+                .modifier(FloatingGlassCapsule(interactive: true))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, max(16, 12 + sidebarInset))
+            .padding(.trailing, 16)
+            .padding(.top, 8 + SafeInsets.top)
+            .accessibilityLabel("搜索")
+        }
+    }
+}

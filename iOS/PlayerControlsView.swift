@@ -91,7 +91,7 @@ struct PlayerControlsView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .modifier(FloatingGlassCircle())
+        .modifier(FloatingGlassCircle(clear: true))
         .accessibilityLabel(label)
     }
 

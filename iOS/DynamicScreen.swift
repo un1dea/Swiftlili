@@ -262,7 +262,7 @@ struct DynamicScreen: View {
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await model.refresh() }
+        .shieldedRefreshable { await model.refresh() }
     }
 }
 

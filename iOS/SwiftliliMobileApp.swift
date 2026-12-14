@@ -218,13 +218,35 @@ struct TopScrim: View {
 
 /// 液态玻璃圆形按钮底（播放器中央的后退 / 播放 / 快进）。iOS 26 用系统液态玻璃（可交互：按下有回弹高光），低版本回退毛玻璃。
 struct FloatingGlassCircle: ViewModifier {
+    /// `true`：最通透的一档（`Glass.clear`，几乎不染色，压在视频上时视频透出来最多）。低版本用更薄的材质 + 细描边。
+    var clear = false
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Circle())
+            if clear {
+                content.glassEffect(.clear.interactive(), in: Circle())
+            } else {
+                content.glassEffect(.regular.interactive(), in: Circle())
+            }
+        } else if clear {
+            content
+                .background(Circle().fill(Color.white.opacity(0.10)))
+                .background(.ultraThinMaterial.opacity(0.35), in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6))
         } else {
             content
                 .background(.ultraThinMaterial, in: Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
         }
+    }
+}
+
+
+extension View {
+    /// 下拉刷新：把刷新放进一个独立的 `Task`。
+    /// 刷新过程中列表内容会变（清空、加载态），SwiftUI 会因此**取消**正在跑的 `refreshable` 任务，
+    /// 请求被取消后界面就出现"已取消 / 重试"。独立的 `Task` 不受这个取消影响，会跑完。
+    func shieldedRefreshable(_ action: @escaping @MainActor () async -> Void) -> some View {
+        refreshable { await Task { @MainActor in await action() }.value }
     }
 }
