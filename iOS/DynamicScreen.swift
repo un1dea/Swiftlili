@@ -416,12 +416,16 @@ private struct DynamicCardView: View {
             ? [GridItem(.flexible())]
             : Array(repeating: GridItem(.flexible(), spacing: 6), count: urls.count == 2 || urls.count == 4 ? 2 : 3)
         return LazyVGrid(columns: cols, spacing: 6) {
-            ForEach(Array(urls.prefix(9).enumerated()), id: \.offset) { _, url in
+            ForEach(Array(urls.prefix(9).enumerated()), id: \.offset) { offset, url in
                 Color.secondary.opacity(0.12)
                     .aspectRatio(urls.count == 1 ? 16 / 9 : 1, contentMode: .fit)
                     .overlay { CachedImage(url: url) }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture { ImageLightbox.present(urls: Array(urls.prefix(9)), index: offset) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("查看大图")
             }
         }
     }

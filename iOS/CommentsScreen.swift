@@ -304,10 +304,19 @@ struct CommentRowView: View {
     private var pictures: some View {
         let columns = [GridItem(.adaptive(minimum: 90, maximum: 140), spacing: 6)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
-            ForEach(comment.content.pictures) { picture in
+            ForEach(Array(comment.content.pictures.enumerated()), id: \.element.id) { offset, picture in
                 CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")))
                     .frame(height: 100).clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        let urls = comment.content.pictures.compactMap {
+                            URL(string: $0.source.replacingOccurrences(of: "http://", with: "https://"))
+                        }
+                        ImageLightbox.present(urls: urls, index: offset)
+                    }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("查看大图")
             }
         }
     }

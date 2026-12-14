@@ -40,6 +40,14 @@ struct RootView: View {
 
     var body: some View {
         content.background(StatusBarContainerInstaller())
+            #if DEBUG
+            .onAppear {
+                guard ProcessInfo.processInfo.arguments.contains("-debugLightbox") else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    ImageLightbox.present(urls: ["https://i0.hdslb.com/bfs/archive/aa4ddb4348489af7043fc479d2dd55ac2539d062.jpg", "https://i1.hdslb.com/bfs/archive/fb7ee7e5ee36b0d411e501c23895f35774145774.jpg"].compactMap(URL.init(string:)), index: 0)
+                }
+            }
+            #endif
             .tint(Color("AccentColor"))
             .environment(\.switchSection) { selection = $0 }
             #if DEBUG
