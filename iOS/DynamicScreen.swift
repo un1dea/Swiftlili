@@ -200,21 +200,22 @@ struct DynamicScreen: View {
                 selection: $tabIndex,
                 progress: tabProgress
             )
-            .ignoresSafeArea(edges: .bottom)
+            .ignoresSafeArea()
 
             // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
             TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
                 .padding(.leading, max(16, 12 + sidebarInset))
                 .padding(.trailing, 16)
-                .padding(.top, 8)
+                .padding(.top, 8 + SafeInsets.top)
         }
+        .ignoresSafeArea(edges: .top)
         .task { await model.loadInitialIfNeeded() }
     }
 
     private func dynamicList(items: [DynamicItem], emptyText: String) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                Color.clear.frame(height: 52)
+                Color.clear.frame(height: 52 + SafeInsets.top)
                 if model.isLoading && model.items.isEmpty {
                     ProgressView().padding(.top, 60)
                 } else if let error = model.errorMessage, model.items.isEmpty {

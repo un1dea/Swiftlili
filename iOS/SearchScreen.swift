@@ -260,11 +260,12 @@ struct SearchScreen: View {
                     selection: $scopeIndex,
                     progress: scopeProgress
                 )
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea()
             }
 
             searchHeader
         }
+        .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: text) { newValue in
@@ -342,7 +343,7 @@ struct SearchScreen: View {
             .clipped()
             .padding(.leading, max(16, 12 + sidebarInset))
             .padding(.trailing, 16)
-            .padding(.top, 8)
+            .padding(.top, 8 + SafeInsets.top)
             .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
 
             if model.hasSearched && !showingSuggestions {
@@ -360,7 +361,7 @@ struct SearchScreen: View {
     private var suggestionsList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                Color.clear.frame(height: 60)
+                Color.clear.frame(height: 60 + SafeInsets.top)
                 ForEach(model.suggestions, id: \.self) { item in
                     HStack(spacing: 12) {
                         Button {
@@ -408,7 +409,7 @@ struct SearchScreen: View {
     private var landingView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Color.clear.frame(height: 54)
+                Color.clear.frame(height: 54 + SafeInsets.top)
                 if !model.history.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -474,7 +475,7 @@ struct SearchScreen: View {
 
     private var videoResultsScroll: some View {
         ScrollView {
-            Color.clear.frame(height: 106)
+            Color.clear.frame(height: 106 + SafeInsets.top)
             if model.isLoadingVideos && model.videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -500,7 +501,7 @@ struct SearchScreen: View {
     private var userResultsScroll: some View {
         let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
         return ScrollView {
-            Color.clear.frame(height: 106)
+            Color.clear.frame(height: 106 + SafeInsets.top)
             if model.isLoadingUsers && model.users.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity)

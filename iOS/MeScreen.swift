@@ -231,13 +231,14 @@ private struct ProfileView: View {
         StickyPager(
             titles: MeLibraryTab.allCases.map(\.title),
             selection: $tabIndex,
+            pinInset: SafeInsets.top,
             pages: MeLibraryTab.allCases.map { tab in
                 AnyView(tabPage(tab).environment(\.openVideo, openVideo))
             }
         ) {
-            profileHeader
+            profileHeader.padding(.top, SafeInsets.top)
         }
-        .ignoresSafeArea(edges: .bottom)
+        .ignoresSafeArea()
         .background(Color(.systemBackground))
         .task { await library.ensureLoaded(.history, user: user) }
         .onChange(of: tabIndex) { next in
@@ -259,7 +260,7 @@ private struct ProfileView: View {
         let error = library.errors[tab]
 
         return ScrollView {
-            Color.clear.frame(height: 50)
+            Color.clear.frame(height: 50 + SafeInsets.top)
             if tab == .favorites, !library.folders.isEmpty {
                 folderStrip
             }

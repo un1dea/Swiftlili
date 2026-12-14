@@ -180,3 +180,13 @@ struct FloatingGlassRounded: ViewModifier {
         }
     }
 }
+
+
+/// 状态栏高度（刘海 / 灵动岛）。各页让内容从状态栏**下面**滚过（状态栏透明、不挡内容），
+/// 顶部悬浮控件和首屏留白自己加上这段高度。
+@MainActor
+enum SafeInsets {
+    static var top: CGFloat {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+}
