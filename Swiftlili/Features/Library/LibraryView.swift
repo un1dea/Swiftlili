@@ -45,8 +45,8 @@ struct LibraryView: View {
         HStack(spacing: 12) {
             if model.mode == .history {
                 FullWidthSegmented(options: LibraryViewModel.HistoryFilter.allCases.map { ($0.title, $0) },
-                                   selection: $model.historyFilter, height: 24, fontSize: 12)
-                    .frame(width: 180)
+                                   selection: $model.historyFilter)
+                    .frame(width: 200)
                 historySearchField
             }
             if !model.folders.isEmpty {
