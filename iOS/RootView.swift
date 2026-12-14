@@ -113,6 +113,8 @@ struct PadRoot: View {
                     Label(section.title, systemImage: section.symbol).tag(section)
                 }
                 .navigationBarTitleDisplayMode(.inline)
+                // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。
+                .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
             } detail: {
                 SectionScreen(section: selection).id(selection)
                     .background(SplitBehaviorAdapter(overlay: portrait || fullscreen.isFullscreen || fullscreen.videoPageActive))
