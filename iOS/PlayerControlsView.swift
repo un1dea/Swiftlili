@@ -94,6 +94,10 @@ struct PlayerControlsView: View {
         }
         // 玻璃和图标按画面亮度切换：亮画面 → 浅色玻璃 + 深色图标；暗画面 → 深色玻璃 + 白色图标。
         .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
+        // 拖动进度（手势或进度条）时，中间按钮整体隐藏，只留拖动状态指示。
+        .opacity(playback.isScrubbing ? 0 : 1)
+        .allowsHitTesting(!playback.isScrubbing)
+        .animation(.easeOut(duration: 0.15), value: playback.isScrubbing)
     }
 
     /// 玻璃圆钮：液态玻璃 / 毛玻璃底 + 白色图标。
@@ -211,8 +215,10 @@ private struct Scrubber: View {
                     .onChanged { drag in
                         if !playback.isScrubbing { playback.beginScrub() }
                         playback.scrub(to: Double(drag.location.x / max(geo.size.width, 1)) * duration)
+                        playback.hud = PlayerHUD(kind: .seek(current: playback.scrubTime, total: playback.duration,
+                                                             delta: playback.scrubTime - playback.currentTime))
                     }
-                    .onEnded { _ in playback.endScrub() }
+                    .onEnded { _ in playback.endScrub(); playback.dismissHUD(after: 0.5) }
             )
             .animation(.easeOut(duration: 0.12), value: playback.isScrubbing)
         }

@@ -283,16 +283,19 @@ extension View {
 /// 加载指示：玻璃圆盘 + 一圈转动的弧线（代替裸的 `ProgressView`），可带一行说明。
 struct GlassLoadingView: View {
     var text: String? = nil
-    @State private var spinning = false
 
     var body: some View {
         VStack(spacing: 10) {
             ZStack {
                 Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 3)
-                Circle()
-                    .trim(from: 0, to: 0.28)
-                    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
+                // 用时间驱动旋转：不受外层 `.transaction` / 动画关闭的影响，也不会因视图重建停住。
+                TimelineView(.animation) { context in
+                    let t = context.date.timeIntervalSinceReferenceDate
+                    Circle()
+                        .trim(from: 0, to: 0.28)
+                        .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees((t / 0.9).truncatingRemainder(dividingBy: 1) * 360))
+                }
             }
             .frame(width: 26, height: 26)
             .glassForeground()
@@ -306,7 +309,6 @@ struct GlassLoadingView: View {
                     .modifier(FloatingGlassCapsule(clear: true))
             }
         }
-        .onAppear { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spinning = true } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text ?? "正在加载")
     }
