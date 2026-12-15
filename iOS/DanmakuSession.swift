@@ -8,7 +8,8 @@ final class DanmakuSession: ObservableObject {
     let canvas = DanmakuCanvasView(frame: .zero)
 
     @Published var isEnabled: Bool {
-        didSet { UserDefaults.standard.set(isEnabled, forKey: "danmakuEnabled"); canvas.isEnabled = isEnabled }
+        // 本次观看的临时开关（初始值来自设置里的「默认开启弹幕」），不写回设置。
+        didSet { canvas.isEnabled = isEnabled }
     }
     @Published var opacity: Double {
         didSet { UserDefaults.standard.set(opacity, forKey: "danmakuOpacity"); canvas.displayOpacity = opacity }
@@ -29,17 +30,20 @@ final class DanmakuSession: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        isEnabled = defaults.object(forKey: "danmakuEnabled") as? Bool ?? true
+        isEnabled = MobileSettings.shared.defaultDanmakuEnabled
         opacity = defaults.object(forKey: "danmakuOpacity") as? Double ?? 0.9
         fontScale = defaults.object(forKey: "danmakuFontScale") as? Double ?? 1.0
         canvas.isEnabled = isEnabled
         canvas.displayOpacity = opacity
         canvas.fontScale = fontScale
+        canvas.areaFraction = MobileSettings.shared.danmakuArea
     }
 
     /// 换了视频 / 分P：清空旧弹幕，挂到新的播放器上。
     func start(bvid: String, cid: Int64, duration: TimeInterval, player: AVPlayer) {
         stop()
+        // 每次开始新的播放都按当前设置取显示区域、默认开关。
+        canvas.areaFraction = MobileSettings.shared.danmakuArea
         self.bvid = bvid
         self.cid = cid
         self.duration = duration
@@ -146,7 +150,7 @@ final class DanmakuSession: ObservableObject {
         all.append(contentsOf: new.filter { !known.contains($0.id) })
         all.sort { $0.time < $1.time }
         // 滚动 / 顶部 / 底部走画布；高级弹幕（mode 7）单独一层；代码 / BAS 弹幕（8、9）不支持。
-        let settings = DanmakuFilterSettings(allowsAdvanced: true, allowsSubtitle: false, allowsSpecial: true)
+        let settings = MobileSettings.shared.danmakuFilter
         let filtered = DanmakuFilter.apply(settings, to: all)
         canvas.messages = filtered.filter { !DanmakuMode.isAdvanced($0.mode) }
         canvas.specialMessages = filtered.filter { $0.mode == 7 }

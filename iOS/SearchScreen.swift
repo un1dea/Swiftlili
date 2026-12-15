@@ -3,12 +3,14 @@ import SwiftliliKit
 
 enum MobileSearchScope: Int, CaseIterable, Identifiable {
     case video = 0
-    case user = 1
-    case live = 2
+    case bangumi = 1
+    case user = 2
+    case live = 3
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .video: "视频"
+        case .bangumi: "番剧"
         case .user: "UP 主"
         case .live: "直播间"
         }
@@ -44,18 +46,26 @@ final class SearchModel: ObservableObject {
     @Published private(set) var hasLoadedLive = false
     private var livePage = 0
 
+    @Published var bangumi: [BangumiCard] = []
+    @Published var isLoadingBangumi = false
+    @Published var isLoadingMoreBangumi = false
+    @Published var hasMoreBangumi = true
+    @Published var bangumiError: String?
+    @Published private(set) var hasLoadedBangumi = false
+    private var bangumiPage = 0
+
     private var videoPage = 0
     private var userPage = 0
     private var generation = 0
     private var suggestionTask: Task<Void, Never>?
     private static let historyKey = "ios.search.history"
-    private static let maxHistory = 12
+    private static let maxHistory = 8
 
     init() {
-        history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []
+        history = Array((UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []).prefix(Self.maxHistory))
     }
 
-    func reloadHistory() { history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? [] }
+    func reloadHistory() { history = Array((UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []).prefix(Self.maxHistory)) }
     func record(_ keyword: String) { recordHistory(keyword) }
 
     func updateSuggestions(for text: String) {
@@ -96,11 +106,11 @@ final class SearchModel: ObservableObject {
 
         generation += 1
         activeQuery = trimmed
-        videos = []; users = []; liveRooms = []
-        videoPage = 0; userPage = 0; livePage = 0
-        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true
-        videoError = nil; userError = nil; liveError = nil
-        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false
+        videos = []; users = []; liveRooms = []; bangumi = []
+        videoPage = 0; userPage = 0; livePage = 0; bangumiPage = 0
+        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true; hasMoreBangumi = true
+        videoError = nil; userError = nil; liveError = nil; bangumiError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false; hasLoadedBangumi = false
         hasSearched = true
 
         await ensureLoaded(scope: initialScope)
@@ -112,6 +122,9 @@ final class SearchModel: ObservableObject {
         case .video:
             guard !hasLoadedVideos, !isLoadingVideos else { return }
             await loadVideoPage(1, generation: generation)
+        case .bangumi:
+            guard !hasLoadedBangumi, !isLoadingBangumi else { return }
+            await loadBangumiPage(1, generation: generation)
         case .user:
             guard !hasLoadedUsers, !isLoadingUsers else { return }
             await loadUserPage(1, generation: generation)
@@ -127,6 +140,9 @@ final class SearchModel: ObservableObject {
         case .video:
             videoError = nil
             await loadVideoPage(1, generation: generation)
+        case .bangumi:
+            bangumiError = nil
+            await loadBangumiPage(1, generation: generation)
         case .user:
             userError = nil
             await loadUserPage(1, generation: generation)
@@ -134,6 +150,11 @@ final class SearchModel: ObservableObject {
             liveError = nil
             await loadLivePage(1, generation: generation)
         }
+    }
+
+    func loadMoreBangumiIfNeeded() async {
+        guard hasSearched, hasMoreBangumi, !isLoadingBangumi, !isLoadingMoreBangumi, !activeQuery.isEmpty else { return }
+        await loadBangumiPage(bangumiPage + 1, generation: generation)
     }
 
     func loadMoreLiveIfNeeded() async {
@@ -156,12 +177,13 @@ final class SearchModel: ObservableObject {
         suggestionTask?.cancel()
         suggestions = []
         activeQuery = ""
-        videos = []; users = []; liveRooms = []
-        videoPage = 0; userPage = 0; livePage = 0
-        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true
-        videoError = nil; userError = nil; liveError = nil
-        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false
+        videos = []; users = []; liveRooms = []; bangumi = []
+        videoPage = 0; userPage = 0; livePage = 0; bangumiPage = 0
+        hasMoreVideos = true; hasMoreUsers = true; hasMoreLive = true; hasMoreBangumi = true
+        videoError = nil; userError = nil; liveError = nil; bangumiError = nil
+        hasLoadedVideos = false; hasLoadedUsers = false; hasLoadedLive = false; hasLoadedBangumi = false
         hasSearched = false
+        isLoadingBangumi = false; isLoadingMoreBangumi = false
         isLoadingVideos = false; isLoadingMoreVideos = false
         isLoadingUsers = false; isLoadingMoreUsers = false
         isLoadingLive = false; isLoadingMoreLive = false
@@ -214,6 +236,35 @@ final class SearchModel: ObservableObject {
         }
     }
 
+    private func loadBangumiPage(_ targetPage: Int, generation reqGen: Int) async {
+        if targetPage == 1 { isLoadingBangumi = true } else { isLoadingMoreBangumi = true }
+        defer {
+            if reqGen == generation { isLoadingBangumi = false; isLoadingMoreBangumi = false }
+        }
+        do {
+            let signedItems = try await WBISigner.shared.sign([
+                "search_type": "media_bangumi", "keyword": activeQuery, "page": String(targetPage),
+                "platform": "pc", "highlight": "1", "web_location": "1430654"
+            ])
+            let response = try await APIClient.shared.send(BangumiSearchEndpoint(signedItems: signedItems))
+            guard reqGen == generation else { return }
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            var known = Set(bangumi.map(\.id))
+            let fresh = data.cards.filter { known.insert($0.id).inserted }
+            bangumi.append(contentsOf: fresh)
+            bangumiPage = targetPage
+            hasLoadedBangumi = true
+            hasMoreBangumi = !data.cards.isEmpty && !fresh.isEmpty
+        } catch is CancellationError {
+        } catch {
+            guard reqGen == generation else { return }
+            if targetPage == 1 { bangumiError = error.localizedDescription }
+            hasMoreBangumi = false
+        }
+    }
+
     private func loadLivePage(_ targetPage: Int, generation reqGen: Int) async {
         if targetPage == 1 { isLoadingLive = true } else { isLoadingMoreLive = true }
         defer {
@@ -256,6 +307,7 @@ final class SearchModel: ObservableObject {
             thumbnailURL: cover,
             ownerID: room.uid)
         video.liveRoomID = room.roomid
+        video.liveOffline = room.liveStatus != 1
         return video
     }
 
@@ -309,6 +361,7 @@ struct SearchScreen: View {
     var initialQuery = ""
     @StateObject private var model = SearchModel()
     @Environment(\.openVideo) private var openVideo
+    @Environment(\.openBangumi) private var openBangumi
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @State private var text = ""
     @State private var scopeIndex = 0
@@ -319,6 +372,8 @@ struct SearchScreen: View {
     private var currentScope: MobileSearchScope {
         MobileSearchScope(rawValue: scopeIndex) ?? .video
     }
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     private var showingSuggestions: Bool {
         isFocused && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.suggestions.isEmpty
@@ -334,6 +389,7 @@ struct SearchScreen: View {
                 PagerRepresentable(
                     pages: [
                         AnyView(videoResultsScroll.environment(\.openVideo, openVideo)),
+                        AnyView(bangumiResultsScroll.environment(\.openBangumi, openBangumi)),
                         AnyView(userResultsScroll),
                         AnyView(liveResultsScroll.environment(\.openVideo, openVideo))
                     ],
@@ -343,7 +399,7 @@ struct SearchScreen: View {
                 .ignoresSafeArea()
             }
 
-            TopScrim(height: SafeInsets.top + (model.hasSearched ? 112 : 68))
+            TopScrim(height: SafeInsets.top + (model.hasSearched && !isPad ? 112 : 68))
 
             searchHeader
         }
@@ -387,39 +443,83 @@ struct SearchScreen: View {
 
     // MARK: - 顶部悬浮液态玻璃搜索栏 + 范围切换
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("搜索视频、番剧、UP 主", text: $text)
+                .font(.body)
+                .submitLabel(.search)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($isFocused)
+                .onSubmit { submit(text) }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    model.clearSearch()
+                    isFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索词")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .modifier(FloatingGlassCapsule(interactive: true))
+    }
+
     private var searchHeader: some View {
+        Group {
+            if isPad { padHeader } else { phoneHeader }
+        }
+    }
+
+    /// iPad：一行搞定。左边是与侧栏按钮同位置的返回圆钮，搜索框和范围切换器在同一条水平中线上并排居中
+    /// （iPhone 那种「搜索框一行 + 切换器一行」在宽屏上会浪费一整条高度，而且切换器孤零零地悬在中间）。
+    private var padHeader: some View {
+        let showsScope = model.hasSearched && !showingSuggestions
+        return ZStack(alignment: .leading) {
+            HStack(spacing: 12) {
+                searchField.frame(maxWidth: showsScope ? 420 : 560)
+                if showsScope {
+                    TabSwitcher(titles: MobileSearchScope.allCases.map(\.title), progress: scopeProgress) { scopeIndex = $0 }
+                        .frame(width: 320)
+                }
+            }
+            .padding(.leading, 12 + 44 + 12)
+            .padding(.trailing, 12 + 44 + 12)
+            .frame(maxWidth: .infinity)
+
+            Button {
+                isFocused = false
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .modifier(FloatingGlassCircle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 12)
+            .accessibilityLabel("返回")
+        }
+        .padding(.top, SafeInsets.barTop(height: 44))
+        .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
+    }
+
+    private var phoneHeader: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索视频、UP 主", text: $text)
-                        .font(.body)
-                        .submitLabel(.search)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($isFocused)
-                        .onSubmit { submit(text) }
-                    if !text.isEmpty {
-                        Button {
-                            text = ""
-                            model.clearSearch()
-                            isFocused = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清除搜索词")
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .modifier(FloatingGlassCapsule(interactive: true))
+                searchField
 
                 Button("取消") {
                     isFocused = false
@@ -434,10 +534,7 @@ struct SearchScreen: View {
                     .buttonStyle(.plain)
             }
             .clipped()
-            .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 560 : .infinity)
-            .padding(.leading, max(14, 12 + sidebarInset))
-            .padding(.trailing, 14)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 14)
             .padding(.top, 8 + SafeInsets.top)
             .animation(.easeOut(duration: 0.2), value: isFocused || model.hasSearched)
 
@@ -446,7 +543,6 @@ struct SearchScreen: View {
                     titles: MobileSearchScope.allCases.map(\.title),
                     progress: scopeProgress
                 ) { scopeIndex = $0 }
-                .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 420 : .infinity)
                 .padding(.horizontal, 14)
             }
         }
@@ -572,7 +668,7 @@ struct SearchScreen: View {
     private var videoResultsScroll: some View {
         VideoCollection(
             videos: model.videos,
-            topInset: 100 + SafeInsets.top,
+            topInset: (isPad ? 60 : 100) + SafeInsets.top,
             footer: resultFooter(isLoading: model.isLoadingVideos, isLoadingMore: model.isLoadingMoreVideos, error: model.videoError,
                                  isEmpty: model.videos.isEmpty, hasLoaded: model.hasLoadedVideos, hasMore: model.hasMoreVideos,
                                  emptyText: "没有找到与「\(model.activeQuery)」相关的视频"),
@@ -583,10 +679,29 @@ struct SearchScreen: View {
         .ignoresSafeArea()
     }
 
+    private var bangumiResultsScroll: some View {
+        ScrollView {
+            Color.clear.frame(height: (isPad ? 60 : 100) + SafeInsets.top)
+            if model.isLoadingBangumi && model.bangumi.isEmpty {
+                BangumiGrid(cards: [], skeletons: 9)
+            } else if let error = model.bangumiError, model.bangumi.isEmpty {
+                errorView(error) { Task { await model.retry(scope: .bangumi) } }
+            } else if model.hasLoadedBangumi, model.bangumi.isEmpty {
+                emptyResultView("没有找到与「\(model.activeQuery)」相关的番剧")
+            } else {
+                BangumiGrid(cards: model.bangumi, skeletons: model.isLoadingMoreBangumi ? 3 : 0,
+                            onNearEnd: { Task { await model.loadMoreBangumiIfNeeded() } })
+            }
+            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .ignoresSafeArea()
+    }
+
     private var liveResultsScroll: some View {
         VideoCollection(
             videos: model.liveRooms,
-            topInset: 100 + SafeInsets.top,
+            topInset: (isPad ? 60 : 100) + SafeInsets.top,
             footer: resultFooter(isLoading: model.isLoadingLive, isLoadingMore: model.isLoadingMoreLive, error: model.liveError,
                                  isEmpty: model.liveRooms.isEmpty, hasLoaded: model.hasLoadedLive, hasMore: model.hasMoreLive,
                                  emptyText: "没有找到与「\(model.activeQuery)」相关的直播间"),
@@ -612,11 +727,9 @@ struct SearchScreen: View {
     private var userResultsScroll: some View {
         let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
         return ScrollView {
-            Color.clear.frame(height: 92 + SafeInsets.top)
+            Color.clear.frame(height: (isPad ? 52 : 92) + SafeInsets.top)
             if model.isLoadingUsers && model.users.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 50)
+                UserRowsSkeleton().padding(.top, 14)
             } else if let error = model.userError, model.users.isEmpty {
                 errorView(error) { Task { await model.retry(scope: .user) } }
             } else if model.hasLoadedUsers, model.users.isEmpty {
@@ -673,9 +786,7 @@ struct SearchScreen: View {
 
     @ViewBuilder private func loadMoreFooter(isLoadingMore: Bool, hasMore: Bool) -> some View {
         if isLoadingMore {
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(20)
+            UserRowsSkeleton(count: 2).padding(.vertical, 8)
         } else if !hasMore {
             Text("没有更多结果")
                 .font(.footnote)
@@ -740,7 +851,7 @@ private struct SearchUserCard: View {
 }
 
 /// 自动换行的胶囊流式布局（用于最近搜索历史）。
-private struct SearchFlowLayout: Layout {
+struct SearchFlowLayout: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

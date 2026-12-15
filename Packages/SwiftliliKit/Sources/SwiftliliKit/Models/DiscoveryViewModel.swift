@@ -11,7 +11,7 @@ public final class DiscoveryViewModel: ObservableObject {
     @Published public var errorMessage: String?
     private let mode: Mode
     private var page = 0
-    private var hasMore = true
+    public private(set) var hasMore = true
 
     public init(mode: Mode) { self.mode = mode }
 

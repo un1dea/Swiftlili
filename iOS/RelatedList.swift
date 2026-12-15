@@ -15,7 +15,7 @@ struct RelatedList: View {
                 Button { open(video) } label: { RelatedRow(video: video) }.buttonStyle(.plain)
             }
             if isLoading {
-                ProgressView().frame(maxWidth: .infinity).padding(20)
+                if videos.isEmpty { RelatedSkeleton() } else { RelatedSkeleton(count: 2) }
             } else if failed {
                 VStack(spacing: 8) {
                     Text("相关推荐加载失败").font(.callout).foregroundStyle(.secondary)

@@ -7,7 +7,7 @@ struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
 
     private let sections: [(title: String, items: [AppDestination])] = [
-        ("发现", [.home, .popular, .dynamic, .live]),
+        ("发现", [.home, .popular, .dynamic, .live, .bangumi]),
         ("我的", [.profile, .watchLater, .favorites, .history, .following])
     ]
 

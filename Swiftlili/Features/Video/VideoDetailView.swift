@@ -24,16 +24,19 @@ struct VideoDetailView: View {
     private let initialCID: Int64?
     /// 这次进入页面是否属于"续播"（自动连播 / 点队列另一集）。续播要无视"自动播放"开关直接起播。
     private let initialContinuesPlayback: Bool
+    /// 从历史记录进入时接口给的上次位置（秒）。
+    private let initialResumeSeconds: Int?
 
     private let pagePadding: CGFloat = 24
     /// 左右边距：与右侧栏内容的边距一致。
     private let sideInset: CGFloat = 16
     private let maxColumnWidth: CGFloat = 1280
 
-    init(bvid: String, initialCID: Int64? = nil, initialContinuesPlayback: Bool = false) {
+    init(bvid: String, initialCID: Int64? = nil, initialContinuesPlayback: Bool = false, initialResumeSeconds: Int? = nil, seasonID: Int64? = nil) {
+        self.initialResumeSeconds = initialResumeSeconds
         self.initialCID = initialCID
         self.initialContinuesPlayback = initialContinuesPlayback
-        _model = StateObject(wrappedValue: VideoDetailViewModel(bvid: bvid))
+        _model = StateObject(wrappedValue: VideoDetailViewModel(bvid: bvid, seasonID: seasonID))
     }
 
     var body: some View {
@@ -62,6 +65,7 @@ struct VideoDetailView: View {
             model.stop()
             if VideoSidePaneCenter.shared.model === model { VideoSidePaneCenter.shared.model = nil }
         }
+        .onChange(of: settings.rememberProgress) { model.vlcController.reportsProgress = $0 }
         .onChange(of: appState.user) { user in
             model.vlcController.hasVIPAccess = user?.isVIP == true
         }
@@ -78,13 +82,14 @@ struct VideoDetailView: View {
                 appState.openVideo(entry.bvid, cid: entry.cid, rememberHistory: false, continuesPlayback: true)
             }
             model.vlcController.hasVIPAccess = appState.user?.isVIP == true
+            model.vlcController.reportsProgress = settings.rememberProgress
             model.vlcController.danmakuEnabled = settings.defaultDanmakuEnabled && !settings.lowPowerMode
             // 全局的"简洁弹幕模式"决定弹幕形式；视频页控制栏里的切换是本次会话的临时覆盖。
             model.vlcController.flowingDanmaku = !settings.danmakuSimpleMode
             model.setRate(Float(settings.defaultSpeed))
             await model.load(quality: settings.defaultQuality,
                              autoplay: initialContinuesPlayback || settings.autoplay,
-                             rememberProgress: settings.rememberProgress,
+                             resumeTime: settings.rememberProgress ? initialResumeSeconds.map(Double.init) : nil,
                              preferredCID: initialCID)
             if appState.user != nil { await model.loadInteractionState() }
         }

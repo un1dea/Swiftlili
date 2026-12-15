@@ -10,7 +10,9 @@ final class LiveViewModel: ObservableObject {
     @Published private(set) var area: LiveParentArea = LiveParentArea.all[0]
 
     private var page = 0
-    private var hasMore = true
+    private(set) var hasMore = true
+    /// 常驻一份：进直播间再回来时列表和滚动位置原样还在。
+    static let shared = LiveViewModel()
 
     func loadInitialIfNeeded() async {
         guard rooms.isEmpty, !isLoading else { return }

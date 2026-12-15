@@ -2,8 +2,13 @@ import Foundation
 
 public enum Formatters {
     public static func count(_ value: Int) -> String {
-        if value >= 100_000_000 { return String(format: "%.1f亿", Double(value) / 100_000_000) }
-        if value >= 10_000 { return String(format: "%.1f万", Double(value) / 10_000) }
+        // 306.0万 → 306万、7.0万 → 7万；100 以上不带小数（卡片里空间紧，小数位没有信息量）。
+        func compact(_ v: Double, _ unit: String) -> String {
+            let text = v >= 100 ? String(format: "%.0f", v) : String(format: "%.1f", v)
+            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + unit
+        }
+        if value >= 100_000_000 { return compact(Double(value) / 100_000_000, "亿") }
+        if value >= 10_000 { return compact(Double(value) / 10_000, "万") }
         return String(value)
     }
 

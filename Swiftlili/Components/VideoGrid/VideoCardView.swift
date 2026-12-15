@@ -13,6 +13,20 @@ final class VideoCardView: NSView {
     private let creatorLayer = CATextLayer()
     private let statsLayer = CATextLayer()
 
+    private let progressTrack = CALayer()
+    private let progressFill = CALayer()
+    private var watchedFraction: CGFloat?
+    private let skeletonBars = (0..<3).map { _ in CALayer() }
+    private var isSkeleton = false
+
+    // 直播标记（封面左上角）：粉色「● 直播」；没开播时是灰色「未开播」。和 iOS 的直播卡保持一致。
+    private let liveBackground = CALayer()
+    private let liveDot = CALayer()
+    private let liveText = CATextLayer()
+    private var isLiveCard = false
+    private var isLiveOffline = false
+    private static let liveFont = NSFont.systemFont(ofSize: 11, weight: .bold)
+
     private(set) var videoID: String?
     private var imageTask: Task<Void, Never>?
     private(set) var isHovered = false
@@ -35,6 +49,11 @@ final class VideoCardView: NSView {
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         imageContainer.addSublayer(imageLayer)
+        progressTrack.backgroundColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        progressFill.backgroundColor = NSColor.controlAccentColor.cgColor
+        progressTrack.isHidden = true; progressFill.isHidden = true
+        imageContainer.addSublayer(progressTrack)
+        imageContainer.addSublayer(progressFill)
         layer?.addSublayer(imageContainer)
 
         badgeBackground.cornerRadius = 4
@@ -48,6 +67,20 @@ final class VideoCardView: NSView {
         configure(creatorLayer, font: Self.metaFont, wrapped: false)
         configure(statsLayer, font: Self.metaFont, wrapped: false)
         for l in [titleLayer, creatorLayer, statsLayer] { layer?.addSublayer(l) }
+        for bar in skeletonBars { bar.cornerRadius = 5; bar.isHidden = true; layer?.addSublayer(bar) }
+        liveBackground.cornerRadius = 10
+        liveBackground.cornerCurve = .continuous
+        liveDot.cornerRadius = 2.5
+        liveDot.backgroundColor = NSColor.white.cgColor
+        liveText.font = Self.liveFont
+        liveText.fontSize = Self.liveFont.pointSize
+        liveText.foregroundColor = NSColor.white.cgColor
+        liveText.alignmentMode = .center
+        for l in [liveBackground, liveDot, liveText] { l.isHidden = true; l.actions = noImplicitActions; layer?.addSublayer(l) }
+        // 文字图层在提交事务时才真正绘制，此时 `setDisableActions` 已经不生效：复用卡片换内容会出现
+        // 新旧文字交叉淡入的"重影"。显式关掉这些属性的隐式动画。
+        for l in [badgeText, titleLayer, creatorLayer, statsLayer] { l.actions = noImplicitActions }
+        for l in [badgeBackground] + skeletonBars { l.actions = noImplicitActions }
         updateColors()
     }
 
@@ -64,7 +97,43 @@ final class VideoCardView: NSView {
 
     // MARK: Configure
 
+    /// 翻页占位：灰色封面 + 三条灰条，轻轻呼吸（开了"减少动态效果"就不动）。
+    func configureSkeleton() {
+        imageTask?.cancel(); imageTask = nil
+        videoID = nil
+        isSkeleton = true
+        title = ""; creator = ""; stats = ""; duration = ""
+        setImage(nil, animated: false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        titleLayer.string = nil; creatorLayer.string = nil; statsLayer.string = nil
+        badgeText.isHidden = true; badgeBackground.isHidden = true
+        isLiveCard = false
+        watchedFraction = nil
+        progressTrack.isHidden = true; progressFill.isHidden = true
+        for l in [liveBackground, liveDot, liveText] { l.isHidden = true }
+        for bar in skeletonBars { bar.isHidden = false }
+        CATransaction.commit()
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1; pulse.toValue = 0.45
+        pulse.duration = 0.8; pulse.autoreverses = true; pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            ([imageContainer] + skeletonBars).forEach { $0.add(pulse, forKey: "pulse") }
+        }
+        updateColors()
+        needsLayout = true
+    }
+
+    private func endSkeleton() {
+        guard isSkeleton else { return }
+        isSkeleton = false
+        for bar in skeletonBars { bar.isHidden = true }
+        ([imageContainer] + skeletonBars).forEach { $0.removeAnimation(forKey: "pulse") }
+    }
+
     func configure(with video: Video) {
+        endSkeleton()
         videoID = video.id
         title = video.title; creator = video.creator
         stats = video.statsLine; duration = video.duration
@@ -74,7 +143,16 @@ final class VideoCardView: NSView {
         CATransaction.setDisableActions(true)
         titleLayer.string = title; creatorLayer.string = creator
         statsLayer.string = stats; badgeText.string = duration
-        badgeText.isHidden = duration.isEmpty; badgeBackground.isHidden = duration.isEmpty
+        isLiveCard = video.isLive
+        watchedFraction = video.watchedFraction.map { CGFloat($0) }
+        progressTrack.isHidden = watchedFraction == nil; progressFill.isHidden = watchedFraction == nil
+        isLiveOffline = video.isLive && video.liveOffline
+        let showsDuration = !duration.isEmpty && !isLiveCard      // 直播没有时长
+        badgeText.isHidden = !showsDuration; badgeBackground.isHidden = !showsDuration
+        liveText.string = isLiveOffline ? "未开播" : "直播"
+        liveBackground.isHidden = !isLiveCard; liveText.isHidden = !isLiveCard
+        liveDot.isHidden = !isLiveCard || isLiveOffline
+        liveBackground.backgroundColor = (isLiveOffline ? NSColor.systemGray : NSColor.controlAccentColor).cgColor
         CATransaction.commit()
         needsLayout = true
 
@@ -91,6 +169,7 @@ final class VideoCardView: NSView {
     }
 
     func recycle() {
+        endSkeleton()
         imageTask?.cancel()
         imageTask = nil
         videoID = nil
@@ -152,12 +231,26 @@ final class VideoCardView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in [badgeText, titleLayer, creatorLayer, statsLayer] { l.contentsScale = scale }
+        for l in [badgeText, titleLayer, creatorLayer, statsLayer, liveText] { l.contentsScale = scale }
         imageContainer.frame = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
         imageLayer.bounds = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
         imageLayer.position = CGPoint(x: width / 2, y: thumbHeight / 2)
 
-        if !duration.isEmpty {
+        progressTrack.frame = CGRect(x: 0, y: thumbHeight - 3, width: width, height: 3)
+        progressFill.frame = CGRect(x: 0, y: thumbHeight - 3, width: watchedFraction.map { min(width, max(3, width * $0)) } ?? 0, height: 3)
+        if isLiveCard {
+            // 「圆点 + 文字」作为一个整体在胶囊里水平居中：左右各留 9pt，圆点与文字间隔 5pt。
+            let label = isLiveOffline ? "未开播" : "直播"
+            let textW = ceil((label as NSString).size(withAttributes: [.font: Self.liveFont]).width)
+            let dotW: CGFloat = isLiveOffline ? 0 : 5, gap: CGFloat = isLiveOffline ? 0 : 5
+            let pad: CGFloat = 9
+            let w = pad * 2 + dotW + gap + textW
+            let origin = CGPoint(x: 8, y: 8)
+            liveBackground.frame = CGRect(x: origin.x, y: origin.y, width: w, height: 20)
+            liveDot.frame = CGRect(x: origin.x + pad, y: origin.y + 7.5, width: 5, height: 5)
+            liveText.frame = CGRect(x: origin.x + pad + dotW + gap, y: origin.y + 3, width: textW, height: 15)
+        }
+        if !duration.isEmpty, !isLiveCard {
             let textSize = (duration as NSString).size(withAttributes: [.font: Self.badgeFont])
             let w = ceil(textSize.width), h = ceil(textSize.height)
             let bg = CGRect(x: width - w - 15, y: thumbHeight - h - 12, width: w + 10, height: h + 4)
@@ -170,6 +263,14 @@ final class VideoCardView: NSView {
         creatorLayer.frame = CGRect(x: 0, y: y, width: width, height: 16)
         y += 16
         statsLayer.frame = CGRect(x: 0, y: y, width: width, height: 16)
+        if isSkeleton {
+            let widths: [CGFloat] = [0.92, 0.62, 0.45]
+            var by = thumbHeight + 12
+            for (bar, f) in zip(skeletonBars, widths) {
+                bar.frame = CGRect(x: 0, y: by, width: floor(width * f), height: 13)
+                by += 20
+            }
+        }
         CATransaction.commit()
     }
 
@@ -183,6 +284,7 @@ final class VideoCardView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             imageContainer.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+            for bar in skeletonBars { bar.backgroundColor = NSColor.quaternaryLabelColor.cgColor }
             creatorLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
             statsLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
             updateTitleColor()
@@ -199,7 +301,9 @@ final class VideoCardView: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "\(title)，\(creator)，\(stats)，时长 \(duration)" }
+    override func accessibilityLabel() -> String? {
+        isLiveCard ? "\(isLiveOffline ? "未开播" : "直播")，\(title)，\(creator)，\(stats)" : "\(title)，\(creator)，\(stats)，时长 \(duration)"
+    }
 }
 
 final class VideoGridItem: NSCollectionViewItem {
@@ -218,11 +322,13 @@ final class VideoGridItem: NSCollectionViewItem {
 @MainActor
 protocol VideoCellItem: AnyObject {
     func configureCell(_ video: Video)
+    func configureSkeleton()
     func setCellHovered(_ hovered: Bool)
 }
 
 extension VideoGridItem: VideoCellItem {
     func configureCell(_ video: Video) { card.configure(with: video) }
+    func configureSkeleton() { card.configureSkeleton() }
     func setCellHovered(_ hovered: Bool) { card.setHovered(hovered) }
 }
 
@@ -268,8 +374,10 @@ final class VideoRowView: NSView {
                              (creatorLayer, Self.metaFont, false), (statsLayer, Self.metaFont, false)] {
             l.font = f; l.fontSize = f.pointSize; l.isWrapped = wrap; l.truncationMode = .end
             l.allowsFontSubpixelQuantization = true
+            l.actions = noImplicitActions
             layer?.addSublayer(l)
         }
+        highlight.actions = ["position": NSNull(), "bounds": NSNull()]
         badgeText.foregroundColor = NSColor.white.cgColor
         updateColors()
     }
@@ -367,5 +475,13 @@ final class VideoRowItem: NSCollectionViewItem, VideoCellItem {
     override func loadView() { view = VideoRowView() }
     override func prepareForReuse() { super.prepareForReuse(); row.recycle() }
     func configureCell(_ video: Video) { row.configure(with: video) }
+    func configureSkeleton() {}
     func setCellHovered(_ hovered: Bool) { row.setHovered(hovered) }
 }
+
+
+/// 关掉文字 / 背景图层的隐式动画（内容、位置、尺寸、显隐、颜色）。
+@MainActor private let noImplicitActions: [String: CAAction] = [
+    "contents": NSNull(), "string": NSNull(), "position": NSNull(), "bounds": NSNull(),
+    "frame": NSNull(), "hidden": NSNull(), "foregroundColor": NSNull(), "backgroundColor": NSNull(),
+]

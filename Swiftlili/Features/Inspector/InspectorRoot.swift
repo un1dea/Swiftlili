@@ -44,12 +44,15 @@ private struct VideoInspector: View {
 
     private typealias Tab = AppState.VideoSidePaneTab
 
+    private var isBangumi: Bool { model.seasonID != nil }
     private var hasEpisodes: Bool { model.playlist?.isPresentable == true }
 
     /// 当前要显示的标签。没有选集时，停留在"选集"上的状态要回到评论。
     private var tab: Tab {
         let current = appState.videoSidePaneTab
-        return current == .episodes && !hasEpisodes ? .comments : current
+        if current == .episodes && !hasEpisodes { return .comments }
+        if current == .related && isBangumi { return .comments }
+        return current
     }
 
     var body: some View {
@@ -69,7 +72,8 @@ private struct VideoInspector: View {
     }
 
     private var header: some View {
-        var options: [(title: String, value: Tab)] = [(commentsTitle, .comments), ("相关推荐", .related)]
+        var options: [(title: String, value: Tab)] = [(commentsTitle, .comments)]
+        if !isBangumi { options.append(("相关推荐", .related)) }
         if hasEpisodes { options.append(("选集", .episodes)) }
         // 撑满宽度，左右边距与下面的内容（评论 14pt）对齐。
         return FullWidthSegmented(options: options, selection: Binding(
@@ -93,7 +97,7 @@ private struct VideoInspector: View {
                 CommentsView(subject: .video(aid: detail.aid), paneWidth: proxy.size.width, embeddedInCard: false)
             }
         } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            CommentsSkeleton()
         }
     }
 

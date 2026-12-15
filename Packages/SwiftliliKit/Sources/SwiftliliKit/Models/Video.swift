@@ -15,6 +15,14 @@ public struct Video: Identifiable, Hashable {
     public var comments = ""
     /// 直播间号：不为空表示这是一条直播（历史记录里的直播），`id` 形如 `live:<房间号>`。
     public var liveRoomID: Int64?
+    /// 从历史记录进入时，接口给的上次观看位置（秒）；其它入口为空。
+    public var resumeSeconds: Int?
+    /// 直播间当前没有开播（历史 / 搜索里的直播记录）。
+    public var liveOffline = false
+    /// 番剧分集：所属番剧的 season_id（视频页据此显示选集）。
+    public var seasonID: Int64?
+    /// 历史记录里的观看进度（0...1，看完为 1）；没有进度就是 nil。
+    public var watchedFraction: Double?
     public var isLive: Bool { liveRoomID != nil }
     public var bvid: String { id }
 

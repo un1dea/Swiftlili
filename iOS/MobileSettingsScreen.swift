@@ -1,0 +1,94 @@
+import SwiftUI
+import SwiftliliKit
+
+/// 设置页（「我的」里进入；未登录也能进）。分区与 macOS 版一致：通用 / 播放 / 弹幕 / 缓存。
+struct MobileSettingsScreen: View {
+    @EnvironmentObject private var settings: MobileSettings
+    @Environment(\.dismiss) private var dismiss
+    @State private var cacheBytes = 0
+    @State private var confirmClear = false
+    @FocusState private var keywordsFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("外观", selection: $settings.appearance) {
+                        ForEach(MobileAppearance.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } footer: { Text("默认跟随系统的浅色 / 深色。") }
+
+                Section {
+                    Picker("默认清晰度", selection: $settings.defaultQuality) {
+                        ForEach(MobileSettings.qualities, id: \.value) { Text($0.title).tag($0.value) }
+                    }
+                    Picker("默认倍速", selection: $settings.defaultSpeed) {
+                        ForEach(MobileSettings.speeds, id: \.self) { Text(String(format: "%gx", $0)).tag($0) }
+                    }
+                } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。") }
+
+                Section {
+                    Toggle("打开视频后自动播放", isOn: $settings.autoplay)
+                    Toggle("记住播放进度", isOn: $settings.rememberProgress)
+                } footer: { Text("开启后，从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
+
+                Section {
+                    Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)
+                    Toggle("简洁模式", isOn: $settings.danmakuSimpleMode)
+                } header: { Text("弹幕") } footer: { Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时开关。") }
+
+                Section {
+                    Picker("显示区域", selection: $settings.danmakuArea) {
+                        Text("1/4").tag(0.25); Text("半屏").tag(0.5); Text("3/4").tag(0.75); Text("全屏").tag(1.0)
+                    }
+                    Toggle("屏蔽顶部弹幕", isOn: inverted($settings.danmakuAllowsTop))
+                    Toggle("屏蔽底部弹幕", isOn: inverted($settings.danmakuAllowsBottom))
+                    Toggle("屏蔽高级弹幕", isOn: inverted($settings.danmakuAllowsAdvanced))
+                    Toggle("只显示高赞弹幕", isOn: $settings.danmakuHighLikedOnly)
+                    Picker("智能过滤", selection: $settings.danmakuSmartLevel) {
+                        Text("关闭").tag(0); Text("宽松").tag(9); Text("严格").tag(10)
+                    }
+                    Toggle("保留受保护的弹幕", isOn: $settings.danmakuProtectsShielded)
+                } header: { Text("弹幕过滤") } footer: {
+                    Text("高级弹幕指定位、渐隐、旋转的特效弹幕；只显示高赞会过滤掉约 99%。智能过滤按 B 站权重屏蔽，严格比宽松多屏蔽一档。受保护的弹幕不参与任何过滤。")
+                }
+
+                Section {
+                    TextEditor(text: $settings.danmakuBlockedKeywordsText)
+                        .focused($keywordsFocused)
+                        .font(.system(size: 14, design: .monospaced))
+                        .frame(minHeight: 88)
+                } header: { Text("屏蔽词") } footer: { Text("一行一个，不区分大小写，命中即整条不显示。") }
+
+                Section {
+                    HStack {
+                        Text("图片缓存")
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(cacheBytes), countStyle: .file)).foregroundStyle(.secondary)
+                    }
+                    Toggle("限制图片缓存大小", isOn: $settings.limitImageCache)
+                    Button("清除图片缓存", role: .destructive) { confirmClear = true }
+                        .disabled(cacheBytes == 0)
+                } header: { Text("缓存") } footer: {
+                    Text("缓存的封面和头像可以随时清除，之后会按需重新下载。")
+                }
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { keywordsFocused = false })
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .confirmationDialog("清除图片缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清除", role: .destructive) { ImageCache.shared.clear(); cacheBytes = ImageCache.shared.diskUsage }
+            }
+            .onChange(of: settings.limitImageCache) { ImageCache.shared.applyLimit($0) }
+            .onAppear { cacheBytes = ImageCache.shared.diskUsage }
+        }
+    }
+
+    /// 「屏蔽某类」与存储的「允许某类」语义相反。
+    private func inverted(_ value: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { !value.wrappedValue }, set: { value.wrappedValue = !$0 })
+    }
+}

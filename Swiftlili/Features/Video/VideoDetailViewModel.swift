@@ -59,8 +59,13 @@ final class VideoDetailViewModel: ObservableObject {
     /// 视频播完了把 App 强推到下一集"。
     var isPageVisible = true
 
-    init(bvid: String) {
+    /// 番剧分集：非 nil 时，播放队列取番剧的全部分集（普通稿件的 `ugc_season` / 分P 不适用）。
+    let seasonID: Int64?
+    private var bangumiPlaylist: PlaybackPlaylist?
+
+    init(bvid: String, seasonID: Int64? = nil) {
         self.bvid = bvid
+        self.seasonID = seasonID
         vlcController.qualityChangeHandler = { [weak self] quality in
             guard let self else { return }
             Task { await self.changeQuality(quality) }
@@ -125,7 +130,7 @@ final class VideoDetailViewModel: ObservableObject {
         return playlist?.entries.first { $0.bvid == bvid && $0.cid == currentPartCID }
     }
 
-    func load(quality: Int = 80, autoplay: Bool = true, rememberProgress: Bool = false,
+    func load(quality: Int = 80, autoplay: Bool = true, resumeTime: Double? = nil,
               preferredCID: Int64? = nil) async {
         // `.task` 在取消后会重跑，重跑时不能把已经接手的播放又停掉重来。
         guard !hasLoaded else { return }
@@ -137,6 +142,10 @@ final class VideoDetailViewModel: ObservableObject {
         if needsPlayerLoadingOverlay { vlcController.setVideoLoading(true) }
         isLoading = true; errorMessage = nil
         selectedQuality = quality == 0 ? 80 : quality
+        // 番剧：并行拉分集列表，建好再 applyPlaylist。
+        let seasonTask: Task<BangumiSeason?, Never>? = seasonID.map { id in
+            Task { try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: id)).result }
+        }
         do {
             let envelope = try await APIClient.shared.send(VideoDetailEndpoint(bvid: bvid))
             guard envelope.code == 0, let detail = envelope.data, let page = detail.pages.first else {
@@ -148,6 +157,10 @@ final class VideoDetailViewModel: ObservableObject {
             favoriteCount = detail.stat.favorite
             // 队列必须在换播放项之前建好：`nextEpisode` 是"这一集播完要不要
             // 往下走"的唯一依据，晚一拍就等于第一集播完时还不知道有下一集。
+            if let season = await seasonTask?.value, !season.episodes.isEmpty {
+                bangumiPlaylist = Self.makePlaylist(from: season)
+                AppState.shared.rememberBangumiEpisodes(season.episodes.map(\.bvid), seasonID: season.seasonID)
+            }
             applyPlaylist(detail)
             // 多分P：用户点的是"第 3 个分P"就得播第 3 个，不能一律回落到
             // `pages.first`（那正是"分P 点不动"的成因）。
@@ -162,7 +175,7 @@ final class VideoDetailViewModel: ObservableObject {
             } else {
                 try await replacePlayerItem(cid: target.cid, quality: selectedQuality,
                                             preservingTime: false, autoplay: autoplay,
-                                            resumeTime: rememberProgress ? vlcController.savedProgress(for: bvid) : nil)
+                                            resumeTime: resumeTime)
             }
             configureDanmakuLoading(cid: target.cid, duration: target.duration)
         } catch {
@@ -200,13 +213,23 @@ final class VideoDetailViewModel: ObservableObject {
         }
     }
 
+    /// 番剧分集 → 播放队列（正片在前；PV/花絮等 `section` 不在 `episodes` 里，不会混入）。
+    private static func makePlaylist(from season: BangumiSeason) -> PlaybackPlaylist {
+        let entries = season.episodes.enumerated().map { offset, ep in
+            PlaylistEntry(index: offset + 1, bvid: ep.bvid, aid: ep.aid, cid: ep.cid,
+                          title: ep.showTitle.isEmpty ? "第\(ep.number)话 \(ep.longTitle)" : ep.showTitle,
+                          duration: ep.durationSeconds)
+        }
+        return PlaybackPlaylist(source: .season(title: season.title), entries: entries)
+    }
+
     /// 根据稿件详情建立播放队列，并算出"下一集"。
     ///
     /// 再进同一个视频页（比如从 Mini Player 回来）要重算一次：那时 `detail`
     /// 是刚拿到的，队列仍是同一份，但 `hasAdvancedForCurrentEpisode` 是新的
     /// view model 的，必须放开闸门，否则这一集播完不会再续。
     private func applyPlaylist(_ detail: VideoDetailPayload) {
-        let playlist = PlaybackPlaylist.make(from: detail, currentBVID: bvid)
+        let playlist = bangumiPlaylist ?? PlaybackPlaylist.make(from: detail, currentBVID: bvid)
         self.playlist = playlist
         // 队列定位优先用"本次实际要播的分P cid"，它比 `vlcController.cid` 更及时
         // （后者要等播放器换完 media 才更新，界面高亮会慢一拍）。

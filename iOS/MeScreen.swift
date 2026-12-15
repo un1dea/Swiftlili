@@ -4,17 +4,28 @@ import SwiftliliKit
 
 struct MeScreen: View {
     @EnvironmentObject private var session: SessionModel
+    @State private var showSettings = false
 
     var body: some View {
         Group {
             if let user = session.user {
-                ProfileView(user: user)
+                ProfileView(user: user, onSettings: { showSettings = true })
             } else if session.isRestoring {
-                ProgressView()
+                ProfileSkeleton()
             } else {
                 LoginScreen()
+                    .overlay(alignment: .topTrailing) {
+                        Button { showSettings = true } label: {
+                            Image(systemName: "gearshape").font(.system(size: 19))
+                                .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4).padding(.trailing, 8)
+                        .accessibilityLabel("设置")
+                    }
             }
         }
+        .sheet(isPresented: $showSettings) { MobileSettingsScreen() }
         .toolbar(.hidden, for: .navigationBar)
     }
 }
@@ -174,11 +185,12 @@ private final class MobileLibraryModel: ObservableObject {
                     published: Formatters.relativeDate(item.viewAt), duration: "直播",
                     thumbnailURL: secureURL(item.cover), ownerID: item.authorMid)
                 live.liveRoomID = room
+                live.liveOffline = item.liveStatus != 1
                 return live
             }
             guard let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
             let progressText = item.progress < 0 ? "已看完" : (item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : "")
-            return Video(
+            var video = Video(
                 id: bvid,
                 title: item.title,
                 creator: item.authorName,
@@ -188,6 +200,10 @@ private final class MobileLibraryModel: ObservableObject {
                 thumbnailURL: secureURL(item.cover),
                 ownerID: item.authorMid
             )
+            if item.progress > 0 { video.resumeSeconds = item.progress }
+            if item.progress < 0 { video.watchedFraction = 1 }
+            else if item.progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(item.progress) / Double(item.duration)) }
+            return video
         }
         // 第一页（游标为空）整个替换；后续页追加。
         if oldMax == 0, oldViewAt == 0, oldBiz.isEmpty { historyVideos = [] }
@@ -238,6 +254,7 @@ private final class MobileLibraryModel: ObservableObject {
 
 private struct ProfileView: View {
     let user: AuthenticatedUser
+    var onSettings: () -> Void = {}
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
@@ -311,7 +328,10 @@ private struct ProfileView: View {
             onNearEnd: { video in Task { await library.loadMoreIfNeeded(tab, current: video) } },
             onSelect: { openVideo($0) },
             onRetry: { Task { await library.reload(tab, user: user) } },
-            onRefresh: { await library.reload(tab, user: user, isRefresh: true) }
+            onRefresh: { await library.reload(tab, user: user, isRefresh: true) },
+            context: tab == .watchLater ? .watchLater
+                : (tab == .favorites ? (library.selectedFolderID.map { .favorites(folderID: $0) } ?? .normal) : .normal),
+            onRemoved: { _ in Task { await library.reload(tab, user: user, isRefresh: true) } }
         )
         .ignoresSafeArea()
     }
@@ -338,6 +358,9 @@ private struct ProfileView: View {
                     Task { await library.reload(currentTab, user: user) }
                 } label: {
                     Label("刷新列表", systemImage: "arrow.clockwise")
+                }
+                Button { onSettings() } label: {
+                    Label("设置", systemImage: "gearshape")
                 }
                 Divider()
                 Button(role: .destructive) {

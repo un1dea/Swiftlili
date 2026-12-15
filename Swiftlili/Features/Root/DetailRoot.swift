@@ -91,7 +91,9 @@ struct DetailRoot: View {
                 VideoDetailView(
                     bvid: bvid,
                     initialCID: appState.selectedCID,
-                    initialContinuesPlayback: appState.videoContinuesPlayback
+                    initialContinuesPlayback: appState.videoContinuesPlayback,
+                    initialResumeSeconds: appState.selectedResumeSeconds,
+                    seasonID: appState.selectedSeasonID
                 )
                 // `.id` 必须同时带上分P cid：同一个稿件换分P 时 `videoPresentationID` 会 +1，
                 // 但把它单独当身份会让"同一视频重复进入"与"换分P"无法区分，模型不会重建。
@@ -110,6 +112,10 @@ struct DetailRoot: View {
             else { PlaceholderFeatureView(destination: .following) }
         case .dynamic: DynamicView()
         case .live: LiveView()
+        case .bangumi: BangumiView()
+        case .bangumiDetail:
+            if let id = appState.selectedBangumiSeasonID { BangumiDetailView(seasonID: id).id(id) }
+            else { PlaceholderFeatureView(destination: .bangumi) }
         case .liveRoom:
             if let roomID = appState.selectedLiveRoomID {
                 // 直播间是独立于视频页的页面；`.id` 带上进入次数，重复进入同一房间也会重建。

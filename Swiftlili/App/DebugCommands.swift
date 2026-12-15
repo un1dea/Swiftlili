@@ -16,7 +16,24 @@ enum DebugCommands {
     static let name = Notification.Name("life.vae.Swiftlili.debug")
     private static var token: NSObjectProtocol?
 
+    /// 常驻的主线程卡顿监视：间隔超过 40ms 就记一行到 /tmp/stall_live.txt（带主滚动视图的位置），用来分析真人操作时的掉帧。
+    private static func startStallMonitor() {
+        var last = CACurrentMediaTime(); let start = last; var lastY = 0.0
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
+            let now = CACurrentMediaTime(); let gap = now - last; last = now
+            let y = mainScrollView(in: MainWindowController.shared?.window.contentView)?.contentView.bounds.origin.y ?? 0
+            let dy = y - lastY; lastY = y
+            if gap > 0.040 || abs(dy) > 1200 {
+                let line = String(format: "t=%.2f gap=%.0fms dy=%.0f y=%.0f\n", now - start, gap * 1000, dy, y)
+                if let h = FileHandle(forWritingAtPath: "/tmp/stall_live.txt") { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+                else { try? line.write(toFile: "/tmp/stall_live.txt", atomically: true, encoding: .utf8) }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+    }
+
     static func install() {
+        startStallMonitor()
         token = DistributedNotificationCenter.default().addObserver(
             forName: name, object: nil, queue: .main) { note in
             let cmd = note.userInfo?["cmd"] as? String ?? ""
@@ -134,8 +151,18 @@ enum DebugCommands {
             try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) msgs=\(c.danmakuMessages.count) chat=\(LiveChatCenter.shared.chat.items.count) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             if arg.hasPrefix("live:") { state.searchKind = .live; state.searchText = String(arg.dropFirst(5)) }
+            else if arg.hasPrefix("bangumi:") { state.searchKind = .bangumi; state.searchText = String(arg.dropFirst(8)) }
             else { state.searchText = arg }
             state.submitSearch()
+        case "bangumi":     // arg: season_id（详情页）| tab名 discover/index/rank/timeline | ep:<season_id>（播放第一集）
+            if let id = Int64(arg) { state.openBangumi(id) }
+            else if arg.hasPrefix("ep:"), let id = Int64(arg.dropFirst(3)) {
+                Task { @MainActor in
+                    if let r = try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: id)).result, let ep = r.episodes.first {
+                        state.openVideo(ep.bvid, cid: ep.cid, seasonID: id)
+                    }
+                }
+            } else if let t = BangumiViewModel.Tab(rawValue: arg) { state.selection = .bangumi; BangumiViewModel.shared.tab = t }
         case "user":        // arg: mid
             if let mid = Int64(arg) { state.openUser(mid) }
         case "video":       // arg: bvid
@@ -166,6 +193,39 @@ enum DebugCommands {
             controller.showSettings()
         case "refresh":
             state.requestRefresh()
+        case "pip":
+            let c = PlaybackController.shared
+            c.togglePictureInPicture()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                try? "available=\(c.isPiPAvailable) active=\(c.isPiPActive) core=\(PlaybackController.core.isPiPActive)".write(toFile: "/tmp/pip.txt", atomically: true, encoding: .utf8)
+            }
+        case "autoscroll":  // arg: 秒数。以约 1500px/s 连续滚动主列表，同时记录主线程卡顿到 /tmp/stall.txt
+            guard let scroll = mainScrollView(in: window.contentView) else { break }
+            let parts = arg.split(separator: ",").compactMap { Double($0) }
+            let seconds = parts.first ?? 10; let px = Int32(parts.count > 1 ? parts[1] : 25)
+            var lastY = 0.0; var last = CACurrentMediaTime(); var lines: [String] = []; let start = last
+            let mon = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
+                let now = CACurrentMediaTime(); let gap = now - last; last = now
+                let yy = scroll.contentView.bounds.origin.y
+                if abs(yy - lastY) > Double(px) * 12 { lines.append(String(format: "JUMP t=%.2f dy=%.0f y=%.0f", now - start, yy - lastY, yy)) }
+                lastY = yy
+                if gap > 0.024 { lines.append(String(format: "t=%.2f gap=%.0fms y=%.0f", now - start, gap * 1000, scroll.contentView.bounds.origin.y)) }
+            }
+            let drive = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+                if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -px, wheel2: 0, wheel3: 0),
+                   let event = NSEvent(cgEvent: cg) { scroll.scrollWheel(with: event) }
+            }
+            RunLoop.main.add(mon, forMode: .common); RunLoop.main.add(drive, forMode: .common)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                mon.invalidate(); drive.invalidate()
+                try? (lines.joined(separator: "\n") + "\nend y=\(scroll.contentView.bounds.origin.y)").write(toFile: "/tmp/stall.txt", atomically: true, encoding: .utf8)
+            }
+        case "histfilter":  // arg: all | archive | live
+            LibraryViewModel.historyStore.historyFilter = LibraryViewModel.HistoryFilter(rawValue: arg) ?? .all
+        case "back":
+            state.goBack()
+        case "scrollreport":
+            if let sc = mainScrollView(in: window.contentView) { try? "y=\(sc.contentView.bounds.origin.y) top=\(sc.contentInsets.top)".write(toFile: "/tmp/scrollreport.txt", atomically: true, encoding: .utf8) }
         default: break
         }
     }

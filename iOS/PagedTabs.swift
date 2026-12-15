@@ -486,11 +486,16 @@ struct StickyHeaderWrapper: View {
 
     var body: some View {
         content
+            // 头部的宿主视图高度是固定的（上一次量到的高度）：不按理想高度布局，里面的文字会被这个高度截断，
+            // 展开简介时高度就永远长不出来。
+            .fixedSize(horizontal: false, vertical: true)
             .background(GeometryReader { geo in
                 Color.clear
                     .onAppear { onHeightChange(geo.size.height) }
                     .onChange(of: geo.size.height) { onHeightChange($0) }
             })
+            // 宿主视图比内容高的瞬间（动画中）内容要贴顶，否则会被居中、从中间向上下两边"推开"。
+            .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -614,6 +619,8 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         for host in [headerHost, tabBarHost] {
             addChild(host)
             host.view.backgroundColor = .clear
+            // 头部高度变化时由 UIKit 动画推开下面的内容；超出当前高度的部分被裁掉，随高度逐步露出。
+            if host === headerHost { host.view.clipsToBounds = true }
             if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
             outerScroll.addSubview(host.view)
             host.didMove(toParent: self)
@@ -669,9 +676,17 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         let rounded = ceil(newHeight)
         guard abs(rounded - headerHeight) > 0.5 else { return }
         let wasPinned = !outerCanScroll && headerHeight > 0
+        let animated = headerHeight > 0 && view.window != nil
         headerHeight = rounded
         view.setNeedsLayout()
-        view.layoutIfNeeded()
+        // 头部高度变化（展开简介等）：下面的列表整体顺着滑动，和里面文字的展开动画同步（只向下推）。
+        let relayout = { self.view.layoutIfNeeded() }
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+                           animations: relayout)
+        } else {
+            relayout()
+        }
         if wasPinned {
             isAdjusting = true
             outerScroll.contentOffset.y = headerHeight

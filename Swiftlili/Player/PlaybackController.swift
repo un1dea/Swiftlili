@@ -73,6 +73,9 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 自己刚发出的弹幕：不进普通弹幕列表（不受过滤 / 密度 / 轨道占满限制），由弹幕层直接优先显示并加框。
     @Published private(set) var ownDanmaku: DanmakuMessage?
     @Published var isVideoFullscreen = false
+    /// 系统画中画窗口是否正在显示。
+    @Published var isPiPActive = false
+    var isPiPAvailable: Bool { Self.core.isPiPSupported }
     @Published private(set) var volume = 100
     /// 键盘调音量时短暂显示的音量提示。
     @Published private(set) var showsVolumeHUD = false
@@ -122,6 +125,9 @@ final class PlaybackController: NSObject, ObservableObject {
     private var duration = 0
     private var startTimestamp = 0
     private var lastHeartbeatSecond = -1
+    /// 「记住播放进度」：关闭时只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。
+    var reportsProgress = true
+    private var hasReportedPlay = false
     private var lastTraceSampleSecond = -1
     private var pendingSeekTime: Double?
     private var shouldPlayAfterPendingSeek = true
@@ -225,7 +231,6 @@ final class PlaybackController: NSObject, ObservableObject {
               aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
               startTime: Double? = nil, isRetry: Bool = false) {
         reportProgress()
-        saveProgress()
         isLive = false
         errorMessage = nil
         hasReachedEnd = false
@@ -233,6 +238,7 @@ final class PlaybackController: NSObject, ObservableObject {
         self.duration = duration; durationSeconds = Double(duration)
         startTimestamp = Int(Date().timeIntervalSince1970)
         lastHeartbeatSecond = -1
+        hasReportedPlay = false
         pendingSeekTime = startTime.flatMap { $0 > 1 ? $0 : nil }
         shouldPlayAfterPendingSeek = autoplay
         timeSeconds = pendingSeekTime ?? 0
@@ -268,7 +274,6 @@ final class PlaybackController: NSObject, ObservableObject {
         }
         // 先收尾上一条点播的进度（此时 isLive 还是 false，才会真的保存）。
         reportProgress()
-        saveProgress()
         isLive = true
         errorMessage = nil
         hasReachedEnd = false
@@ -322,7 +327,7 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     func stop() {
-        saveProgress(); reportProgress()
+        reportProgress()
         Self.core.stop()
         isPlaying = false; hasStartedPlayback = false; hasReachedEnd = false
         isLoadingVideo = false
@@ -473,6 +478,13 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     // MARK: - 视频全屏
+
+    func togglePictureInPicture() {
+        Self.core.onPiPChange = { [weak self] active in
+            Task { @MainActor in self?.isPiPActive = active }
+        }
+        Self.core.togglePictureInPicture()
+    }
 
     func toggleFullScreen() {
         // 全屏切换要走一次 Space 动画（约 0.7 秒）；动画期间的重复请求（菜单快捷键、按键监视器、双击、按钮可能同时触发）一律忽略，
@@ -643,7 +655,6 @@ final class PlaybackController: NSObject, ObservableObject {
             isPlaying = false
             isLoadingVideo = false
             PlaybackTrace.log("ended bvid=\(bvid ?? "-") cid=\(cid.map(String.init) ?? "-") hasNext=\(!nextEpisodeTitle.isEmpty)")
-            saveProgress()
             playbackEndedHandler?()
         case .failed(let message):
             errorMessage = message
@@ -679,6 +690,10 @@ final class PlaybackController: NSObject, ObservableObject {
             durationSeconds = total
         }
         if !hasStartedPlayback, time > 0 { hasStartedPlayback = true }
+        if !reportsProgress, !hasReportedPlay, !isLive, time > 0, bvid != nil {
+            hasReportedPlay = true
+            report(playedTime: Int(time))
+        }
 
         if PlaybackTrace.isEnabled {
             let sampled = Int(time)
@@ -693,27 +708,18 @@ final class PlaybackController: NSObject, ObservableObject {
         let second = Int(time)
         if !isLive, second > 0, second % 15 == 0, second != lastHeartbeatSecond {
             lastHeartbeatSecond = second
-            saveProgress()
             reportProgress()
         }
     }
 
     // MARK: - 进度持久化与上报
 
-    func savedProgress(for bvid: String) -> Double {
-        UserDefaults.standard.double(forKey: "playbackProgress.\(bvid)")
-    }
-
     var showsBlockingLoadingOverlay: Bool {
         isLoadingVideo && !hasStartedPlayback
     }
 
-    private func saveProgress() {
-        guard !isLive, let bvid, timeSeconds > 0 else { return }
-        UserDefaults.standard.set(timeSeconds, forKey: "playbackProgress.\(bvid)")
-    }
-
     private func reportProgress() {
+        guard reportsProgress else { return }
         if bvid != nil, !isLive { report(playedTime: Int(timeSeconds)) }
     }
 

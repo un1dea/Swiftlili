@@ -26,6 +26,10 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
     var showsSeparator = true
     /// 要滚动到可见位置的那一条（例如点"回复"后，行内回复框撑高了这一行）。
     var revealID: String?
+    /// 非空则记住 / 恢复滚动位置。
+    var restoreKey: String?
+    /// 翻页加载中：在末尾追加一条骨架卡片。
+    var isLoadingMore = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -63,6 +67,8 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         private var revealedID: String?
         private var needsFirstUpdate = false
         private var pendingReveal: String?
+        private var pendingRestore: CGFloat?
+        private var skeletonShown = false
 
         let itemID = NSUserInterfaceItemIdentifier("TimelineItem")
 
@@ -78,7 +84,9 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             collectionView.register(TimelineItemView.self, forItemWithIdentifier: itemID)
             dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
                 let item = view.makeItem(withIdentifier: self?.itemID ?? NSUserInterfaceItemIdentifier("TimelineItem"), for: indexPath) as! TimelineItemView
-                if let self, let model = self.itemsByID[id] {
+                if id == timelineSkeletonID {
+                    item.host.rootView = AnyView(TimelineSkeletonCard().skeletonShimmer().padding(.vertical, 4))
+                } else if let self, let model = self.itemsByID[id] {
                     item.host.rootView = self.wrap(self.parent.content(model))
                 }
                 return item
@@ -91,6 +99,10 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             if #unavailable(macOS 26.0) { scrollView.automaticallyAdjustsContentInsets = false }
             scrollView.contentView.postsBoundsChangedNotifications = true
             scrollView.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(liveScrollStarted),
+                name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            NotificationCenter.default.addObserver(self, selector: #selector(liveScrollEnded),
+                name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
             NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
                 name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
             NotificationCenter.default.addObserver(self, selector: #selector(frameChanged),
@@ -104,6 +116,9 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
         // MARK: Update
 
         func update(_ new: TimelineList) {
+            if parent?.restoreKey == nil, let key = new.restoreKey {
+                pendingRestore = ScrollPositionStore.offset(for: key)
+            }
             parent = new
             // 滚动视图还没有真实宽度（刚创建、还没排版）时不能量高度：按错误宽度量出的高度会让 16:9 的封面
             // 被塞进过矮 / 过高的行，宽度到了再重量时就是"先小后大"。等 `frameChanged` 拿到宽度后立刻重来。
@@ -134,16 +149,27 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
                 signatures[item.id] = sig
             }
 
-            if newIDs != ids {
-                let replaced = !newIDs.starts(with: ids)
+            let newSkeleton = new.isLoadingMore && !newIDs.isEmpty
+            if newIDs != ids || newSkeleton != skeletonShown {
+                let idsChanged = newIDs != ids
+                let replaced = (pendingRestore != nil && !newIDs.isEmpty) || !newIDs.starts(with: ids)
                 ids = newIDs
+                skeletonShown = newSkeleton
                 var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
                 snapshot.appendSections([0])
-                snapshot.appendItems(newIDs)
+                snapshot.appendItems(newIDs + (newSkeleton ? [timelineSkeletonID] : []))
                 dataSource.apply(snapshot, animatingDifferences: false)
                 layout.invalidateLayout()
-                if replaced { scrollView.scrollToTop() }
-                lastNearEndCount = -1
+                if replaced {
+                    if let y = pendingRestore, !newIDs.isEmpty {
+                        pendingRestore = nil
+                        collectionView.layoutSubtreeIfNeeded()
+                        scrollView.restore(offset: y)
+                    } else {
+                        scrollView.scrollToTop()
+                    }
+                }
+                if idsChanged { lastNearEndCount = -1 }
             }
             // 状态变了的行：内容重建，高度重新量（行内回复框、展开回复这类会改变行高）。
             var heightChanged = false
@@ -249,12 +275,20 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             layout.invalidateLayout()
         }
 
-        @objc private func boundsChanged() { checkNearEnd() }
+        @objc private func boundsChanged() {
+            if let key = parent?.restoreKey, pendingRestore == nil, scrollView.restoreTarget == nil, scrollView.window != nil, !ids.isEmpty {
+                ScrollPositionStore.save(scrollView.contentView.bounds.origin.y, for: key)
+            }
+            checkNearEnd()
+        }
 
         private func checkNearEnd() {
             let visible = scrollView.contentView.bounds
             let total = layout.collectionViewContentSize.height
             guard total > 0, visible.maxY > total - visible.height * 1.5, lastNearEndCount != ids.count else { return }
+            // 一次触控板手势（含惯性）最多触发一页：用力甩一下会冲过好几页的距离，每追加一页又进入"快到底"的范围，
+            // 不限制就会一口气连翻好几页。惯性停下（`didEndLiveScroll`）后再复查，仍在底部才继续。
+            if isLiveScrolling, triggeredInGesture { return }
             // 快速滚动：上一页刚追加完就又在底部附近，会连着触发好几页。两次分页之间至少隔 `nearEndCooldown`，
             // 冷却结束后再复查一次（还在底部就继续加载）。
             let wait = Self.nearEndCooldown - Date().timeIntervalSince(lastNearEndAt)
@@ -270,11 +304,16 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             }
             lastNearEndCount = ids.count
             lastNearEndAt = Date()
+            if isLiveScrolling { triggeredInGesture = true }
             parent.onNearEnd()
         }
 
         private static var nearEndCooldown: TimeInterval { 1.5 }
         private var lastNearEndAt = Date.distantPast
+        private var isLiveScrolling = false
+        private var triggeredInGesture = false
+        @objc private func liveScrollStarted() { isLiveScrolling = true; triggeredInGesture = false }
+        @objc private func liveScrollEnded() { isLiveScrolling = false; triggeredInGesture = false; lastNearEndCount = -1; checkNearEnd() }
         private var nearEndRecheckPending = false
     }
 }
@@ -368,3 +407,5 @@ final class TimelineItemView: NSCollectionViewItem {
         separator.frame = NSRect(x: 0, y: 0, width: view.bounds.width, height: 1)
     }
 }
+
+private let timelineSkeletonID = "__skeleton-0"

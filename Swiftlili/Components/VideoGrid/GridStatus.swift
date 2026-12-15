@@ -9,22 +9,31 @@ struct GridStatus: View {
     var errorMessage: String?
     var emptySymbol = "tray"
     var emptyText = "这里暂时没有内容"
+    /// 首次加载占位的版式。
+    var skeleton: Skeleton = .cards
+    var headerInset: CGFloat = 0
     var retry: () -> Void
+
+    enum Skeleton { case cards, rows, timeline, users, none }
 
     var body: some View {
         ZStack {
             if isEmpty {
                 if isLoading {
-                    ProgressView()
+                    switch skeleton {
+                    case .cards: VideoGridSkeleton(headerInset: headerInset)
+                    case .rows: VideoGridSkeleton(rows: true)
+                    case .timeline: TimelineSkeleton()
+                    case .users: UserRowsSkeleton()
+                    case .none: ProgressView()
+                    }
                 } else if let errorMessage {
                     message(symbol: "wifi.exclamationmark", title: "加载失败", detail: errorMessage, showsRetry: true)
                 } else {
                     message(symbol: emptySymbol, title: emptyText, detail: nil, showsRetry: false)
                 }
-            } else if isLoading {
-                VStack { Spacer(); ProgressView().controlSize(.small).padding(10) }
-                    .allowsHitTesting(false)
             }
+            // 翻页加载中不在这里转圈：列表末尾会追加骨架卡片（见 `VideoGrid.isLoadingMore`）。
         }
     }
 

@@ -45,6 +45,16 @@ final class LibraryViewModel: ObservableObject {
 
     init(mode: Mode) { self.mode = mode }
 
+    /// 每个模式一份常驻数据：进视频页再回来时列表（连同滚动位置）原样还在，不重新拉取。
+    static let historyStore = LibraryViewModel(mode: .history)
+    static let watchLaterStore = LibraryViewModel(mode: .watchLater)
+    static let favoritesStore = LibraryViewModel(mode: .favorites)
+    static func store(for mode: Mode) -> LibraryViewModel {
+        switch mode { case .history: historyStore; case .watchLater: watchLaterStore; case .favorites: favoritesStore }
+    }
+    /// 这份数据属于哪个账号；换账号要重新加载。
+    var loadedUserID: AnyHashable?
+
     func load(user: AuthenticatedUser?) async {
         guard !isLoading else { return }
         resetPagination()
@@ -171,19 +181,24 @@ final class LibraryViewModel: ObservableObject {
                 thumbnailURL: secureURL(item.cover), ownerID: item.authorMid
             )
             live.liveRoomID = room
+            live.liveOffline = item.liveStatus != 1
             return live
         }
         guard item.history.business == "archive", let bvid = item.history.bvid else { return nil }
-        return Video(
+        var video = Video(
             id: bvid,
             title: item.title,
             creator: item.authorName,
-            views: item.progress >= 0 ? "看到 \(Formatters.duration(item.progress))" : "已看完",
+            views: item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : (item.progress < 0 ? "已看完" : ""),
             published: Formatters.relativeDate(item.viewAt),
             duration: Formatters.duration(item.duration),
             thumbnailURL: secureURL(item.cover),
             ownerID: item.authorMid
         )
+        if item.progress > 0 { video.resumeSeconds = item.progress }
+        if item.progress < 0 { video.watchedFraction = 1 }
+        else if item.progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(item.progress) / Double(item.duration)) }
+        return video
     }
 
     private func secureURL(_ value: String) -> URL? { URL(string: value.replacingOccurrences(of: "http://", with: "https://")) }

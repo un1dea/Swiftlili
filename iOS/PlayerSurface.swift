@@ -26,6 +26,7 @@ struct PlayerSurface: UIViewRepresentable {
     func updateUIView(_ view: SurfaceView, context: Context) {
         if view.playerLayer.player !== playback.player { view.playerLayer.player = playback.player }
         claim(view)
+        if attachesPiP { playback.attachPiP(to: view.playerLayer) }
     }
 
     private func claim(_ view: SurfaceView) {
@@ -43,6 +44,14 @@ final class OrientationPolicy {
     static let shared = OrientationPolicy()
     private(set) var allowsLandscapeOnPhone = false
     private var landscapeHolders = 0
+    /// 当前视频页是竖屏视频：整个界面锁竖屏，不跟着设备旋转。
+    private(set) var portraitLocked = false
+
+    func setPortraitLocked(_ locked: Bool) {
+        guard portraitLocked != locked else { return }
+        portraitLocked = locked
+        StatusBarStyleCenter.shared.orientationPolicyChanged()
+    }
 
     /// 视频页可能叠着推入（相关推荐里再点一个视频）：按持有数计，最后一个离开才锁回竖屏。
     func retainLandscape() { landscapeHolders += 1; setPhoneLandscapeAllowed(true) }
@@ -56,7 +65,7 @@ final class OrientationPolicy {
 
     var mask: UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom != .phone { return .all }
-        return allowsLandscapeOnPhone ? .allButUpsideDown : .portrait
+        return allowsLandscapeOnPhone && !portraitLocked ? .allButUpsideDown : .portrait
     }
 
     func setPhoneLandscapeAllowed(_ allowed: Bool) {

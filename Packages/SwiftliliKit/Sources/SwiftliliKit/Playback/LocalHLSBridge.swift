@@ -234,7 +234,13 @@ public final class LocalHLSBridge: @unchecked Sendable {
     // MARK: - 本机服务器
 
     private func ensureStarted() async throws -> UInt16 {
-        if port != 0 { return port }
+        // iOS 会在 App 挂起一段时间后回收监听套接字：`port` 还留着旧值，但端口已经没人监听，
+        // AVPlayer 连上去就是"无法连接服务器"。所以必须核对监听器此刻仍然可用，否则重建。
+        if port != 0, let existing = listener {
+            // 状态可能还没来得及更新成 failed：再真连一次本机端口确认它确实在响应。
+            if case .ready = existing.state, await isResponding(port: port) { return port }
+            resetListener()
+        }
         let params = NWParameters.tcp
         params.requiredInterfaceType = .loopback
         let listener = try NWListener(using: params, on: .any)
@@ -243,20 +249,44 @@ public final class LocalHLSBridge: @unchecked Sendable {
         return try await withCheckedThrowingContinuation { continuation in
             let resumed = ResumeFlag()
             listener.stateUpdateHandler = { [weak self] state in
-                guard !resumed.done else { return }
                 switch state {
                 case .ready:
+                    guard !resumed.done else { return }
                     resumed.done = true
                     self?.port = listener.port?.rawValue ?? 0
                     continuation.resume(returning: self?.port ?? 0)
                 case .failed(let error):
+                    // 启动后失败（例如挂起回收）：清掉端口，下次请求时重建。
+                    if self?.listener === listener { self?.resetListener() }
+                    guard !resumed.done else { return }
                     resumed.done = true
                     continuation.resume(throwing: error)
+                case .cancelled:
+                    if self?.listener === listener { self?.resetListener() }
                 default: break
                 }
             }
             listener.start(queue: queue)
         }
+    }
+
+    /// 向本机端口发一个探测请求：只要收到任何 HTTP 响应（哪怕 404）就说明监听还活着。
+    private func isResponding(port: UInt16) async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/ping") else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            let (_, response) = try await urlSession.data(for: request)
+            return response is HTTPURLResponse
+        } catch { return false }
+    }
+
+    private func resetListener() {
+        listener?.stateUpdateHandler = nil
+        listener?.cancel()
+        listener = nil
+        port = 0
     }
 
     private func handle(_ connection: NWConnection) {

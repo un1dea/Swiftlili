@@ -4,7 +4,7 @@ import SwiftliliKit
 /// 直播列表页。点一个房间进入**独立的直播间页面**（`LiveRoomView`）。
 /// 用与视频相同的网格；直播间被映射成一张"视频卡"（时长位置显示「直播」，副信息是人气和分区）。
 struct LiveView: View {
-    @StateObject private var model = LiveViewModel()
+    @StateObject private var model = LiveViewModel.shared
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
@@ -26,12 +26,14 @@ struct LiveView: View {
                         }
                     ]
                 },
-                onNearEnd: { Task { await model.loadMore() } }
+                onNearEnd: { Task { await model.loadMore() } },
+                restoreKey: "live",
+                isLoadingMore: !model.rooms.isEmpty && (model.isLoading || model.hasMore)
             )
             .ignoresSafeArea(.container, edges: .top)
             GridStatus(
                 isEmpty: model.rooms.isEmpty, isLoading: model.isLoading, errorMessage: model.errorMessage,
-                emptySymbol: "dot.radiowaves.left.and.right", emptyText: "这个分区现在没有直播",
+                emptySymbol: "dot.radiowaves.left.and.right", emptyText: "这个分区现在没有直播", headerInset: 44,
                 retry: { Task { await model.loadMore() } }
             )
         }
@@ -43,7 +45,7 @@ struct LiveView: View {
     // MARK: 直播间 ⇄ 卡片
 
     private static func card(for room: LiveRoomSummary) -> Video {
-        Video(
+        var video = Video(
             id: "live-\(room.roomID)",
             title: room.title.isEmpty ? "（无标题）" : room.title,
             creator: room.anchorName,
@@ -52,6 +54,8 @@ struct LiveView: View {
             duration: "直播",
             thumbnailURL: room.coverURL,
             ownerID: room.uid)
+        video.liveRoomID = room.roomID
+        return video
     }
 
     private static func roomID(of video: Video) -> Int64? {

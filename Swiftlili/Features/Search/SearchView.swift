@@ -3,7 +3,7 @@ import SwiftliliKit
 
 struct SearchView: View {
     @EnvironmentObject private var appState: AppState
-    @StateObject private var model = SearchViewModel()
+    @StateObject private var model = SearchViewModel.shared
 
     var body: some View {
         Group {
@@ -16,6 +16,9 @@ struct SearchView: View {
         .background(AppTheme.background)
         .task(id: appState.searchSubmissionID) {
             guard appState.searchSubmissionID > 0 else { return }
+            // 视图因为进视频页又回来而重建：同一次提交沿用已有结果。
+            guard model.handledSubmissionID != appState.searchSubmissionID else { return }
+            model.handledSubmissionID = appState.searchSubmissionID
             await model.search(
                 appState.submittedSearchText,
                 kind: appState.submittedSearchKind,
@@ -64,13 +67,13 @@ struct SearchView: View {
                     Text("搜索你感兴趣的内容")
                         .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(AppTheme.primaryText)
-                    Text("在顶部搜索框输入关键词，可搜索视频、UP 主或直播间")
+                    Text("在顶部搜索框输入关键词，可搜索视频、番剧、UP 主或直播间")
                         .font(.system(size: 13.5))
                         .foregroundStyle(AppTheme.secondaryText)
                         .multilineTextAlignment(.center)
                 }
 
-                kindPicker.frame(width: 240)
+                kindPicker.frame(width: 300)
 
                 Button {
                     appState.focusSearch()
@@ -119,7 +122,7 @@ struct SearchView: View {
                 .font(.headline)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            kindPicker.frame(width: 220)
+            kindPicker.frame(width: 280)
         }
         .padding(.horizontal, VideoGridMetrics.horizontalInset)
         .padding(.top, 6)
@@ -127,12 +130,16 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        if appState.submittedSearchKind != .user {
+        if appState.submittedSearchKind == .bangumi {
+            bangumiResults
+        } else if appState.submittedSearchKind != .user {
             ZStack {
                 VideoGrid(
                     videos: model.videos,
                     header: AnyView(resultsHeader),
-                    onNearEnd: { Task { await model.loadNextPage() } }
+                    onNearEnd: { Task { await model.loadNextPage() } },
+                    restoreKey: "search-\(appState.submittedSearchKind.rawValue)-\(appState.submittedSearchText)",
+                    isLoadingMore: model.isLoading && !model.videos.isEmpty
                 )
                 .ignoresSafeArea(.container, edges: .top)
                 GridStatus(
@@ -141,11 +148,34 @@ struct SearchView: View {
                     errorMessage: model.errorMessage,
                     emptySymbol: "magnifyingglass",
                     emptyText: appState.submittedSearchKind == .live ? "没有找到相关直播间" : "没有找到相关视频",
+                    headerInset: 44,
                     retry: { Task { await model.search(appState.submittedSearchText, kind: appState.submittedSearchKind, reset: true) } }
                 )
             }
         } else {
             userResults
+        }
+    }
+
+    private var bangumiResults: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                resultsHeader
+                BangumiPosterGrid(
+                    cards: model.bangumi,
+                    skeletonCount: model.isLoading ? 6 : 0,
+                    onNearEnd: { Task { await model.loadNextPage() } },
+                    onOpen: { appState.openBangumi($0.seasonID) })
+                if model.bangumi.isEmpty && !model.isLoading {
+                    if let error = model.errorMessage {
+                        BangumiErrorView(message: error) {
+                            Task { await model.search(appState.submittedSearchText, kind: .bangumi, reset: true) }
+                        }
+                    } else { BangumiEmptyView(symbol: "magnifyingglass", text: "没有找到相关番剧") }
+                }
+            }
+            .padding(.bottom, VideoGridMetrics.bottomInset)
+            .backToTopButton()
         }
     }
 
@@ -180,7 +210,10 @@ struct SearchView: View {
                         }
                     }
                 }
-                if model.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
+                if model.isLoading {
+                    if model.users.isEmpty { UserRowsSkeleton().frame(height: 420) }
+                    else { ProgressView().frame(maxWidth: .infinity).padding() }
+                }
                 if model.users.isEmpty && !model.isLoading {
                     Text(model.errorMessage ?? "没有找到相关UP主").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding(40)
@@ -188,6 +221,7 @@ struct SearchView: View {
             }
             .padding(.horizontal, VideoGridMetrics.horizontalInset)
             .padding(.bottom, VideoGridMetrics.bottomInset)
+            .backToTopButton()
         }
     }
 

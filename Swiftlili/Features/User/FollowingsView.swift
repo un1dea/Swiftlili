@@ -39,6 +39,7 @@ struct FollowingsView: View {
             .padding(.bottom, 24)
             .frame(maxWidth: columnWidth)
             .frame(maxWidth: .infinity)
+            .backToTopButton()
         }
         .overlay { emptyOrLoading }
         .background(AppTheme.background)
@@ -133,7 +134,7 @@ struct FollowingsView: View {
     @ViewBuilder private var emptyOrLoading: some View {
         if model.users.isEmpty {
             if model.isLoading {
-                ProgressView()
+                UserRowsSkeleton().padding(.top, 52)
             } else if let error = model.errorMessage {
                 VStack(spacing: 10) {
                     Image(systemName: "wifi.exclamationmark").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)

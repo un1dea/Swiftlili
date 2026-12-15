@@ -30,6 +30,22 @@ final class ImageCache: @unchecked Sendable {
     private let lock = NSLock()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
+    // MARK: 缓存管理（设置页用）
+
+    /// 磁盘上的缓存字节数。
+    var diskUsage: Int { session.configuration.urlCache?.currentDiskUsage ?? 0 }
+
+    /// 清空内存和磁盘上的图片缓存。
+    func clear() {
+        memory.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
+    /// 「限制图片缓存大小」：开 = 磁盘上限 250MB，关 = 放宽到 2GB。
+    func applyLimit(_ limited: Bool) {
+        session.configuration.urlCache?.diskCapacity = (limited ? 250 : 2048) * 1024 * 1024
+    }
+
     func cachedImage(for url: URL?) -> UIImage? {
         guard let url else { return nil }
         return memory.object(forKey: url as NSURL)
@@ -85,7 +101,10 @@ struct CachedImage: View {
         .task(id: url) {
             guard let url else { return }
             if ImageCache.shared.cachedImage(for: url) != nil { return }
-            if let img = await ImageCache.shared.load(url), !Task.isCancelled {
+            // 不能因为 task 被取消就丢掉结果：骨架屏换成内容、列表刷新时 SwiftUI 会取消并重建这个 task，
+            // 图片其实已经下载进了缓存，但这里不赋值，视图就一直停在占位色，直到滑出再滑回来才重新读缓存。
+            // `loadedURL == url` 已经保证了 url 变了之后不会错用旧图。
+            if let img = await ImageCache.shared.load(url) {
                 loaded = img
                 loadedURL = url
             }

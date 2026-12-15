@@ -30,24 +30,45 @@ struct DynamicCommentsSheet: View {
     private var current: DynamicItem { resolvedItem ?? item }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-
+        VStack(spacing: 0) {
+            titleBar
+            Divider()
+            summary
             Divider()
 
             if let subject = current.commentSubject {
-                CommentsView(subject: subject, paneWidth: 460)
+                CommentsView(subject: subject, paneWidth: 560, headerTopInset: 12)
             } else if isLoadingDetail {
-                ProgressView("正在加载动态…")
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                CommentsSkeleton()
             } else {
                 unavailableState
             }
         }
-        .frame(width: 980, height: 520)
+        .frame(width: 560, height: 680)
         .background(AppTheme.background)
         .task(id: item.id) { await loadDetailIfNeeded() }
+    }
+
+    /// 标题栏：居中的页面标题 + 右侧关闭按钮（⎋ 也可关闭），与系统 sheet 的习惯一致。
+    private var titleBar: some View {
+        ZStack {
+            Text("评论").font(.system(size: 13, weight: .semibold))
+            HStack {
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .help("关闭")
+                .pointerCursor()
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
     }
 
     private var unavailableState: some View {
@@ -87,44 +108,38 @@ struct DynamicCommentsSheet: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Button { appState.openUser(current.modules.moduleAuthor.mid) } label: {
-                CachedAsyncImage(url: secureURL(current.modules.moduleAuthor.face), placeholderSymbol: "person.fill")
-                    .frame(width: 40, height: 40)
+    /// 被评论的动态摘要：头像 + 昵称/时间，下面最多三行正文；用淡底色框成一块，和下方评论区分开。
+    private var summary: some View {
+        let author = current.modules.moduleAuthor
+        return HStack(alignment: .top, spacing: 10) {
+            Button { appState.openUser(author.mid) } label: {
+                CachedAsyncImage(url: secureURL(author.face), placeholderSymbol: "person.fill")
+                    .frame(width: 36, height: 36)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-                .pointerCursor()
+            .pointerCursor()
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(current.modules.moduleAuthor.name)
-                    .font(.system(size: 14, weight: .semibold))
-                Text(current.modules.moduleAuthor.pubTime)
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.secondaryText)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(author.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(author.pubTime).font(.system(size: 11)).foregroundStyle(AppTheme.secondaryText).lineLimit(1)
+                }
                 if let text = current.modules.moduleDynamic.desc?.text, !text.isEmpty {
                     Text(text)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(AppTheme.primaryText)
-                        .lineSpacing(4)
+                        .lineSpacing(3)
                         .lineLimit(3)
                         .textSelection(.enabled)
-                        .tint(Color(nsColor: .controlAccentColor))
-                        .padding(.top, 2)
                 }
             }
-
-            Spacer(minLength: 8)
-
-            Button("关闭") { dismiss() }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.secondaryText)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035))
     }
 
     private func secureURL(_ value: String) -> URL? {

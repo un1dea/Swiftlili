@@ -5,8 +5,13 @@ import SwiftliliKit
 final class SearchViewModel: ObservableObject {
     @Published private(set) var videos: [Video] = []
     @Published private(set) var users: [SearchUser] = []
+    @Published private(set) var bangumi: [BangumiCard] = []
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
+    /// 常驻一份：进视频页再回来时结果和滚动位置原样还在。
+    static let shared = SearchViewModel()
+    /// 已经处理过的提交序号；视图重建时同一次提交不再重新搜索。
+    var handledSubmissionID = 0
     private var activeSearch = ""
     private var query = ""
     private var page = 0
@@ -23,6 +28,7 @@ final class SearchViewModel: ObservableObject {
         query = keyword
         videos = []
         users = []
+        bangumi = []
         page = 0
         errorMessage = nil
         isLoading = false
@@ -35,6 +41,7 @@ final class SearchViewModel: ObservableObject {
         query = ""
         videos = []
         users = []
+        bangumi = []
         page = 0
         errorMessage = nil
         isLoading = false
@@ -72,6 +79,7 @@ final class SearchViewModel: ObservableObject {
             thumbnailURL: url(room.cover) ?? url(room.userCover), ownerID: room.uid
         )
         video.liveRoomID = room.roomid
+        video.liveOffline = room.liveStatus == 0
         return video
     }
 
@@ -81,6 +89,7 @@ final class SearchViewModel: ObservableObject {
         query = keyword
         videos = []
         users = []
+        bangumi = []
         page = 0
         errorMessage = nil
         isLoading = false
@@ -99,6 +108,10 @@ final class SearchViewModel: ObservableObject {
         defer {
             if requestGeneration == generation { isLoading = false }
         }
+        #if DEBUG
+        // 调试：`defaults write life.vae.Swiftlili debugSlowLoad -bool YES` 让搜索慢 5 秒，方便看骨架屏。
+        if UserDefaults.standard.bool(forKey: "debugSlowLoad") { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+        #endif
         do {
             page = requestedPage
             switch kind {
@@ -127,6 +140,22 @@ final class SearchViewModel: ObservableObject {
                 guard requestGeneration == generation else { return }
                 let known = Set(videos.map(\.id))
                 videos.append(contentsOf: data.rooms.map(Self.liveVideo).filter { !known.contains($0.id) })
+            case .bangumi:
+                let signedItems = try await WBISigner.shared.sign([
+                    "search_type": "media_bangumi",
+                    "keyword": keyword,
+                    "page": String(page),
+                    "platform": "pc",
+                    "highlight": "1",
+                    "web_location": "1430654"
+                ])
+                let response = try await APIClient.shared.send(BangumiSearchEndpoint(signedItems: signedItems))
+                guard response.code == 0, let data = response.data else {
+                    throw APIError.server(code: response.code, message: response.message)
+                }
+                guard requestGeneration == generation else { return }
+                let known = Set(bangumi.map(\.id))
+                bangumi.append(contentsOf: data.cards.filter { !known.contains($0.id) })
             case .user:
                 let signedItems = try await WBISigner.shared.sign([
                     "search_type": "bili_user",

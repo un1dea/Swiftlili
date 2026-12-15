@@ -6,18 +6,26 @@ import SwiftliliKit
 /// 视频页的数据：详情 + 取流 + 播放器。取流 / 本机 HLS 桥与 macOS 版是同一份代码（`SwiftliliKit`）。
 @MainActor
 final class VideoPageModel: ObservableObject {
-    let bvid: String
+    private(set) var bvid: String
+    /// 从历史记录进入时的上次位置（秒）。
+    private var resumeSeconds: Int?
+    /// 番剧分集：非 nil 时页面显示番剧的「选集」，一集播完自动接下一集。
+    let seasonID: Int64?
+    @Published var episodes: [BangumiEpisode] = []
+    private var endObserver: NSObjectProtocol?
     @Published var detail: VideoDetailPayload?
     @Published var playback: PlaybackState?
     /// 全屏：页面其余内容让位，播放器铺满屏幕。
     @Published var isFullscreen = false
+    /// 当前视频是竖屏视频（宽 < 高）：不自动全屏，手动全屏也不旋转。
+    private(set) var isPortraitVideo = false
     private var shouldResume = false
     private var reporter: PlaybackReporter?
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
     let danmaku = DanmakuSession()
-    let comments = MobileCommentsModel()
+    @Published var comments = MobileCommentsModel()
     enum SideTab: Hashable { case related, comments }
     @Published var sideTab: SideTab = .related
     @Published var related: [Video] = []
@@ -35,8 +43,10 @@ final class VideoPageModel: ObservableObject {
     @Published var isPerformingAction = false
     private var statusObserver: AnyCancellable?
 
-    init(bvid: String) {
+    init(bvid: String, resumeSeconds: Int? = nil, seasonID: Int64? = nil) {
         self.bvid = bvid
+        self.resumeSeconds = resumeSeconds
+        self.seasonID = seasonID
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-debugCommentsTab") { sideTab = .comments }
         #endif
@@ -59,7 +69,14 @@ final class VideoPageModel: ObservableObject {
             favoriteCount = data.stat.favorite
             shareCount = data.stat.share
             Task { await loadInteractionState() }
-            Task { await loadRelated() }
+            if seasonID == nil { Task { await loadRelated() } }
+            if let seasonID, episodes.isEmpty {
+                Task { [weak self] in
+                    if let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: seasonID)).result {
+                        self?.episodes = season.episodes
+                    }
+                }
+            }
             await play(pageIndex: 0)
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
@@ -88,13 +105,15 @@ final class VideoPageModel: ObservableObject {
         defer { isPreparing = false }
         do {
             let cid = detail.pages[index].cid
-            let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: 80)
+            let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: MobileSettings.shared.defaultQuality)
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
             }
             if let stream = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality),
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
                 aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
+                isPortraitVideo = h > w
+                if UIDevice.current.userInterfaceIdiom == .phone { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
             }
             let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
@@ -104,24 +123,60 @@ final class VideoPageModel: ObservableObject {
             }
             playback?.pause()
             playback?.tearDown()
+            if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+            if seasonID != nil {
+                // 番剧：一集播完接下一集。
+                endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.playNextEpisode() }
+                }
+            }
             let next = AVPlayer(playerItem: item)
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
             playback = state
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
-            if wantsFullscreen { state.isFullscreen = true }
+            if wantsFullscreen && !isPortraitVideo { state.isFullscreen = true }
             reporter?.stop()
-            reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state)
-            // 上次看到的位置：不到开头 / 结尾 5 秒才续播。
-            let saved = PlaybackReporter.savedProgress(for: bvid)
-            if index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
+            reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state, reportsProgress: MobileSettings.shared.rememberProgress)
+            // 从历史记录进入：按接口给的上次位置续播（不到开头 / 结尾 5 秒才续播；-1 表示已看完）。
+            let saved = TimeInterval(resumeSeconds ?? 0)
+            if MobileSettings.shared.rememberProgress, index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
             danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
-            state.play()
+            state.configureNowPlaying(title: detail.title, artist: detail.owner.name, artworkURL: URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")))
+            state.applyInitialRate(Float(MobileSettings.shared.defaultSpeed))
+            if MobileSettings.shared.autoplay { state.play() }
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    var currentEpisodeIndex: Int? { episodes.firstIndex { $0.bvid == bvid } }
+
+    private func playNextEpisode() {
+        guard let i = currentEpisodeIndex, episodes.indices.contains(i + 1) else { return }
+        Task { await switchEpisode(episodes[i + 1]) }
+    }
+
+    /// 番剧选集：就地换集（同一个视频页，不再往导航栈里压新页面）。
+    func switchEpisode(_ episode: BangumiEpisode) async {
+        guard episode.bvid != bvid else { return }
+        reporter?.stop(); reporter = nil
+        danmaku.stop()
+        playback?.pause()
+        playback?.tearDown()
+        playback = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        bvid = episode.bvid
+        resumeSeconds = nil
+        detail = nil
+        related = []
+        pageIndex = 0
+        errorMessage = nil
+        comments = MobileCommentsModel()
+        isLiked = false; isFavorited = false
+        await load()
     }
 
     /// 离开页面（切标签、被盖住）：暂停并记住"刚才在播"，回来时自动接着播。
@@ -155,6 +210,7 @@ final class VideoPageModel: ObservableObject {
         NotificationCenter.default.removeObserver(token)
         orientationObserver = nil
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        OrientationPolicy.shared.setPortraitLocked(false)
         if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
     }
 
@@ -168,12 +224,15 @@ final class VideoPageModel: ObservableObject {
 
     private func setAutoFullscreen(_ value: Bool) {
         wantsFullscreen = value
+        // 竖屏视频：横握手机也不自动全屏（画面本来就是竖的，转过去只会缩成一条）。
+        if isPortraitVideo, value { return }
         if let playback { if playback.isFullscreen != value { playback.isFullscreen = value } }
     }
 
     private func setFullscreen(_ fullscreen: Bool) {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = fullscreen }
+        if UIDevice.current.userInterfaceIdiom == .pad || isPortraitVideo {
+            // 竖屏视频手动全屏不转屏：没有系统转屏动画，自己做"原位置 → 铺满"的布局动画。
+            withAnimation(.easeInOut(duration: 0.35)) { isFullscreen = fullscreen }
         } else {
             // iPhone 进 / 出全屏会同时转屏：转屏本身就是系统给的动画，这里不能再叠一层布局动画，
             // 否则两层动画同时插值，画面会在旋转途中被拉扯变形。直接切到目标布局，让它随系统转屏一起转过去。
@@ -182,10 +241,13 @@ final class VideoPageModel: ObservableObject {
         }
         FullscreenCoordinator.shared.isFullscreen = fullscreen
         StatusBarStyleCenter.shared.setHidden(fullscreen)
-        if fullscreen { OrientationRequest.landscape() } else { OrientationRequest.portrait() }
+        // 竖屏视频手动全屏：只放大画面、不转屏。
+        if fullscreen { if !isPortraitVideo { OrientationRequest.landscape() } } else { OrientationRequest.portrait() }
     }
 
     func resume() {
+        // 从别的视频页返回：按本页视频重新设定是否锁竖屏。
+        if UIDevice.current.userInterfaceIdiom == .phone, playback != nil { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
         guard shouldResume else { return }
         shouldResume = false
         playback?.play()
@@ -366,7 +428,7 @@ struct VideoScreen: View {
 
     init(video: Video) {
         self.video = video
-        _model = StateObject(wrappedValue: VideoPageModel(bvid: video.bvid))
+        _model = StateObject(wrappedValue: VideoPageModel(bvid: video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID))
     }
 
     /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
@@ -378,6 +440,9 @@ struct VideoScreen: View {
     @Environment(\.openVideo) private var openVideo
     @State private var safeBottom: CGFloat = 0
     @State private var showCoinDialog = false
+    @State private var showsAllEpisodes = false
+    /// 长按三连的蓄力进度（0…1）：点赞 / 投币 / 收藏三个按钮外的虚线圆环共用。
+    @State private var tripleProgress: CGFloat = 0
     @State private var toastText: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -408,13 +473,24 @@ struct VideoScreen: View {
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
                             .frame(width: pw, height: belowH)
                             .offset(y: top + ph)
-                        pagedTabs()
+                        (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom)) : AnyView(pagedTabs()))
                         .padding(.top, safeTop)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
                     } else {
-                        stickyPagedTabs
+                        Group {
+                            if model.seasonID != nil {
+                                ScrollView {
+                                    infoBlock
+                                        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    commentsOnly(bottomInset: (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom)
+                                }
+                            } else {
+                                stickyPagedTabs
+                            }
+                        }
                             .frame(maxWidth: 820)
                             .frame(width: W, height: belowH)
                             .offset(y: top + ph)
@@ -445,8 +521,8 @@ struct VideoScreen: View {
                 }
             }
             .frame(width: W, height: H, alignment: .topLeading)
-            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone { t.animation = nil } }
-            .animation(UIDevice.current.userInterfaceIdiom == .pad ? .easeInOut(duration: 0.35) : nil, value: full)
+            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone && !model.isPortraitVideo { t.animation = nil } }
+            .animation(UIDevice.current.userInterfaceIdiom == .pad || model.isPortraitVideo ? .easeInOut(duration: 0.35) : nil, value: full)
             .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
             .animation(.easeInOut(duration: 0.2), value: toastText)
             .onAppear { refreshInsets() }
@@ -487,6 +563,12 @@ struct VideoScreen: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { model.sideTab = .related }
         }
         #endif
+        .sheet(isPresented: $showsAllEpisodes) {
+            BangumiEpisodeSheet(episodes: model.episodes, currentBVID: model.bvid) { ep in
+                showsAllEpisodes = false
+                Task { await model.switchEpisode(ep) }
+            }
+        }
         .onAppear { model.resume(); model.startOrientationTracking() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
     }
@@ -495,12 +577,13 @@ struct VideoScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             info
             actionBar
-            if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
+            if !model.episodes.isEmpty { bangumiEpisodes }
+            else if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
         }
     }
 
     private var shareURL: URL {
-        URL(string: "https://www.bilibili.com/video/\(video.bvid)")!
+        URL(string: "https://www.bilibili.com/video/\(model.bvid)")!
     }
 
     private var actionBar: some View {
@@ -509,6 +592,7 @@ struct VideoScreen: View {
                 isLiked: model.isLiked,
                 countText: model.likeCount > 0 ? Formatters.count(model.likeCount) : "点赞",
                 isDisabled: model.isPerformingAction || model.detail == nil,
+                progress: $tripleProgress,
                 onTap: {
                     performAction { _ in
                         let liked = try await model.toggleLike()
@@ -524,7 +608,9 @@ struct VideoScreen: View {
             .frame(maxWidth: .infinity)
 
             actionItem(
-                icon: model.userCoinCount > 0 ? "b.circle.fill" : "b.circle",
+                icon: "",
+                asset: model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
+                ring: tripleProgress,
                 label: model.coinCount > 0 ? Formatters.count(model.coinCount) : "投币",
                 active: model.userCoinCount > 0
             ) {
@@ -537,6 +623,7 @@ struct VideoScreen: View {
 
             actionItem(
                 icon: model.isFavorited ? "star.fill" : "star",
+                ring: tripleProgress,
                 label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
                 active: model.isFavorited
             ) {
@@ -579,12 +666,19 @@ struct VideoScreen: View {
         .disabled(model.detail == nil)
     }
 
-    private func actionItem(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func actionItem(icon: String, asset: String? = nil, ring: CGFloat = 0, label: String, active: Bool,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .frame(height: 24)
+                Group {
+                    if let asset {
+                        Image(asset).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
+                    } else {
+                        Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                    }
+                }
+                .frame(height: 24)
+                .overlay { TripleRing(progress: ring) }
                 Text(label)
                     .font(.caption2.monospacedDigit())
                     .lineLimit(1)
@@ -636,6 +730,20 @@ struct VideoScreen: View {
                 set: { model.sideTab = $0 == 0 ? .related : .comments })
     }
 
+    /// 番剧没有相关推荐：只显示评论。
+    private func commentsOnly(bottomInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(commentsTitle).font(.headline).padding(.horizontal, 16).padding(.top, 8)
+            if let aid = model.detail?.aid {
+                CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
+            } else {
+                CommentsSkeleton()
+            }
+            Color.clear.frame(height: bottomInset)
+        }
+        .tint(Color("AccentColor"))
+    }
+
     /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动，顶部液态玻璃切换器悬浮在内容上方。
     private func pagedTabs() -> some View {
         let bottomInset: CGFloat = safeBottom
@@ -656,9 +764,9 @@ struct VideoScreen: View {
                 Color.clear.frame(height: 50)
                 Group {
                     if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)
+                        CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
                     } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(30)
+                        CommentsSkeleton()
                     }
                 }
                 Color.clear.frame(height: bottomInset)
@@ -693,9 +801,9 @@ struct VideoScreen: View {
                 Color.clear.frame(height: 50)
                 Group {
                     if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, aid: aid, currentUserID: session.user?.id)
+                        CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
                     } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(30)
+                        CommentsSkeleton()
                     }
                 }
                 Color.clear.frame(height: bottomInset)
@@ -720,17 +828,11 @@ struct VideoScreen: View {
             }
             // 播放器一旦存在，加载 / 缓冲就由播放器自己的控制层表现（占用播放按钮的位置），这里不再叠第二个指示。
             if model.playback == nil, model.errorMessage == nil {
-                GlassLoadingView(text: model.isPreparing ? "正在准备播放…" : "正在加载…").environment(\.colorScheme, .dark)
+                PlayerStatusView(kind: .loading(model.isPreparing ? "正在准备播放…" : "正在加载…"))
             }
             if let message = model.errorMessage {
-                VStack(spacing: 8) {
-                    Text(message).font(.callout).foregroundStyle(.white).multilineTextAlignment(.center)
-                    Button("重试") {
-                        Task { await model.play(pageIndex: model.pageIndex) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding()
+                PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: message,
+                                                action: (title: "重试", run: { Task { await model.play(pageIndex: model.pageIndex) } })))
             }
         }
     }
@@ -754,6 +856,47 @@ struct VideoScreen: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(video.statsLine).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// 番剧选集：一排「第 N 话」小胶囊（滚动到当前集），当前集高亮。
+    private var bangumiEpisodes: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("选集").font(.headline)
+                Text("共 \(model.episodes.count) 集").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button { showsAllEpisodes = true } label: {
+                    HStack(spacing: 2) { Text("全部"); Image(systemName: "chevron.right").font(.caption2.weight(.bold)) }
+                        .font(.subheadline)
+                }
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(model.episodes) { ep in
+                            let current = ep.bvid == model.bvid
+                            Button { Task { await model.switchEpisode(ep) } } label: {
+                                Text(ep.number.isEmpty ? ep.showTitle : ep.number)
+                                    .font(.footnote.weight(.medium).monospacedDigit()).lineLimit(1)
+                                    .frame(minWidth: 40)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(current ? Color("AccentColor") : Color.secondary.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(current ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain).id(ep.id)
+                        }
+                    }
+                }
+                .onAppear { if let ep = model.episodes.first(where: { $0.bvid == model.bvid }) { proxy.scrollTo(ep.id, anchor: .center) } }
+                .onChange(of: model.bvid) { bvid in
+                    if let ep = model.episodes.first(where: { $0.bvid == bvid }) { withAnimation { proxy.scrollTo(ep.id, anchor: .center) } }
+                }
+            }
+            if let i = model.currentEpisodeIndex {
+                let ep = model.episodes[i]
+                Text(ep.showTitle.isEmpty ? ep.longTitle : ep.showTitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
@@ -793,9 +936,16 @@ struct DanmakuMenu: View {
                 Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
             }
         } label: {
-            Image(systemName: danmaku.isEnabled ? "text.bubble.fill" : "text.bubble")
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 44, height: 44)
+            // 弹幕图标（自定义矢量）；关闭时变淡并加一道斜杠。
+            ZStack {
+                Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 23, height: 23)
+                    .opacity(danmaku.isEnabled ? 1 : 0.55)
+                if !danmaku.isEnabled {
+                    Capsule().frame(width: 2, height: 26).rotationEffect(.degrees(45))
+                }
+            }
+            .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("弹幕设置")
@@ -987,7 +1137,8 @@ struct ExpandableText: View {
     var body: some View {
         Button {
             guard isTruncated else { return }
-            withAnimation(.easeInOut(duration: 0.22)) { expanded.toggle() }
+            // 文字本身不做 SwiftUI 动画：高度的过渡由外层 UIKit 的头部高度动画统一负责（只向下推）。
+            withAnimation(nil) { expanded.toggle() }
         } label: {
             HStack(alignment: .top, spacing: 6) {
                 Text(text)
@@ -1001,6 +1152,7 @@ struct ExpandableText: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .animation(.easeInOut(duration: 0.22), value: expanded)
                         .frame(width: 22, height: 18)
                 }
             }
@@ -1035,58 +1187,112 @@ struct ExpandableText: View {
     }
 }
 
-/// 点赞按钮：短按点赞/取消点赞，长按 0.75 秒蓄力触发一键三连（带圆环进度动效）。
+/// 长按三连时点赞 / 投币 / 收藏三个按钮外的虚线圆环：随按住的时间无级变满。
+/// 画在按钮图标的 overlay 里，不参与布局，图标本身不会有任何位移或缩放。
+private struct TripleRing: View {
+    let progress: CGFloat
+    private let style = StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.5, 5.2])
+
+    var body: some View {
+        // 圆环必须一直在视图树里：若用 `if progress > 0` 现建，它出现时 `trim` 已经是终值，就不会从 0 增长。
+        ZStack {
+            Circle().stroke(Color("AccentColor").opacity(progress > 0 ? 0.22 : 0), style: style)
+            Circle().trim(from: 0, to: progress)
+                .stroke(Color("AccentColor"), style: style)
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 38, height: 38)
+        .allowsHitTesting(false)
+    }
+}
+
+/// 三连成功时在点赞按钮上喷出的彩带。
+private struct ConfettiBurst: View {
+    private struct Piece: Identifiable {
+        let id: Int
+        let angle: Double, distance: CGFloat, spin: Double, color: Color, size: CGSize, round: Bool
+    }
+    private let pieces: [Piece] = {
+        let colors: [Color] = [Color("AccentColor"), .yellow, .cyan, .orange, .green, .purple, .red]
+        return (0..<26).map { i in
+            Piece(id: i,
+                  angle: Double.random(in: (-.pi * 0.95)...(-.pi * 0.05)),     // 向上扇形喷出
+                  distance: CGFloat.random(in: 46...120),
+                  spin: Double.random(in: 180...720),
+                  color: colors[i % colors.count],
+                  size: CGSize(width: CGFloat.random(in: 4...8), height: CGFloat.random(in: 7...12)),
+                  round: i % 4 == 0)
+        }
+    }()
+    @State private var go = false
+
+    var body: some View {
+        ZStack {
+            ForEach(pieces) { p in
+                Group {
+                    if p.round { Circle().fill(p.color).frame(width: p.size.width, height: p.size.width) }
+                    else { Rectangle().fill(p.color).frame(width: p.size.width, height: p.size.height) }
+                }
+                .rotationEffect(.degrees(go ? p.spin : 0))
+                .offset(x: go ? cos(p.angle) * p.distance : 0,
+                        y: go ? sin(p.angle) * p.distance + 46 : 0)     // 末尾叠加下坠，像受重力
+                .opacity(go ? 0 : 1)
+                .animation(.easeOut(duration: 0.95), value: go)
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear { go = true }
+    }
+}
+
+/// 点赞按钮：短按点赞/取消点赞；长按 1 秒触发一键三连。
+/// 按住期间三个按钮外的虚线圆环随时间变满（`progress` 由外层共享），满时点赞上喷彩带并强烈震动。图标本身不动。
 private struct LikeTripleButton: View {
     let isLiked: Bool
     let countText: String
     let isDisabled: Bool
+    @Binding var progress: CGFloat
     let onTap: () -> Void
     let onTriple: () -> Void
 
-    @State private var isPressing = false
-    @State private var progress: CGFloat = 0
-    @State private var holdTask: Task<Void, Never>?
     @State private var triggeredTriple = false
+    @State private var burst = 0
 
-    private let holdDuration: Double = 0.75
+    private let holdDuration: Double = 1.0
 
     var body: some View {
         VStack(spacing: 4) {
-            ZStack {
-                if progress > 0 {
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(Color("AccentColor"), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 30, height: 30)
+            Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                .font(.system(size: 19, weight: .medium))
+                .frame(height: 24)
+                .overlay { TripleRing(progress: progress) }
+                .overlay {
+                    if burst > 0 { ConfettiBurst().id(burst) }
                 }
-                Image(systemName: isLiked || isPressing ? "hand.thumbsup.fill" : "hand.thumbsup")
-                    .font(.system(size: 19, weight: .medium))
-                    .scaleEffect(isPressing ? 1.15 : 1.0)
-                    .frame(height: 24)
-            }
-            Text(isPressing ? "长按三连" : countText)
+            Text(countText)
                 .font(.caption2.monospacedDigit())
                 .lineLimit(1)
         }
-        .foregroundStyle(isLiked || isPressing ? Color("AccentColor") : .secondary)
+        .foregroundStyle(isLiked ? Color("AccentColor") : .secondary)
         .contentShape(Rectangle())
         .opacity(isDisabled ? 0.5 : 1)
         .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 30, pressing: { pressing in
             guard !isDisabled else { return }
             if pressing {
                 triggeredTriple = false
-                isPressing = true
                 withAnimation(.linear(duration: holdDuration)) { progress = 1 }
             } else {
-                isPressing = false
-                withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
+                // 松手：没蓄满就退回去；蓄满触发的那次由 `perform` 收尾。
+                withAnimation(.easeOut(duration: 0.18)) { progress = 0 }
             }
         }, perform: {
             guard !isDisabled else { return }
             triggeredTriple = true
-            isPressing = false
-            progress = 0
+            burst += 1
+            let haptic = UIImpactFeedbackGenerator(style: .heavy)
+            haptic.prepare()
+            haptic.impactOccurred(intensity: 1.0)
+            withAnimation(.easeOut(duration: 0.25)) { progress = 0 }
             onTriple()
         })
         .simultaneousGesture(

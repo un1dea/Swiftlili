@@ -13,6 +13,16 @@ enum VideoCollectionFooter: Equatable {
     case end(String)
 }
 
+/// 列表滚动意图：向下滚动 → 收起顶部控件；快速向上滚（或回到顶部）→ 展开。
+enum VideoCollectionScrollIntent { case collapse, expand }
+
+/// 列表所在的上下文：决定长按菜单里是「添加」还是「移出」。
+enum VideoCollectionContext: Equatable {
+    case normal
+    case watchLater
+    case favorites(folderID: Int64)
+}
+
 struct VideoCollection: UIViewRepresentable {
     let videos: [Video]
     var topInset: CGFloat = 0
@@ -23,6 +33,11 @@ struct VideoCollection: UIViewRepresentable {
     var onSelect: (Video) -> Void = { _ in }
     var onRetry: () -> Void = {}
     var onRefresh: (() async -> Void)?
+    var context: VideoCollectionContext = .normal
+    /// 从列表里移出了一条（稍后再看 / 取消收藏成功后）。
+    var onRemoved: (Video) -> Void = { _ in }
+    /// 只在意图**变化**时回调一次。
+    var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -56,7 +71,7 @@ struct VideoCollection: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
-        enum Item: Hashable { case header, video(String), footer }
+        enum Item: Hashable { case header, video(String), footer, skeleton(Int) }
 
         var parent: VideoCollection!
         private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
@@ -68,7 +83,7 @@ struct VideoCollection: UIViewRepresentable {
         // 版面常量（与首页其它控件的页边距一致：14pt）。
         private let margin: CGFloat = 14
         private let spacing: CGFloat = 12
-        private let rowSpacing: CGFloat = 22
+        private let rowSpacing: CGFloat = 20
         private let minColumnWidth: CGFloat = 170
 
         func configure(_ view: UICollectionView) {
@@ -88,6 +103,7 @@ struct VideoCollection: UIViewRepresentable {
                     .margins(.all, 0)
                 cell.backgroundConfiguration = .clear()
             }
+            let skeletonCell = UICollectionView.CellRegistration<SkeletonCardCell, Int> { _, _, _ in }
             let footerCell = UICollectionView.CellRegistration<FooterCell, Int> { [weak self] cell, _, _ in
                 guard let self else { return }
                 cell.apply(self.parent.footer, retry: { [weak self] in self?.parent.onRetry() })
@@ -97,6 +113,7 @@ struct VideoCollection: UIViewRepresentable {
                 case .header: return view.dequeueConfiguredReusableCell(using: headerCell, for: indexPath, item: 0)
                 case .video(let id): return view.dequeueConfiguredReusableCell(using: videoCell, for: indexPath, item: id)
                 case .footer: return view.dequeueConfiguredReusableCell(using: footerCell, for: indexPath, item: 0)
+                case .skeleton(let n): return view.dequeueConfiguredReusableCell(using: skeletonCell, for: indexPath, item: n)
                 }
             }
         }
@@ -122,8 +139,14 @@ struct VideoCollection: UIViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
             snapshot.appendSections([0, 1, 2])
             if new.header != nil { snapshot.appendItems([.header], toSection: 0) }
+            // 首次加载（还没有任何条目）：用骨架卡片代替页脚转圈。
+            let showsSkeleton = ids.isEmpty && new.footer == .loading
+            if showsSkeleton { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: 1) }
             snapshot.appendItems(ids.map { .video($0) }, toSection: 1)
-            if new.footer != .none { snapshot.appendItems([.footer], toSection: 2) }
+            // 翻页加载：在末尾追加一排骨架卡片，代替页脚转圈（加载完被真实卡片顶替）。
+            let showsMoreSkeleton = !ids.isEmpty && new.footer == .loading
+            if showsMoreSkeleton { snapshot.appendItems((100..<104).map { .skeleton($0) }, toSection: 1) }
+            if new.footer != .none, !showsSkeleton, !showsMoreSkeleton { snapshot.appendItems([.footer], toSection: 2) }
             let idsChanged = ids != order
             order = ids
             // 内容变了才应用；只是页脚 / 头部状态变了也要刷新对应格子。
@@ -138,7 +161,10 @@ struct VideoCollection: UIViewRepresentable {
             let width = env.container.effectiveContentSize.width
             switch index {
             case 1:
-                let columns = max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
+                // iPad 封面放大：按宽度定列数——横屏（不管侧栏开没开）4 列，竖屏 3 列；iPhone 按最小列宽自适应。
+                let columns: Int = UIDevice.current.userInterfaceIdiom == .pad
+                    ? (width >= 960 ? 4 : (width >= 640 ? 3 : 2))
+                    : max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
                 let itemW = (width - 2 * margin - CGFloat(columns - 1) * spacing) / CGFloat(columns)
                 let itemH = VideoCardCell.height(forWidth: itemW)
                 let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(itemW), heightDimension: .absolute(itemH)))
@@ -149,7 +175,8 @@ struct VideoCollection: UIViewRepresentable {
                 group.contentInsets = .init(top: 0, leading: margin, bottom: 0, trailing: margin)
                 let section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = rowSpacing
-                section.contentInsets = .init(top: 8, leading: 0, bottom: 8, trailing: 0)
+                // 顶部控件到第一行封面的距离 = 行与行之间的距离（rowSpacing），所有页面一致。
+                section.contentInsets = .init(top: rowSpacing, leading: 0, bottom: 8, trailing: 0)
                 return section
             case 0:
                 let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(40))
@@ -162,11 +189,110 @@ struct VideoCollection: UIViewRepresentable {
             }
         }
 
+        // MARK: 滚动意图
+
+        private var lastOffset: CGFloat?
+        private var lastTime: CFTimeInterval = 0
+        private var upSpeed: CGFloat = 0
+        /// 连续向下滚动累计的距离（遇到向上的位移就清零）：手指抖动 / 惯性末端的 1～2pt 反向抖动不算"下滑"。
+        private var downRun: CGFloat = 0
+        /// 向上滚动超过这个速度（pt/s，平滑后）才算"快速上滑"。普通拖动大约 400–900，快甩 > 2000。
+        private let fastUpSpeed: CGFloat = 1500
+        private let collapseDistance: CGFloat = 28
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let report = parent?.onScrollIntent else { return }
+            let y = scrollView.contentOffset.y + scrollView.contentInset.top      // 0 = 列表顶部
+            let now = CACurrentMediaTime()
+            defer { lastOffset = y; lastTime = now }
+            guard let last = lastOffset else { return }
+            // 每次都上报当前意图（不在这里去重）：搜索框也会被"点圆钮"等操作改变状态，
+            // 由接收方按自己的当前状态决定要不要动，这样两边不会失去同步。
+            if y <= 8 { upSpeed = 0; downRun = 0; return report(.expand) }          // 回到顶部（含下拉回弹）
+            // 只响应用户手势带来的滚动；内容刷新 / 程序化跳转不算。
+            guard scrollView.isTracking || scrollView.isDecelerating else { return }
+            let dy = y - last, dt = now - lastTime
+            if dy > 0 {
+                upSpeed = 0
+                downRun += dy
+                if downRun > collapseDistance, y > 60 { report(.collapse) }
+                return
+            }
+            guard dy < 0 else { return }
+            downRun = 0
+            guard dt > 0.002 else { return }
+            let inst = CGFloat(-dy / dt)
+            upSpeed = upSpeed * 0.5 + inst * 0.5
+            if upSpeed > fastUpSpeed { report(.expand) }
+        }
+
         // MARK: 代理
 
         func collectionView(_ view: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             guard case .video(let id)? = dataSource.itemIdentifier(for: indexPath), let video = byID[id] else { return }
             parent.onSelect(video)
+        }
+
+        // MARK: 长按菜单（与 macOS 右键菜单一致）
+
+        func collectionView(_ view: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+            guard case .video(let id)? = dataSource.itemIdentifier(for: indexPath), let video = byID[id] else { return nil }
+            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                var actions: [UIMenuElement] = [
+                    UIAction(title: "打开", image: UIImage(systemName: "play.rectangle")) { _ in self.parent.onSelect(video) }
+                ]
+                if video.isLive { return UIMenu(children: actions) }
+                switch self.parent.context {
+                case .watchLater:
+                    actions.append(UIAction(title: "移出稍后再看", image: UIImage(systemName: "clock.badge.xmark")) { _ in
+                        self.run(removing: video) { try await VideoActions.removeFromWatchLater(bvid: video.bvid) }
+                    })
+                default:
+                    actions.append(UIAction(title: "添加到稍后再看", image: UIImage(systemName: "clock")) { _ in
+                        self.run { try await VideoActions.addToWatchLater(bvid: video.bvid) }
+                    })
+                }
+                if case let .favorites(folderID) = self.parent.context {
+                    actions.append(UIAction(title: "取消收藏", image: UIImage(systemName: "star.slash")) { _ in
+                        self.run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, folderID: folderID) }
+                    })
+                } else {
+                    actions.append(UIAction(title: "收藏", image: UIImage(systemName: "star")) { _ in
+                        self.run { try await VideoActions.addToFavorites(bvid: video.bvid) }
+                    })
+                }
+                let copy = UIAction(title: "复制视频链接", image: UIImage(systemName: "link")) { _ in
+                    Toast.show(VideoActions.copyLink(bvid: video.bvid))
+                }
+                return UIMenu(children: actions + [UIMenu(options: .displayInline, children: [copy])])
+            }
+        }
+
+        /// 长按时被「托起」的预览：透明底 + 圆角，不要露出白色方块。
+        func collectionView(_ view: UICollectionView, previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+            guard let id = configuration.identifier as? String, let indexPath = dataSource.indexPath(for: .video(id)),
+                  let cell = view.cellForItem(at: indexPath) else { return nil }
+            let params = UIPreviewParameters()
+            params.backgroundColor = .clear
+            params.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: 14)
+            return UITargetedPreview(view: cell.contentView, parameters: params)
+        }
+
+        func collectionView(_ view: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+            self.collectionView(view, previewForHighlightingContextMenuWithConfiguration: configuration)
+        }
+
+        private func run(removing video: Video? = nil, _ action: @escaping () async throws -> String) {
+            Task { @MainActor [weak self] in
+                do {
+                    let message = try await action()
+                    Toast.show(message)
+                    if let video { self?.parent.onRemoved(video) }
+                } catch {
+                    Toast.show(error.localizedDescription)
+                }
+            }
         }
 
         func collectionView(_ view: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
@@ -209,67 +335,85 @@ final class TopAnchoredCollectionView: UICollectionView {
 final class VideoCardCell: UICollectionViewCell {
     private let cover = UIImageView()
     private let scrim = GradientView()
-    private let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let badgeLabel = UILabel()
+    private let statsLabel = UILabel()
+    private let durationLabel = UILabel()
     private let liveBadge = InsetLabel()
     private let liveDot = UIView()
+    private var liveIsOffline = false
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var watchedFraction: CGFloat = 0
     private let titleLabel = UILabel()
-    private let creatorLabel = UILabel()
-    private let metaLabel = UILabel()
+    private let bylineLabel = UILabel()
     private var imageURL: URL?
     private var loadTask: Task<Void, Never>?
 
+    // 排版（HIG `typography.md`：用字重 / 字号 / 颜色三件事做层级）：
+    // 封面（底部压一条渐变，左下播放 / 弹幕、右下时长，数据贴着画面） → 标题（semibold，唯一的重点）→ UP 主 · 时间（一行，次级灰）。
     private static let titleLines = 2
-    private static var titleFont: UIFont { UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium), maximumPointSize: 24) }
-    private static var creatorFont: UIFont { UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .regular), maximumPointSize: 20) }
-    private static var metaFont: UIFont { UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11, weight: .regular), maximumPointSize: 18) }
-    private static let coverToTitle: CGFloat = 8
-    private static let titleToCreator: CGFloat = 4
-    private static let creatorToMeta: CGFloat = 1
+    private static var titleFont: UIFont { UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 24) }
+    private static var bylineFont: UIFont { UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12.5, weight: .regular), maximumPointSize: 20) }
+    private static let coverToTitle: CGFloat = 10
+    private static let titleToByline: CGFloat = 5
+    private static let coverRadius: CGFloat = 14
 
     /// 固定高度：只由宽度和当前字号决定，滚动时不做任何测量。
     static func height(forWidth width: CGFloat) -> CGFloat {
         width * 9 / 16 + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(titleLines)
-            + titleToCreator + ceil(creatorFont.lineHeight) + creatorToMeta + ceil(metaFont.lineHeight)
+            + titleToByline + ceil(bylineFont.lineHeight)
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 12
+        cover.layer.cornerRadius = Self.coverRadius
         cover.layer.cornerCurve = .continuous
         cover.backgroundColor = .secondarySystemFill
         cover.layer.borderWidth = 0.5
         cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
 
-        badge.clipsToBounds = true
-        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        badgeLabel.textColor = .white
-        badge.contentView.addSubview(badgeLabel)
+        statsLabel.textColor = .white
+        statsLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        durationLabel.textColor = .white
+        durationLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        durationLabel.textAlignment = .right
+        for label in [statsLabel, durationLabel] {
+            // 浅色封面上的白字：给一点点阴影托住，配合底部渐变保证对比度。
+            label.layer.shadowColor = UIColor.black.cgColor
+            label.layer.shadowOpacity = 0.35
+            label.layer.shadowRadius = 2
+            label.layer.shadowOffset = CGSize(width: 0, height: 0.5)
+        }
 
         liveBadge.text = "直播"
         liveBadge.font = .systemFont(ofSize: 11, weight: .bold)
         liveBadge.textColor = .white
         liveBadge.textAlignment = .center
-        liveBadge.textColor = .white
         liveBadge.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
         liveBadge.clipsToBounds = true
 
         titleLabel.numberOfLines = Self.titleLines
         titleLabel.textColor = .label
         titleLabel.adjustsFontForContentSizeCategory = true
-        creatorLabel.textColor = .secondaryLabel
-        metaLabel.textColor = .tertiaryLabel
+        bylineLabel.textColor = .secondaryLabel
+        bylineLabel.lineBreakMode = .byTruncatingTail
 
         contentView.addSubview(cover)
         cover.addSubview(scrim)
-        cover.addSubview(badge)
+        cover.addSubview(statsLabel)
+        cover.addSubview(durationLabel)
         cover.addSubview(liveBadge)
+        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        progressTrack.isUserInteractionEnabled = false
+        progressFill.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
+        progressTrack.addSubview(progressFill)
+        cover.addSubview(progressTrack)
+        progressTrack.isHidden = true
         liveDot.backgroundColor = .white
         liveDot.layer.cornerRadius = 2.5
         liveBadge.addSubview(liveDot)
-        [titleLabel, creatorLabel, metaLabel].forEach { contentView.addSubview($0) }
+        [titleLabel, bylineLabel].forEach { contentView.addSubview($0) }
         applyFonts()
         isAccessibilityElement = true
     }
@@ -277,45 +421,66 @@ final class VideoCardCell: UICollectionViewCell {
 
     private func applyFonts() {
         titleLabel.font = Self.titleFont
-        creatorLabel.font = Self.creatorFont
-        metaLabel.font = Self.metaFont
+        bylineLabel.font = Self.bylineFont
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = contentView.bounds.width
-        cover.frame = CGRect(x: 0, y: 0, width: w, height: w * 9 / 16)
-        scrim.frame = CGRect(x: 0, y: cover.bounds.height * 0.55, width: w, height: cover.bounds.height * 0.45)
+        let coverH = w * 9 / 16
+        cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
+        scrim.frame = CGRect(x: 0, y: coverH * 0.5, width: w, height: coverH * 0.5)
         var y = cover.frame.maxY + Self.coverToTitle
         let titleH = ceil(Self.titleFont.lineHeight) * CGFloat(Self.titleLines)
         // 顶对齐：单行标题不要在两行的高度里居中（UILabel 默认垂直居中）。
-        let fit = min(titleH, ceil(titleLabel.sizeThatFits(CGSize(width: w - 4, height: titleH)).height))
-        titleLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: fit)
-        y += fit + Self.titleToCreator      // 紧跟实际行数；格子总高度仍固定，空白留在底部
-        creatorLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: ceil(Self.creatorFont.lineHeight))
-        y += ceil(Self.creatorFont.lineHeight) + Self.creatorToMeta
-        metaLabel.frame = CGRect(x: 2, y: y, width: w - 4, height: ceil(Self.metaFont.lineHeight))
+        let fit = min(titleH, ceil(titleLabel.sizeThatFits(CGSize(width: w - 2, height: titleH)).height))
+        titleLabel.frame = CGRect(x: 1, y: y, width: w - 2, height: fit)
+        y += fit + Self.titleToByline      // 紧跟实际行数；格子总高度仍固定，空白留在底部
+        bylineLabel.frame = CGRect(x: 1, y: y, width: w - 2, height: ceil(Self.bylineFont.lineHeight))
 
-        badgeLabel.sizeToFit()
-        let bw = badgeLabel.bounds.width + 14, bh: CGFloat = 20
-        badge.frame = CGRect(x: w - bw - 8, y: cover.bounds.height - bh - 8, width: bw, height: bh)
-        badge.layer.cornerRadius = bh / 2
-        badgeLabel.frame = CGRect(x: 7, y: (bh - badgeLabel.bounds.height) / 2, width: badgeLabel.bounds.width, height: badgeLabel.bounds.height)
-        liveBadge.frame = CGRect(x: 8, y: 8, width: 50, height: 20)
+        // 封面底部一行：左 = 播放 / 弹幕，右 = 时长（时长优先保证完整显示）。
+        let inset: CGFloat = 9
+        let rowH: CGFloat = 16, rowY = coverH - rowH - 8
+        durationLabel.sizeToFit()
+        let dw = durationLabel.isHidden ? 0 : ceil(durationLabel.bounds.width)
+        durationLabel.frame = CGRect(x: w - inset - dw, y: rowY, width: dw, height: rowH)
+        let sx = inset
+        statsLabel.frame = CGRect(x: sx, y: rowY, width: max(0, w - inset * 2 - dw - 6), height: rowH)
+        liveBadge.frame = CGRect(x: 8, y: 8, width: liveIsOffline ? 52 : 50, height: 20)
         liveBadge.layer.cornerRadius = 10
+        progressTrack.frame = CGRect(x: 0, y: coverH - 3, width: w, height: 3)
+        progressFill.frame = CGRect(x: 0, y: 0, width: watchedFraction > 0 ? min(w, max(3, w * watchedFraction)) : 0, height: 3)
         liveDot.frame = CGRect(x: 9, y: 7.5, width: 5, height: 5)
     }
 
     func configure(_ video: Video) {
         applyFonts()
         titleLabel.text = video.title
-        creatorLabel.text = video.creator
-        metaLabel.text = [video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · ")
         let isLive = video.liveRoomID != nil
+
+        // UP 主（略重）· 发布时间（常规）：同一行、同一灰度，靠字重分主次。
+        let byline = NSMutableAttributedString(string: video.creator,
+            attributes: [.font: UIFont.systemFont(ofSize: Self.bylineFont.pointSize, weight: .medium)])
+        if !video.published.isEmpty {
+            byline.append(NSAttributedString(string: " · \(video.published)", attributes: [.font: Self.bylineFont]))
+        }
+        bylineLabel.attributedText = byline
+
         liveBadge.isHidden = !isLive
-        badge.isHidden = isLive || video.duration.isEmpty
-        badgeLabel.text = video.duration
-        accessibilityLabel = [isLive ? "直播" : nil, video.title, video.creator].compactMap { $0 }.joined(separator: "，")
+        watchedFraction = CGFloat(video.watchedFraction ?? 0)
+        progressTrack.isHidden = video.watchedFraction == nil
+        // 未开播：灰色标记（"未开播"），圆点与封面一起淡下去，和"直播中"的粉色区分开。
+        let offline = isLive && video.liveOffline
+        liveBadge.text = offline ? "未开播" : "直播"
+        liveBadge.backgroundColor = offline ? UIColor.systemGray : (UIColor(named: "AccentColor") ?? .systemPink)
+        liveDot.isHidden = offline
+        liveIsOffline = offline
+        liveBadge.leftInset = offline ? 0 : 10
+        durationLabel.isHidden = isLive || video.duration.isEmpty
+        durationLabel.text = video.duration
+        statsLabel.attributedText = Self.statsText(video, isLive: isLive)
+        accessibilityLabel = [isLive ? "直播" : nil, video.title, video.creator, video.views, video.danmaku]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         accessibilityTraits = .button
         setNeedsLayout()
 
@@ -337,6 +502,45 @@ final class VideoCardCell: UICollectionViewCell {
             self.cover.alpha = 0
             UIView.animate(withDuration: 0.22) { self.cover.alpha = 1 }   // 网络图淡入，不"啪"地跳出来
         }
+    }
+
+    /// 封面左下角的数据：▶ 播放数  💬 弹幕数（去掉"播放 / 弹幕"字样，用图标表意）。直播只显示人气文字。
+    private static func statsText(_ video: Video, isLive: Bool) -> NSAttributedString {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        let white: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        let result = NSMutableAttributedString()
+        if isLive { return NSAttributedString(string: video.views, attributes: white) }
+        /// 图标按数字的大写高度垂直居中（附件默认坐在基线上，会比数字偏高 / 偏低）。
+        func icon(_ symbol: String) -> NSAttributedString? {
+            let image: UIImage?
+            if symbol.hasPrefix("Icon") {
+                // 自定义矢量图（弹幕）：缩成 13pt 见方的白色位图。
+                let side: CGFloat = 13
+                let source = UIImage(named: symbol)?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                image = source.map { src in
+                    UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+                        src.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+                    }.withRenderingMode(.alwaysOriginal)
+                }
+            } else {
+                image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
+                    .withTintColor(.white, renderingMode: .alwaysOriginal)
+            }
+            guard let image else { return nil }
+            let attachment = NSTextAttachment(image: image)
+            attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
+            return NSAttributedString(attachment: attachment)
+        }
+        func item(_ symbol: String, _ value: String, unit: String) {
+            let text = value.replacingOccurrences(of: unit, with: "").trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { return }
+            if result.length > 0 { result.append(NSAttributedString(string: "   ", attributes: white)) }
+            if let icon = icon(symbol) { result.append(icon) }
+            result.append(NSAttributedString(string: " " + text, attributes: white))
+        }
+        item("play.fill", video.views, unit: "播放")
+        item("IconDanmaku", video.danmaku, unit: "弹幕")
+        return result
     }
 
     override func prepareForReuse() {
@@ -378,17 +582,19 @@ final class VideoCardCell: UICollectionViewCell {
 
 /// 左侧留出圆点位置的标签。
 private final class InsetLabel: UILabel {
-    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 0))) }
+    var leftInset: CGFloat = 10
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: UIEdgeInsets(top: 0, left: leftInset, bottom: 0, right: 0))) }
 }
 
-/// 封面底部的渐隐（托住时长徽标，避免浅色封面上徽标发虚）。
+/// 封面底部的渐隐（托住白色的播放 / 弹幕 / 时长文字，避免浅色封面上发虚）。
 private final class GradientView: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         let layer = self.layer as! CAGradientLayer
-        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.28).cgColor]
+        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.18).cgColor, UIColor.black.withAlphaComponent(0.62).cgColor]
+        layer.locations = [0, 0.45, 1]
     }
     required init?(coder: NSCoder) { fatalError() }
 }

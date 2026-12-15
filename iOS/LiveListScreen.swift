@@ -123,7 +123,7 @@ struct LiveListScreen: View {
             }
             .padding(.horizontal, 14)
         }
-        // 分区行到网格：网格自带 8pt，再补 2pt = 10pt。
+        // 分区行到网格：网格第一行自带行间距（20pt），再补 2pt，与其它页面的顶部间距一致。
         .padding(.bottom, 2)
     }
 }
@@ -149,7 +149,7 @@ struct PopularLiveScreen: View {
             PagerRepresentable(
                 pages: [
                     AnyView(FeedScreen(title: "热门", store: popular, topInset: inset).environment(\.openVideo, openVideo)),
-                    AnyView(LiveListScreen(model: live, topInset: inset + 8).environment(\.openVideo, openVideo))
+                    AnyView(LiveListScreen(model: live, topInset: inset + 14).environment(\.openVideo, openVideo))
                 ],
                 selection: $tabIndex, progress: progress
             )
@@ -160,7 +160,7 @@ struct PopularLiveScreen: View {
             TabSwitcher(titles: ["热门", "直播"], progress: progress) { tabIndex = $0 }
                 .padding(.leading, max(14, 12 + sidebarInset))
                 .padding(.trailing, 14)
-                .padding(.top, 8 + SafeInsets.top)
+                .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
         }
         .ignoresSafeArea(edges: .top)
     }

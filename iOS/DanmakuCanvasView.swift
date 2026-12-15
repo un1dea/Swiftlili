@@ -21,6 +21,8 @@ final class DanmakuCanvasView: UIView {
     var isPlaying: () -> Bool = { false }
     var isEnabled = true { didSet { if isEnabled != oldValue { needsReset = true; isHidden = !isEnabled } } }
     var displayOpacity: Double = 0.9 { didSet { alpha = CGFloat(displayOpacity) } }
+    /// 显示区域：滚动弹幕占画面高度的比例（0.25 / 0.5 / 0.75 / 1）。
+    var areaFraction: Double = 0.75 { didSet { if areaFraction != oldValue { needsReset = true } } }
     var fontScale: Double = 1 { didSet { if fontScale != oldValue { needsReset = true } } }
 
     // MARK: 内部状态
@@ -85,7 +87,7 @@ final class DanmakuCanvasView: UIView {
 
     private var fontSize: CGFloat { max(12, min(26, bounds.height * 0.075)) * CGFloat(fontScale) }
     private var lineHeight: CGFloat { ceil(fontSize * 1.4) }
-    private var scrollTrackCount: Int { max(1, Int(bounds.height * 0.62 / lineHeight)) }
+    private var scrollTrackCount: Int { max(1, Int(bounds.height * 0.82 * CGFloat(areaFraction) / lineHeight)) }
     private var fixedTrackCount: Int { max(1, Int(bounds.height * 0.25 / lineHeight)) }
 
     // MARK: 每一帧

@@ -3,6 +3,9 @@ import SwiftliliKit
 
 @MainActor
 final class DynamicViewModel: ObservableObject {
+    /// 动态页的单例：离开去看视频再回来，列表数据不丢。
+    static let shared = DynamicViewModel()
+    var loadedUserID: AnyHashable?
     @Published private(set) var items: [DynamicItem] = []
     @Published var isLoading = false
     @Published var errorMessage: String?

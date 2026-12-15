@@ -7,6 +7,7 @@ struct FeedScreen: View {
     @ObservedObject var store: DiscoveryViewModel
     /// 顶部留白（上面有悬浮的切换器时用）。
     var topInset: CGFloat = 0
+    var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
     @Environment(\.openVideo) private var openVideo
 
     var body: some View {
@@ -17,7 +18,8 @@ struct FeedScreen: View {
             onNearEnd: { video in Task { await store.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
             onRetry: { Task { await store.retry() } },
-            onRefresh: { await store.refresh() }
+            onRefresh: { await store.refresh() },
+            onScrollIntent: onScrollIntent
         )
         .ignoresSafeArea()
         .toolbar(.hidden, for: .navigationBar)

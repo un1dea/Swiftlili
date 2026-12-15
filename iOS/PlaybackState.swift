@@ -1,7 +1,9 @@
 import AVFoundation
 import AVKit
 import Combine
+import MediaPlayer
 import SwiftUI
+import UIKit
 
 /// 播放器的可观察状态 + 操作：自绘控制层读它、改它。
 @MainActor
@@ -13,10 +15,6 @@ final class PlaybackState: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
-    /// 画面亮度采样结果：控制层的玻璃按钮 / 提示据此在浅色和深色之间切换（图标始终与底下画面反差最大）。
-    @Published private(set) var backdropIsLight = false
-    private var videoOutput: AVPlayerItemVideoOutput?
-    private var lumaTask: Task<Void, Never>?
     @Published private(set) var rate: Float = 1
     @Published var controlsVisible = true
     @Published private(set) var isScrubbing = false
@@ -56,18 +54,25 @@ final class PlaybackState: ObservableObject {
     private var hideTask: Task<Void, Never>?
     private var pip: AVPictureInPictureController?
     private var pipObservers = Set<AnyCancellable>()
+    private var nowPlayingInfo: [String: Any] = [:]
+    private var nowPlayingConfigured = false
+    private var lastNowPlayingPush: Double = -10
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var resignObserver: NSObjectProtocol?
 
     init(player: AVPlayer, fallbackDuration: Double) {
         self.player = player
         self.fallbackDuration = fallbackDuration
         duration = fallbackDuration
-        startLumaSampling()
+        // 退到后台继续播放（音频照常，画中画才有画面）；否则系统会在 App 进后台时直接暂停。
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isScrubbing else { return }
                 let seconds = time.seconds
                 if seconds.isFinite { self.currentTime = seconds }
+                if self.nowPlayingConfigured, abs(seconds - self.lastNowPlayingPush) >= 1 { self.pushNowPlayingProgress() }
             }
         }
         player.publisher(for: \.timeControlStatus)
@@ -77,6 +82,7 @@ final class PlaybackState: ObservableObject {
                 isPlaying = status != .paused
                 isBuffering = status == .waitingToPlayAtSpecifiedRate
                 if status == .paused { showControls() } else { scheduleHide() }
+                if nowPlayingConfigured { pushNowPlayingProgress() }
             }
             .store(in: &cancellables)
         player.publisher(for: \.currentItem)
@@ -86,63 +92,15 @@ final class PlaybackState: ObservableObject {
             .sink { [weak self] value in
                 guard let self else { return }
                 let seconds = value.seconds
-                if seconds.isFinite, seconds > 0 { duration = seconds }
+                if seconds.isFinite, seconds > 0 { duration = seconds; if nowPlayingConfigured { pushNowPlayingProgress() } }
             }
             .store(in: &cancellables)
     }
 
-    // MARK: 画面亮度采样
-
-    /// 每 0.4 秒从视频输出里取一帧，抽样画面中部约 16×9 个点算平均亮度。
-    /// 迟滞：亮度 > 0.58 才判为「亮」，< 0.42 才判为「暗」，之间保持原判断，避免在临界值上来回闪。
-    private func startLumaSampling() {
-        guard let item = player.currentItem else { return }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        item.add(output)
-        videoOutput = output
-        lumaTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                guard let self, let output = self.videoOutput else { return }
-                let time = output.itemTime(forHostTime: CACurrentMediaTime())
-                guard output.hasNewPixelBuffer(forItemTime: time),
-                      let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil),
-                      let luma = Self.averageLuma(buffer) else { continue }
-                #if DEBUG
-                try? String(format: "%.3f", luma).write(toFile: "/tmp/luma.txt", atomically: true, encoding: .utf8)
-                #endif
-                if luma > 0.58, !self.backdropIsLight { self.backdropIsLight = true }
-                else if luma < 0.42, self.backdropIsLight { self.backdropIsLight = false }
-            }
-        }
-    }
-
-    nonisolated private static func averageLuma(_ buffer: CVPixelBuffer) -> Double? {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        guard width > 8, height > 8 else { return nil }
-        let pointer = base.assumingMemoryBound(to: UInt8.self)
-        var sum = 0.0, count = 0.0
-        // 取画面中间 60% 的区域（按钮、提示都在这一带）。
-        for gy in 0..<9 {
-            let y = Int(Double(height) * (0.2 + 0.6 * Double(gy) / 8))
-            for gx in 0..<16 {
-                let x = Int(Double(width) * (0.2 + 0.6 * Double(gx) / 15))
-                let px = pointer + y * stride + x * 4      // BGRA
-                sum += 0.114 * Double(px[0]) + 0.587 * Double(px[1]) + 0.299 * Double(px[2])
-                count += 1
-            }
-        }
-        return count > 0 ? sum / count / 255 : nil
-    }
-
     func tearDown() {
-        lumaTask?.cancel(); lumaTask = nil
-        if let videoOutput, let item = player.currentItem { item.remove(videoOutput) }
-        videoOutput = nil
+        clearNowPlaying()
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         hideTask?.cancel()
@@ -175,11 +133,37 @@ final class PlaybackState: ObservableObject {
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .zero)
     }
 
+    /// 开始播放前套用「默认倍速」（不弹控制层）。
+    func applyInitialRate(_ value: Float) {
+        rate = value
+        player.defaultRate = value
+    }
+
     func setRate(_ value: Float) {
         rate = value
         player.defaultRate = value
         if isPlaying { player.rate = value }
         showControls()
+    }
+
+    // MARK: 长按 2 倍速
+
+    private var boostRestoreRate: Float?
+
+    /// 长按：临时 2 倍速（只在播放中生效）；松手恢复原倍速。
+    func setBoost(_ on: Bool) {
+        if on {
+            guard isPlaying, boostRestoreRate == nil else { return }
+            boostRestoreRate = rate
+            player.defaultRate = 2
+            player.rate = 2
+            hud = PlayerHUD(kind: .boost)
+        } else if let restore = boostRestoreRate {
+            boostRestoreRate = nil
+            player.defaultRate = restore
+            if isPlaying { player.rate = restore }
+            if hud?.kind == .boost { hud = nil }
+        }
     }
 
     // MARK: 拖动进度条
@@ -219,6 +203,17 @@ final class PlaybackState: ObservableObject {
 
     func attachPiP(to layer: AVPlayerLayer) {
         guard isPiPSupported, pip == nil || pip?.playerLayer !== layer else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if resignObserver == nil {
+            // 自动画中画没触发时的兜底：App 即将退到后台、正在播放且画中画可用，就手动启动。
+            resignObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isPlaying, let pip = self.pip,
+                          pip.isPictureInPicturePossible, !pip.isPictureInPictureActive else { return }
+                    pip.startPictureInPicture()
+                }
+            }
+        }
         let controller = AVPictureInPictureController(playerLayer: layer)
         controller?.canStartPictureInPictureAutomaticallyFromInline = true
         pip = controller
@@ -232,5 +227,85 @@ final class PlaybackState: ObservableObject {
     func togglePiP() {
         guard let pip else { return }
         if pip.isPictureInPictureActive { pip.stopPictureInPicture() } else { pip.startPictureInPicture() }
+    }
+
+    // MARK: 控制中心 / 锁屏「正在播放」
+
+    /// 设置标题 / UP 主 / 封面，并注册遥控命令（播放、暂停、进度条、快进快退 10 秒）。
+    func configureNowPlaying(title: String, artist: String, artworkURL: URL?, isLive: Bool = false) {
+        try? AVAudioSession.sharedInstance().setActive(true)
+        nowPlayingConfigured = true
+        nowPlayingInfo = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: artist,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: isLive,
+        ]
+        pushNowPlayingProgress()
+        registerRemoteCommands(isLive: isLive)
+        guard let artworkURL else { return }
+        Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: artworkURL),
+                  let image = UIImage(data: data) else { return }
+            let artwork = Self.makeArtwork(image)
+            await MainActor.run {
+                guard let self, self.nowPlayingConfigured else { return }
+                self.nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.nowPlayingInfo
+            }
+        }
+    }
+
+    /// 取图回调由系统在后台线程调用，必须在非主线程隔离的上下文里创建。
+    nonisolated private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+    }
+
+    private func pushNowPlayingProgress() {
+        lastNowPlayingPush = currentTime
+        nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        if duration > 0 { nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = duration }
+        nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0
+        nowPlayingInfo[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(rate)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+    }
+
+    private func registerRemoteCommands(isLive: Bool) {
+        unregisterRemoteCommands()
+        let center = MPRemoteCommandCenter.shared()
+        func add(_ command: MPRemoteCommand, _ handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
+            command.isEnabled = true
+            remoteTargets.append((command, command.addTarget(handler: handler)))
+        }
+        add(center.playCommand) { [weak self] _ in Task { @MainActor in self?.play() }; return .success }
+        add(center.pauseCommand) { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        add(center.togglePlayPauseCommand) { [weak self] _ in
+            Task { @MainActor in guard let self else { return }; if self.isPlaying { self.pause() } else { self.play() } }
+            return .success
+        }
+        guard !isLive else { return }
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.preferredIntervals = [10]
+        add(center.skipForwardCommand) { [weak self] _ in Task { @MainActor in self?.skip(10) }; return .success }
+        add(center.skipBackwardCommand) { [weak self] _ in Task { @MainActor in self?.skip(-10) }; return .success }
+        add(center.changePlaybackPositionCommand) { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let position = event.positionTime
+            Task { @MainActor in self?.seek(to: position); self?.pushNowPlayingProgress() }
+            return .success
+        }
+    }
+
+    private func unregisterRemoteCommands() {
+        for (command, target) in remoteTargets { command.removeTarget(target) }
+        remoteTargets.removeAll()
+    }
+
+    private func clearNowPlaying() {
+        guard nowPlayingConfigured else { return }
+        nowPlayingConfigured = false
+        unregisterRemoteCommands()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }

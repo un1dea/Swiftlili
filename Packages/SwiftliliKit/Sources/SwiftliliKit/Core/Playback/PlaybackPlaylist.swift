@@ -16,6 +16,10 @@ public struct PlaylistEntry: Equatable, Identifiable, Sendable {
     public let title: String
     public let duration: Int
 
+    public init(index: Int, bvid: String, aid: Int64, cid: Int64, title: String, duration: Int) {
+        self.index = index; self.bvid = bvid; self.aid = aid; self.cid = cid; self.title = title; self.duration = duration
+    }
+
     public var id: String { "\(bvid)#\(cid)" }
     public var url: URL? { URL(string: "https://www.bilibili.com/video/\(bvid)") }
 }
@@ -31,6 +35,8 @@ public struct PlaybackPlaylist: Equatable, Sendable {
 
     public let source: Source
     public let entries: [PlaylistEntry]
+
+    public init(source: Source, entries: [PlaylistEntry]) { self.source = source; self.entries = entries }
 
     public var count: Int { entries.count }
 

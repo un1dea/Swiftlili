@@ -80,6 +80,10 @@ struct PlayerControls: View {
                     }
                     qualityMenu
                     if !controller.isLive { speedMenu }
+                    if controller.isPiPAvailable {
+                        iconButton(controller.isPiPActive ? "pip.exit" : "pip.enter",
+                                   help: controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
+                    }
                     iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                                help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
                 }
@@ -98,8 +102,20 @@ struct PlayerControls: View {
     // MARK: 弹幕：开关 · 发送框 · 设置
 
     @ViewBuilder private func danmakuGroup(compact: Bool) -> some View {
-        iconButton(controller.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
-                   help: controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）") { controller.danmakuEnabled.toggle() }
+        // 弹幕图标与 iOS 一致（自定义矢量）；关闭时变淡并加一道斜杠。
+        Button { controller.danmakuEnabled.toggle() } label: {
+            ZStack {
+                Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 17, height: 17)
+                    .opacity(controller.danmakuEnabled ? 1 : 0.55)
+                if !controller.danmakuEnabled {
+                    Capsule().frame(width: 1.5, height: 19).rotationEffect(.degrees(45))
+                }
+            }
+            .frame(width: 26, height: 26).contentShape(Rectangle())
+        }
+        .help(controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
+        .accessibilityLabel(controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕")
 
         if controller.danmakuEnabled {
             if !controller.isLive { sendField(compact: compact) }

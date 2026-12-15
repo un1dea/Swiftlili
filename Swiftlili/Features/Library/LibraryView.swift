@@ -6,9 +6,11 @@ import SwiftliliKit
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model: LibraryViewModel
+    private let scrollKey: String
 
     init(mode: LibraryViewModel.Mode, title: String) {
-        _model = StateObject(wrappedValue: LibraryViewModel(mode: mode))
+        scrollKey = "library-\(mode)"
+        _model = StateObject(wrappedValue: LibraryViewModel.store(for: mode))
     }
 
     var body: some View {
@@ -21,7 +23,9 @@ struct LibraryView: View {
                     // 搜索没命中时继续翻页 —— 想找的记录可能还在后面的页里。
                     Task { await model.loadMoreIfNeeded(user: appState.user) }
                 },
-                onRemoved: { model.remove($0) }
+                onRemoved: { model.remove($0) },
+                restoreKey: scrollKey,
+                isLoadingMore: !model.filteredVideos.isEmpty && (model.isLoading || model.hasMore)
             )
             .ignoresSafeArea(.container, edges: .top)
             GridStatus(
@@ -30,11 +34,19 @@ struct LibraryView: View {
                 errorMessage: model.errorMessage,
                 emptySymbol: model.hasNoMatches ? "magnifyingglass" : "tray",
                 emptyText: model.hasNoMatches ? "没有匹配「\(model.searchText)」的记录" : "这里暂时没有视频",
+                headerInset: hasHeader ? 44 : 0,
                 retry: { Task { await model.load(user: appState.user) } }
             )
         }
         .background(AppTheme.background)
-        .task { await model.load(user: appState.user) }
+        .task(id: appState.user?.id) {
+            // 从视频页回来时沿用已有数据；首次进入或换账号才加载。
+            let uid: AnyHashable? = appState.user.map { AnyHashable($0.id) }
+            if model.loadedUserID != uid || model.videos.isEmpty {
+                await model.load(user: appState.user)
+                model.loadedUserID = uid
+            }
+        }
         .onChange(of: appState.refreshTick) { _ in Task { await model.load(user: appState.user) } }
         .onChange(of: model.historyFilter) { _ in Task { await model.load(user: appState.user) } }
         .onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }

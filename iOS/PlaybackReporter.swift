@@ -15,12 +15,11 @@ final class PlaybackReporter {
     private var timer: Task<Void, Never>?
     private var cancellable: AnyCancellable?
     private var lastReported = -1
+    /// 关闭「记住播放进度」时：只在开始时上报一次，让历史里有这条记录，之后不再上报。
+    private let reportsProgress: Bool
 
-    static func savedProgress(for bvid: String) -> Double {
-        UserDefaults.standard.double(forKey: "playbackProgress.\(bvid)")
-    }
-
-    init(aid: Int64, bvid: String, cid: Int64, playback: PlaybackState) {
+    init(aid: Int64, bvid: String, cid: Int64, playback: PlaybackState, reportsProgress: Bool) {
+        self.reportsProgress = reportsProgress
         self.aid = aid; self.bvid = bvid; self.cid = cid; self.playback = playback
         report(at: 0)
         // 暂停（含缓冲以外的停止）时上报一次。
@@ -37,14 +36,11 @@ final class PlaybackReporter {
         }
     }
 
-    /// 上报当前进度并存本机。
+    /// 上报当前进度。
     func flush() {
+        guard reportsProgress else { return }
         let seconds = playback.currentTime
         guard seconds.isFinite else { return }
-        if seconds > 0 {
-            let nearEnd = playback.duration > 0 && seconds >= playback.duration - 3
-            UserDefaults.standard.set(nearEnd ? 0 : seconds, forKey: "playbackProgress.\(bvid)")
-        }
         report(at: Int(seconds))
     }
 

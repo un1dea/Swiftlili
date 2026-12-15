@@ -16,8 +16,10 @@ struct UserView: View {
     @EnvironmentObject private var appState: AppState
 
     private let columnWidth: CGFloat = 680
+    private let mid: Int64
 
-    init(mid: Int64) { _model = StateObject(wrappedValue: UserViewModel(mid: mid)) }
+    init(mid: Int64) { self.mid = mid
+        _model = StateObject(wrappedValue: UserViewModel.model(for: mid)) }
 
     var body: some View {
         // 资料块 + 标签条是页面**固定的头部**，只有这一份，切换标签时不重建；
@@ -35,7 +37,7 @@ struct UserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(AppTheme.background)
-        .task { await model.load() }
+        .task { if !model.hasLoaded { await model.load() } }
         .onReceive(model.$profile) { appState.titleOverride = $0?.name }
         .onDisappear { appState.titleOverride = nil }
         .task(id: model.tab) {
@@ -116,7 +118,9 @@ struct UserView: View {
         ZStack {
             VideoGrid(
                 videos: model.videos,
-                onNearEnd: { Task { if let last = model.videos.last { await model.loadMoreVideosIfNeeded(current: last) } } }
+                onNearEnd: { Task { if let last = model.videos.last { await model.loadMoreVideosIfNeeded(current: last) } } },
+                restoreKey: "user-\(mid)-videos",
+                isLoadingMore: !model.videos.isEmpty && (model.isLoadingVideos || model.hasMoreVideos)
             )
             GridStatus(
                 isEmpty: model.videos.isEmpty,
@@ -152,7 +156,9 @@ struct UserView: View {
                         onComment: { commentTarget = item }
                     ))
                 },
-                onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } }
+                onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } },
+                restoreKey: "user-\(mid)-dynamics",
+                isLoadingMore: !model.dynamics.isEmpty && (model.isLoadingDynamics || model.hasMoreDynamics)
             )
             GridStatus(
                 isEmpty: model.dynamics.isEmpty,
@@ -160,6 +166,7 @@ struct UserView: View {
                 errorMessage: model.dynamicsError,
                 emptySymbol: "bolt.horizontal",
                 emptyText: "TA 还没有发过动态",
+                skeleton: .timeline,
                 retry: { Task { await model.loadDynamics(reset: true) } }
             )
         }
@@ -208,7 +215,7 @@ struct UserView: View {
                 followButton
             }
         } else if model.isLoading {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 60)
+            ProfileHeaderSkeleton()
         } else if let error = model.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
         }

@@ -613,6 +613,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     private var lightboxContainer: LightboxContainerView?
     private var lightboxHost: NSHostingView<AnyView>?
+    /// 评论 sheet 打开时浏览层要盖在 sheet 之上：sheet 是独立窗口，盖在主窗口上的视图会被它挡住，
+    /// 所以这时改用一个挂在 sheet 下面的无边框子窗口（大小同主窗口）。
+    private var lightboxWindow: NSWindow?
+    private final class LightboxWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { false }
+    }
 
     /// 浏览层是盖在整个窗口内容上的一个视图（不是新窗口 / sheet）。
     private func refreshLightbox() {
@@ -620,6 +627,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             if let container = lightboxContainer {
                 container.removeFromSuperview()
                 lightboxContainer = nil; lightboxHost = nil
+                if let overlay = lightboxWindow {
+                    let parent = overlay.parent
+                    parent?.removeChildWindow(overlay)
+                    overlay.orderOut(nil)
+                    lightboxWindow = nil
+                    parent?.makeKey()
+                }
                 appState.isTextInputFocused = false
                 window.makeFirstResponder(nil)
             }
@@ -628,6 +642,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         let root = AnyView(ImageLightbox(state: state).environmentObject(appState))
         if let host = lightboxHost { host.rootView = root; return }
         // 盖住整个窗口（含标题栏 / 工具栏），所以挂在内容视图的父视图（窗口的 frame view）上。
+        let sheet = window.attachedSheet
         guard let content = window.contentView?.superview ?? window.contentView else { return }
         let container = LightboxContainerView(frame: content.bounds)
         container.autoresizingMask = [.width, .height]
@@ -646,12 +661,25 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             default: return event.keyCode == 123 || event.keyCode == 124            // 到头了也吞掉，不让视频跟着快进
             }
         }
-        content.addSubview(container, positioned: .above, relativeTo: nil)
         lightboxContainer = container
         lightboxHost = host
         // 浏览层打开期间：键盘归它；视频页的空格 / 方向键快捷键让开。
         appState.isTextInputFocused = true
-        window.makeFirstResponder(container)
+        if let sheet {
+            let overlay = LightboxWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            overlay.isOpaque = false
+            overlay.backgroundColor = .clear
+            overlay.hasShadow = false
+            overlay.contentView = container
+            sheet.addChildWindow(overlay, ordered: .above)
+            overlay.setFrame(window.frame, display: true)
+            overlay.makeKeyAndOrderFront(nil)
+            overlay.makeFirstResponder(container)
+            lightboxWindow = overlay
+        } else {
+            content.addSubview(container, positioned: .above, relativeTo: nil)
+            window.makeFirstResponder(container)
+        }
     }
 
     // MARK: Login sheet

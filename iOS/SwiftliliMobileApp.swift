@@ -5,6 +5,7 @@ import SwiftliliKit
 @main
 struct SwiftliliMobileApp: App {
     @StateObject private var session = SessionModel()
+    @StateObject private var settings = MobileSettings.shared
 
     init() {
         // 点播是"媒体播放"：即使静音开关打开也要出声，并允许画中画 / AirPlay。
@@ -16,11 +17,22 @@ struct SwiftliliMobileApp: App {
         segmented.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
     }
 
+    @MainActor static func applyAppearance(_ mode: MobileAppearance) {
+        let style: UIUserInterfaceStyle = switch mode { case .system: .unspecified; case .light: .light; case .dark: .dark }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .environmentObject(settings)
                 .task { await session.restore() }
+                // 外观：直接设窗口的 `overrideUserInterfaceStyle`，UIKit 承载的部分（列表、标签）也跟着变。
+                .onAppear { Self.applyAppearance(settings.appearance) }
+                .onChange(of: settings.appearance) { Self.applyAppearance($0) }
         }
     }
 }
@@ -30,6 +42,10 @@ struct SwiftliliMobileApp: App {
 final class SessionModel: ObservableObject {
     @Published var user: AuthenticatedUser?
     @Published var isRestoring = true
+    /// 供不在 SwiftUI 视图树里的代码（卡片长按菜单）读取登录状态。
+    static weak var current: SessionModel?
+
+    init() { Self.current = self }
 
     func restore() async {
         defer { isRestoring = false }
@@ -189,8 +205,19 @@ struct FloatingGlassRounded: ViewModifier {
 /// 顶部悬浮控件和首屏留白自己加上这段高度。
 @MainActor
 enum SafeInsets {
+    /// 横屏时刘海 / 圆角占用的左右安全距离（竖屏为 0）。
+    static var horizontal: CGFloat {
+        let insets = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets
+        return max(insets?.left ?? 0, insets?.right ?? 0)
+    }
     static var top: CGFloat {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+    /// 顶栏控件（切换器、搜索框）距屏幕顶的间距。iPad 上与左上角 44pt 的侧栏按钮（系统按钮 / 我们的悬浮按钮）
+    /// 同一条水平中线：按钮中心在安全区顶 + 20pt，任何高度的控件都按这条线垂直居中。iPhone 保持原样。
+    static func barTop(height: CGFloat) -> CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return 8 + top }
+        return top + 20 - height / 2
     }
 }
 

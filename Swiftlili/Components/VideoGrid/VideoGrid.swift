@@ -14,6 +14,14 @@ struct GridAction {
     let handler: @MainActor () -> Void
 }
 
+/// 按页面记住列表滚动位置：详情页会把列表视图整个销毁，返回时按 key 恢复。
+@MainActor
+enum ScrollPositionStore {
+    private static var offsets: [String: CGFloat] = [:]
+    static func save(_ y: CGFloat, for key: String) { offsets[key] = y }
+    static func offset(for key: String) -> CGFloat? { offsets[key] }
+}
+
 struct VideoGrid: NSViewRepresentable {
     enum Style { case cards, rows }
     var style: Style = .cards
@@ -27,6 +35,11 @@ struct VideoGrid: NSViewRepresentable {
     var menu: ((Video) -> [GridAction])?
     var onNearEnd: () -> Void = {}
     var onRemoved: (Video) -> Void = { _ in }
+    /// 非空则记住 / 恢复滚动位置（离开页面再回来时回到原处）。
+    var restoreKey: String?
+    /// 翻页加载中：在末尾追加一排骨架卡片。
+    var isLoadingMore = false
+    static let skeletonPrefix = "__skeleton-"
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -55,12 +68,14 @@ struct VideoGrid: NSViewRepresentable {
         private var dataSource: NSCollectionViewDiffableDataSource<Int, String>!
         private var videosByID: [String: Video] = [:]
         private var ids: [String] = []
+        private var skeletonCount = 0
         private var parent = VideoGrid(videos: [])
         private var hovered: IndexPath?
         private var lastNearEndCount = -1
         private let toast = ToastView()
         private var headerHost: NSHostingView<AnyView>?
         private var headerHeight: CGFloat = 0
+        private var pendingRestore: CGFloat?
 
         override init() {
             super.init()
@@ -72,7 +87,8 @@ struct VideoGrid: NSViewRepresentable {
             dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
                 let rows = self?.parent.style == .rows
                 let item = view.makeItem(withIdentifier: rows ? Self.rowID : Self.itemID, for: indexPath)
-                if let video = self?.videosByID[id], let cell = item as? VideoCellItem { cell.configureCell(video) }
+                if id.hasPrefix(VideoGrid.skeletonPrefix) { (item as? VideoCellItem)?.configureSkeleton() }
+                else if let video = self?.videosByID[id], let cell = item as? VideoCellItem { cell.configureCell(video) }
                 return item
             }
             collectionView.onHover = { [weak self] in self?.setHovered($0) }
@@ -90,6 +106,10 @@ struct VideoGrid: NSViewRepresentable {
             // 窗口 / 侧栏动画里 clip view 的宽度逐帧变化：每次都核对布局用的宽度，不一致就重排，
             // 避免布局停在比最终宽度窄一点的某一帧上。
             scrollView.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(liveScrollStarted),
+                name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            NotificationCenter.default.addObserver(self, selector: #selector(liveScrollEnded),
+                name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(clipFrameChanged),
                 name: NSView.frameDidChangeNotification, object: scrollView.contentView)
@@ -102,6 +122,9 @@ struct VideoGrid: NSViewRepresentable {
         static let rowID = NSUserInterfaceItemIdentifier("VideoRowItem")
 
         func update(_ new: VideoGrid) {
+            if parent.restoreKey == nil, let key = new.restoreKey {
+                pendingRestore = ScrollPositionStore.offset(for: key)
+            }
             parent = new
             (collectionView.collectionViewLayout as? VideoGridLayout)?.rowMode = (new.style == .rows)
             updateHeader(new.header)
@@ -109,26 +132,49 @@ struct VideoGrid: NSViewRepresentable {
             let unique = new.videos.filter { seen.insert($0.id).inserted }
             videosByID = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0) })
             let newIDs = unique.map(\.id)
-            guard newIDs != ids else { return }
-            let replaced = !newIDs.starts(with: ids)      // 刷新 / 切换数据源：回到顶部
+            // 翻页中：末尾补一排骨架卡片（列数与布局一致），不计入 `ids`，所以不影响"是否整体替换"的判断。
+            var newSkeleton = 0
+            if new.isLoadingMore, !newIDs.isEmpty, new.style == .cards {
+                let width = scrollView.contentView.bounds.width
+                let available = max(width - VideoGridMetrics.horizontalInset * 2, 1)
+                let gap = VideoGridMetrics.spacing
+                newSkeleton = max(1, Int(((available + gap) / (VideoGridMetrics.minItemWidth + gap)).rounded(.down)))
+            }
+            guard newIDs != ids || newSkeleton != skeletonCount else { return }
+            skeletonCount = newSkeleton
+            let displayIDs = newIDs + (0..<newSkeleton).map { "\(VideoGrid.skeletonPrefix)\($0)" }
+            let replaced = (pendingRestore != nil && !newIDs.isEmpty) || !newIDs.starts(with: ids)      // 刷新 / 切换数据源：回到顶部
             ids = newIDs
             var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
-            snapshot.appendItems(newIDs)
+            snapshot.appendItems(displayIDs)
             if replaced {
-                // 换了数据源：整体刷新，回到顶部。
+                // 换了数据源：整体刷新，回到顶部（有待恢复的位置时改为恢复）。
                 dataSource.apply(snapshot, animatingDifferences: false)
-                scrollView.scrollToTop()
+                if let y = pendingRestore, !newIDs.isEmpty {
+                    pendingRestore = nil
+                    collectionView.layoutSubtreeIfNeeded()
+                    scrollView.restore(offset: y)
+                } else {
+                    scrollView.scrollToTop()
+                }
             } else {
                 // 只是在末尾追加（滚动到底触发加载更多）：必须走**增量插入**。
                 // `animatingDifferences: false` 在 AppKit 里等价于整个 `reloadData`：屏幕上所有卡片被丢弃重建，
                 // 封面先清空再异步回填（闪一下），文字在重建中途错位重叠。用时长为 0 的动画组做增量更新，
                 // 已有的卡片原封不动，只新增末尾的卡片。
+                #if DEBUG
+                let t0 = CACurrentMediaTime()
+                #endif
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     context.allowsImplicitAnimation = false
                     dataSource.apply(snapshot, animatingDifferences: true)
                 }
+                #if DEBUG
+                let line = String(format: "apply n=%d %.1fms\n", displayIDs.count, (CACurrentMediaTime() - t0) * 1000)
+                if let h = FileHandle(forWritingAtPath: "/tmp/applytime.txt") { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() } else { try? line.write(toFile: "/tmp/applytime.txt", atomically: true, encoding: .utf8) }
+                #endif
             }
             lastNearEndCount = -1
             checkNearEnd()
@@ -176,6 +222,9 @@ struct VideoGrid: NSViewRepresentable {
         }
 
         @objc private func boundsChanged() {
+            if let key = parent.restoreKey, pendingRestore == nil, scrollView.restoreTarget == nil, scrollView.window != nil, !ids.isEmpty {
+                ScrollPositionStore.save(scrollView.contentView.bounds.origin.y, for: key)
+            }
             // 滚动时鼠标没动，但卡片在鼠标底下换了：按当前指针位置重算悬停。
             collectionView.refreshHover()
             checkNearEnd()
@@ -186,6 +235,9 @@ struct VideoGrid: NSViewRepresentable {
             let total = collectionView.collectionViewLayout?.collectionViewContentSize.height ?? 0
             guard total > 0, visible.maxY > total - visible.height * 1.5,
                   lastNearEndCount != ids.count else { return }
+            // 一次触控板手势（含惯性）最多触发一页：用力甩一下会冲过好几页的距离，每追加一页又进入"快到底"的范围，
+            // 不限制就会一口气连翻好几页。惯性停下（`didEndLiveScroll`）后再复查，仍在底部才继续。
+            if isLiveScrolling, triggeredInGesture { return }
             // 快速滚动：上一页刚追加完就又在底部附近，会连着触发好几页。两次分页之间至少隔 `nearEndCooldown`，
             // 冷却结束后再复查一次（还在底部就继续加载）。
             let wait = Self.nearEndCooldown - Date().timeIntervalSince(lastNearEndAt)
@@ -201,11 +253,16 @@ struct VideoGrid: NSViewRepresentable {
             }
             lastNearEndCount = ids.count
             lastNearEndAt = Date()
+            if isLiveScrolling { triggeredInGesture = true }
             parent.onNearEnd()
         }
 
-        private static var nearEndCooldown: TimeInterval { 1.5 }
+        private static var nearEndCooldown: TimeInterval { 0.4 }
         private var lastNearEndAt = Date.distantPast
+        private var isLiveScrolling = false
+        private var triggeredInGesture = false
+        @objc private func liveScrollStarted() { isLiveScrolling = true; triggeredInGesture = false }
+        @objc private func liveScrollEnded() { isLiveScrolling = false; triggeredInGesture = false; lastNearEndCount = -1; checkNearEnd() }
         private var nearEndRecheckPending = false
 
         // MARK: Hover / click
@@ -303,6 +360,8 @@ private final class ClosureMenuItem: NSMenuItem {
 /// 内容仍可滚到工具栏下面（工具栏的材质会模糊它）。
 final class VideoGridScrollView: NSScrollView {
     private var appliedTop: CGFloat = -1
+    /// 刚恢复过滚动位置：别让首次布局把它又拉回顶部。
+    private var keepsOffset = false
 
     override func layout() {
         super.layout()
@@ -314,7 +373,52 @@ final class VideoGridScrollView: NSScrollView {
         appliedTop = top
         contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
         scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
-        if atTop { scrollToTop() }
+        if atTop && !keepsOffset { scrollToTop() }
+    }
+
+    /// 正在等内容撑到足够高再恢复滚动位置（刚重建的列表还没排版，直接滚会被夹回顶部）。
+    private(set) var restoreTarget: CGFloat?
+    private var restoreAttempts = 0
+
+    func restore(offset: CGFloat) {
+        keepsOffset = true
+        restoreTarget = offset
+        restoreAttempts = 0
+        tryRestore()
+    }
+
+    private func tryRestore() {
+        guard let y = restoreTarget else { return }
+        documentView?.layoutSubtreeIfNeeded()
+        let docHeight = documentView?.frame.height ?? 0
+        if bounds.width > 0, docHeight >= y + contentView.bounds.height - 1 {
+            contentView.scroll(to: NSPoint(x: 0, y: y))
+            reflectScrolledClipView(contentView)
+            if abs(contentView.bounds.origin.y - y) < 1 { restoreTarget = nil; return }
+        }
+        restoreAttempts += 1
+        if restoreAttempts > 40 { restoreTarget = nil; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.tryRestore() }
+    }
+
+    private var backToTop: BackToTopButton?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, backToTop == nil { backToTop = BackToTopButton(scrollView: self) }
+    }
+
+    /// 限制触控板单个滚动事件的位移。用力甩的时候系统会给出单帧上千像素的位移（实测约 1600px/帧），
+    /// 一整页（约 6 行）一两帧就飞过去了，新加载的内容还没看清就滚到了页尾。每帧最多滚过半屏的 30%。
+    override func scrollWheel(with event: NSEvent) {
+        let cap = max(contentView.bounds.height * 0.3, 240)
+        if event.hasPreciseScrollingDeltas, abs(event.scrollingDeltaY) > cap,
+           let cg = event.cgEvent?.copy() {
+            let limited = event.scrollingDeltaY > 0 ? cap : -cap
+            cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(limited))
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(limited))
+            if let clamped = NSEvent(cgEvent: cg) { super.scrollWheel(with: clamped); return }
+        }
+        super.scrollWheel(with: event)
     }
 
     func scrollToTop() {

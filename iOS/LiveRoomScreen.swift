@@ -333,21 +333,13 @@ struct LiveRoomScreen: View {
         ZStack(alignment: .topLeading) {
             Group {
                 if model.isLoading {
-                    GlassLoadingView(text: "正在进入直播间…").environment(\.colorScheme, .dark)
+                    PlayerStatusView(kind: .loading("正在进入直播间…"))
                 } else if model.isOffline {
-                    VStack(spacing: 8) {
-                        Image(systemName: "moon.zzz").font(.system(size: 32, weight: .light))
-                        Text("主播还没有开播").font(.callout)
-                        Button("刷新") { Task { await model.reconnect(uid: session.user?.id ?? 0) } }
-                            .buttonStyle(.borderedProminent)
-                    }.foregroundStyle(.white)
+                    PlayerStatusView(kind: .message(symbol: "moon.zzz", text: "主播还没有开播",
+                                                    action: (title: "刷新", run: { Task { await model.reconnect(uid: session.user?.id ?? 0) } })))
                 } else {
-                    VStack(spacing: 8) {
-                        Text(model.errorMessage ?? "直播流暂时无法播放").font(.callout).foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                        Button("重试") { Task { await model.reconnect(uid: session.user?.id ?? 0) } }
-                            .buttonStyle(.borderedProminent)
-                    }.padding()
+                    PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: model.errorMessage ?? "直播流暂时无法播放",
+                                                    action: (title: "重试", run: { Task { await model.reconnect(uid: session.user?.id ?? 0) } })))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

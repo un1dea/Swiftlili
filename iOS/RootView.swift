@@ -2,12 +2,13 @@ import SwiftUI
 import SwiftliliKit
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case home, popular, dynamic, me
+    case home, popular, bangumi, dynamic, me
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: "首页"
         case .popular: "热门"
+        case .bangumi: "番剧"
         case .dynamic: "动态"
         case .me: "我的"
         }
@@ -16,6 +17,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         switch self {
         case .home: "house"
         case .popular: "flame"
+        case .bangumi: "play.square.stack"
         case .dynamic: "rectangle.stack"
         case .me: "person.crop.circle"
         }
@@ -97,6 +99,8 @@ struct PadRoot: View {
     @State private var launchCoverVisible = true
     /// 区分程序自动改 `visibility` 与用户手动点侧栏按钮。
     @State private var isProgrammaticChange = false
+    /// 详情区被侧栏占掉的左侧宽度（并排时 ≈ 侧栏宽度；侧栏收起或浮在上面时为 0）。
+    @State private var detailLeading: CGFloat = 0
 
     init(selection: Binding<AppSection>) {
         _selection = selection
@@ -159,11 +163,7 @@ struct PadRoot: View {
                     ZStack(alignment: .topLeading) {
                         SectionScreen(section: selection, managesVideoStack: false).id(selection)
                             .environment(\.padSidebarButtonInset, visibility == .detailOnly ? 52 : 0)
-                            .background(SplitBehaviorAdapter(
-                                overlay: portrait,
-                                hidePrimaryOnAppear: portrait,
-                                onSettled: { dismissLaunchCover() }
-                            ))
+                            .environment(\.padDetailLeading, detailLeading)
 
                         if visibility == .detailOnly {
                             Button {
@@ -179,11 +179,25 @@ struct PadRoot: View {
                             }
                             .buttonStyle(.plain)
                             .padding(.leading, 12)
-                            .padding(.top, 8)
+                            .padding(.top, SafeInsets.barTop(height: 44))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .ignoresSafeArea(edges: .top)
                             .accessibilityLabel("显示侧边栏")
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         }
                     }
+                    .background(GeometryReader { g in
+                        Color.clear
+                            .onAppear { detailLeading = g.safeAreaInsets.leading }
+                            .onChange(of: g.safeAreaInsets.leading) { detailLeading = $0 }
+                    })
+                    // 适配器放在不随栏目重建的外层：切换栏目（`.id(selection)`）时不会丢掉对分栏行为的监听，
+                    // 否则切栏目后系统把行为重置回 `.overlay`，横屏也变成侧栏遮罩。
+                    .background(SplitBehaviorAdapter(
+                        overlay: portrait,
+                        hidePrimaryOnAppear: portrait,
+                        onSettled: { dismissLaunchCover() }
+                    ))
                 }
                 // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
                 // 样式本身从不切换，所以不会重建页面。
@@ -215,9 +229,15 @@ struct PadRoot: View {
                     Group { if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) } }
                         .environment(\.openVideo) { path.append($0) }
                 }
+            .navigationDestination(for: BangumiRoute.self) { route in
+                BangumiDetailScreen(seasonID: route.seasonID)
+                    .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+            }
             .navigationDestination(for: SearchRoute.self) { route in
                 SearchScreen(initialQuery: route.query)
                     .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
             }
             #if DEBUG
             .onAppear {
@@ -233,6 +253,7 @@ struct PadRoot: View {
             #endif
         }
         .environment(\.openVideo) { path.append($0) }
+        .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
         .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
     }
 }
@@ -322,9 +343,16 @@ struct SectionScreen: View {
                         .environment(\.openVideo) { path.append($0) }
                     }
                     .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .navigationDestination(for: BangumiRoute.self) { route in
+                        BangumiDetailScreen(seasonID: route.seasonID)
+                            .environment(\.openVideo) { path.append($0) }
+                            .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    }
                     .navigationDestination(for: SearchRoute.self) { route in
                 SearchScreen(initialQuery: route.query)
                     .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
             }
                     .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
             }
@@ -339,6 +367,10 @@ struct SectionScreen: View {
                         v.liveRoomID = room
                         path.append(v)
                     }
+                }
+                if section == .home, let i = args.firstIndex(of: "-debugOpenBangumi"), args.indices.contains(i + 1), path.isEmpty,
+                   let id = Int64(args[i + 1]) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { path.append(BangumiRoute(seasonID: id)) }
                 }
                 if section == .home, args.contains("-debugSearch"), path.isEmpty {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { path.append(SearchRoute(query: "x")) }
@@ -363,6 +395,7 @@ struct SectionScreen: View {
         switch section {
         case .home: HomeScreen()
         case .popular: PopularLiveScreen(popular: DiscoveryViewModel.popularStore)
+        case .bangumi: BangumiScreen()
         case .dynamic: DynamicScreen()
         case .me: MeScreen()
         }
@@ -394,6 +427,18 @@ extension EnvironmentValues {
 
 
 
+private struct PadDetailLeadingKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// iPad 并排时，侧栏占掉的详情区左侧宽度（详情区自己忽略了安全区，要靠它避开侧栏）。
+    var padDetailLeading: CGFloat {
+        get { self[PadDetailLeadingKey.self] }
+        set { self[PadDetailLeadingKey.self] = newValue }
+    }
+}
+
 /// 搜索页是从首页推入的（不再是独立标签）。
 struct SearchRoute: Hashable { var query = "" }
 
@@ -415,42 +460,19 @@ extension EnvironmentValues {
 struct HomeScreen: View {
     @Environment(\.openSearch) private var openSearch
     @Environment(\.padSidebarButtonInset) private var sidebarInset
+    @Environment(\.padDetailLeading) private var detailLeading
     @StateObject private var model = SearchModel()
     @State private var text = ""
     @State private var isSearching = false
+    /// 列表向下滚动时搜索框缩成只剩图标的圆钮；点它 / 快速上滑 / 回到顶部再展开。
+    @State private var isCollapsed = false
     @FocusState private var focused: Bool
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        GeometryReader { geo in
-            let barWidth: CGFloat = isPad ? min(560, geo.size.width - 2 * max(16, 12 + sidebarInset)) : geo.size.width
-            ZStack(alignment: .top) {
-                FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 54)
-                TopScrim(height: SafeInsets.top + 68)
-
-                ZStack(alignment: .top) {
-                    // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
-                    // 不压暗背景：候选区本身是一层玻璃。这一层只是透明的点击接收层（点卡片外面收起）。
-                    Color.clear
-                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { endSearching() }
-                    panel(width: isPad ? barWidth : geo.size.width - 32)
-                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
-                }
-                .opacity(isSearching ? 1 : 0)
-                .allowsHitTesting(isSearching)
-                .zIndex(1)
-
-                searchBar(width: barWidth)
-                    .padding(.top, 8 + SafeInsets.top)
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-        }
-        .ignoresSafeArea()
+        searchLayer
         .animation(.easeOut(duration: 0.22), value: isSearching)
         #if DEBUG
         .onAppear {
@@ -478,20 +500,82 @@ struct HomeScreen: View {
         }
     }
 
+    private var searchLayer: some View {
+        GeometryReader { geo in
+            // iPad（`search-fields.md › Tablet and desktop`：搜索框放在工具栏尾端，与 Mac 版一致）：
+            // 搜索框靠右、固定宽度，聚焦时向左加宽；候选是同宽的弹出卡片（popover 的形态）。
+            let barWidth: CGFloat = isPad ? min(isSearching ? 460 : 300, geo.size.width - 2 * max(16, 12 + sidebarInset) - 120) : geo.size.width
+            ZStack(alignment: .top) {
+                FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 54,
+                           onScrollIntent: { intent in
+                               // iPad 横向空间充裕：搜索框常驻，不缩成圆钮（跳动的控件对指针 / 键盘操作也不友好）。
+                               guard !isPad else { return }
+                               let target = (intent == .collapse)
+                               guard !isSearching, isCollapsed != target else { return }
+                               withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { isCollapsed = target }
+                           })
+                TopScrim(height: SafeInsets.top + 68)
+
+                ZStack(alignment: .top) {
+                    // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
+                    // 不压暗背景：候选区本身是一层玻璃。这一层只是透明的点击接收层（点卡片外面收起）。
+                    Color.clear
+                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { endSearching() }
+                    // Q 弹：出现时从搜索框下沿"弹"出来（略过冲再回落），消失时更利落地收回去。
+                    panel(width: isPad ? barWidth : geo.size.width - 32)
+                        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .center)
+                        .padding(.trailing, isPad ? 16 : 0)
+                        .scaleEffect(isSearching ? 1 : 0.82, anchor: .top)
+                        .offset(y: isSearching ? 0 : -18)
+                        .animation(isSearching
+                                   ? .spring(response: 0.46, dampingFraction: 0.62)
+                                   : .spring(response: 0.3, dampingFraction: 0.86), value: isSearching)
+                        .padding(.top, SafeInsets.top + 8 + 44 + 8)
+                }
+                .opacity(isSearching ? 1 : 0)
+                .allowsHitTesting(isSearching)
+                .zIndex(1)
+
+                if isPad {
+                    // 工具栏左侧：页面标题（与侧栏按钮、搜索框同一条水平中线）。
+                    Text("首页")
+                        .font(.title2.weight(.bold))
+                        .padding(.leading, max(16, 12 + sidebarInset) + detailLeading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 44)
+                        .padding(.top, SafeInsets.barTop(height: 44))
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .opacity(isSearching ? 0 : 1)
+                        .allowsHitTesting(false)
+                }
+                searchBar(width: barWidth)
+                    .padding(.top, SafeInsets.barTop(height: 44))
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+        .ignoresSafeArea()
+    }
+
     // MARK: 搜索框
 
     private func searchBar(width: CGFloat) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
+        let collapsed = isCollapsed && !isSearching && !isPad
+        return HStack(spacing: 10) {
+            HStack(spacing: collapsed ? 0 : 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
-                TextField("搜索视频、UP 主、直播间", text: $text)
+                TextField(isPad && !isSearching ? "搜索" : "搜索视频、番剧、UP 主、直播间", text: $text)
                     .font(.body)
                     .focused($focused)
                     .submitLabel(.search)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onSubmit { submit(text) }
-                if !text.isEmpty {
+                    .frame(width: collapsed ? 0 : nil)
+                    .opacity(collapsed ? 0 : 1)
+                if !text.isEmpty && !collapsed {
                     Button { text = ""; focused = true } label: {
                         Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(.tertiary)
                             .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -502,9 +586,25 @@ struct HomeScreen: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 44)
+            // 收起时只剩 44×44 的圆钮（图标居中）；展开时占满可用宽度。宽度变化由外层动画驱动。
+            .frame(maxWidth: collapsed ? 44 : .infinity)
             .contentShape(Capsule())
-            .onTapGesture { focused = true }
+            .onTapGesture {
+                if isCollapsed {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { isCollapsed = false }
+                }
+                beginSearching()
+            }
             .modifier(FloatingGlassCapsule(interactive: true))
+            .accessibilityLabel(collapsed ? "搜索" : "")
+            .background {
+                // 外接键盘：⌘F 聚焦搜索框，Esc 收起。
+                ZStack {
+                    Button("") { beginSearching() }.keyboardShortcut("f", modifiers: .command)
+                    Button("") { if isSearching { endSearching() } }.keyboardShortcut(.escape, modifiers: [])
+                }
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
 
             if isSearching && !isPad {
                 Button("取消") { endSearching() }
@@ -519,14 +619,16 @@ struct HomeScreen: View {
         }
         .padding(.leading, isPad ? 0 : max(14, 12 + sidebarInset))
         .padding(.trailing, isPad ? 0 : 14)
-        .frame(width: isPad ? width : nil)
-        .frame(maxWidth: .infinity)
+        .frame(width: isPad ? width : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .leading)
+        .padding(.trailing, isPad ? 16 : 0)
         .animation(.easeOut(duration: 0.22), value: isSearching)
     }
 
     // MARK: 面板：搜索历史 + 实时联想
 
     @ViewBuilder private func panel(width: CGFloat) -> some View {
+        let maxHeight: CGFloat = isPad ? 400 : 380
         let content = ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if trimmed.isEmpty { historySection } else { suggestionSection }
@@ -535,12 +637,22 @@ struct HomeScreen: View {
         }
         .scrollDismissesKeyboard(.interactively)
 
-        // iPhone 与 iPad 同一种形式：悬浮的圆角玻璃卡片（高度随内容，最高占屏幕约一半），卡片外是压暗的首页，点一下收起。
+        // iPhone 与 iPad 同一种形式：悬浮的圆角玻璃卡片（高度随条数变化，最高约半屏），卡片外是压暗的首页，点一下收起。
         content
             .frame(width: width)
-            .frame(maxHeight: isPad ? 420 : 380)
-            .fixedSize(horizontal: false, vertical: false)
+            .frame(height: min(estimatedPanelHeight, maxHeight))
             .modifier(FloatingGlassPanel())
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: estimatedPanelHeight)
+    }
+
+    /// 卡片高度随条数变化（行高固定 46，上下内边距各 6）：条数少就矮，条数多才撑到上限。
+    private var estimatedPanelHeight: CGFloat {
+        let rowHeight: CGFloat = 46, padding: CGFloat = 12
+        if trimmed.isEmpty {
+            if model.history.isEmpty { return 160 }
+            return padding + 40 + CGFloat(min(model.history.count, 8)) * rowHeight      // 40 = "搜索历史 / 清空"标题行
+        }
+        return padding + CGFloat(1 + model.suggestions.count) * rowHeight                 // 第一行永远是"搜索 xxx"
     }
 
     @ViewBuilder private var historySection: some View {
@@ -638,7 +750,16 @@ struct HomeScreen: View {
 struct FloatingGlassPanel: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if #available(iOS 26.0, *) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // iPad：候选是临时弹出的内容层（popover 形态），用标准材质而不是玻璃——
+            // 玻璃只给控件（`liquid-glass.md › Don't use Liquid Glass in the content layer`），
+            // 否则下面五颜六色的封面会透进文字里。
+            content
+                .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.16), radius: 24, y: 8)
+        } else if #available(iOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content

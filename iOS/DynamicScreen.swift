@@ -18,6 +18,7 @@ final class MobileDynamicModel: ObservableObject {
     @Published var toastMessage: String?
     @Published private(set) var workingIDs: Set<String> = []
     @Published private var localLikeOverrides: [String: Bool] = [:]
+    @Published private var localForwardAdds: [String: Int] = [:]
 
     private var nextOffset: String?
     private var page = 1
@@ -43,6 +44,30 @@ final class MobileDynamicModel: ObservableObject {
             return item.likeCount
         }
         return max(0, item.likeCount + (overridden ? 1 : -1))
+    }
+
+    func forwardCount(_ item: DynamicItem) -> Int {
+        item.forwardCount + (localForwardAdds[item.id] ?? 0)
+    }
+
+    /// 转发一条动态（可附一句话）。成功返回 true。
+    func repost(_ item: DynamicItem, text: String) async -> Bool {
+        do {
+            let csrf = try await AuthService.shared.authenticatedCSRFToken()
+            let response = try await APIClient.shared.send(
+                DynamicRepostEndpoint(dynamicID: item.id, text: text, csrf: csrf)
+            )
+            guard response.code == 0 else {
+                toastMessage = response.message.isEmpty ? "转发失败（\(response.code)）" : response.message
+                return false
+            }
+            localForwardAdds[item.id, default: 0] += 1
+            toastMessage = "已转发"
+            return true
+        } catch {
+            toastMessage = error.localizedDescription
+            return false
+        }
     }
 
     func loadInitialIfNeeded() async {
@@ -126,6 +151,7 @@ final class MobileDynamicModel: ObservableObject {
         hasLoaded = false
         errorMessage = nil
         localLikeOverrides = [:]
+        localForwardAdds = [:]
     }
 
     private func normalizedOffset(_ raw: String?) -> String? {
@@ -143,6 +169,8 @@ struct DynamicScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.switchSection) private var switchSection
     @State private var tabIndex = 0
+    @State private var commentItem: DynamicItem?
+    @State private var repostItem: DynamicItem?
     @StateObject private var tabProgress = PagerProgress()
 
     var body: some View {
@@ -161,6 +189,14 @@ struct DynamicScreen: View {
             } else {
                 Task { await model.refresh() }
             }
+        }
+        .sheet(item: $commentItem) { item in
+            DynamicCommentsSheet(item: item, currentUserID: session.user?.id)
+        }
+        .sheet(item: $repostItem) { item in
+            DynamicRepostSheet(item: item) { text in await model.repost(item, text: text) }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .alert("提示", isPresented: Binding(get: { model.toastMessage != nil }, set: { if !$0 { model.toastMessage = nil } })) {
             Button("好", role: .cancel) {}
@@ -208,10 +244,14 @@ struct DynamicScreen: View {
             TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
                 .padding(.leading, max(14, 12 + sidebarInset))
                 .padding(.trailing, 14)
-                .padding(.top, 8 + SafeInsets.top)
+                .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
         }
         .ignoresSafeArea(edges: .top)
         .task { await model.loadInitialIfNeeded() }
+    }
+
+    private func requireLogin(_ action: () -> Void) {
+        if session.user == nil { model.toastMessage = "请先登录" } else { action() }
     }
 
     private func dynamicList(items: [DynamicItem], emptyText: String) -> some View {
@@ -219,7 +259,7 @@ struct DynamicScreen: View {
             LazyVStack(spacing: 12) {
                 Color.clear.frame(height: 42 + SafeInsets.top)
                 if model.isLoading && model.items.isEmpty {
-                    ProgressView().padding(.top, 60)
+                    DynamicSkeleton()
                 } else if let error = model.errorMessage, model.items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -238,7 +278,10 @@ struct DynamicScreen: View {
                             isLiked: model.isLiked(item),
                             likeCount: model.likeCount(item),
                             isWorking: model.workingIDs.contains(item.id),
+                            forwardCount: model.forwardCount(item),
                             onLike: { Task { await model.toggleLike(item) } },
+                            onComment: { requireLogin { commentItem = item } },
+                            onForward: { requireLogin { repostItem = item } },
                             onOpenVideo: openVideo
                         )
                         .onAppear {
@@ -248,7 +291,7 @@ struct DynamicScreen: View {
                         }
                     }
                     if model.isLoadingMore {
-                        ProgressView().padding(20)
+                        DynamicSkeleton(count: 1)
                     } else if !model.hasMore {
                         Text("没有更多动态了")
                             .font(.footnote)
@@ -271,7 +314,10 @@ private struct DynamicCardView: View {
     let isLiked: Bool
     let likeCount: Int
     let isWorking: Bool
+    let forwardCount: Int
     let onLike: () -> Void
+    let onComment: () -> Void
+    let onForward: () -> Void
     let onOpenVideo: (Video) -> Void
 
     private var author: DynamicItem.Modules.Author { item.modules.moduleAuthor }
@@ -344,19 +390,29 @@ private struct DynamicCardView: View {
                 .buttonStyle(.plain)
                 .disabled(isWorking)
 
-                Label(
-                    item.commentCount > 0 ? Formatters.count(item.commentCount) : "评论",
-                    systemImage: "bubble.right"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Button(action: onComment) {
+                    Label(
+                        item.commentCount > 0 ? Formatters.count(item.commentCount) : "评论",
+                        systemImage: "bubble.right"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-                Label(
-                    item.forwardCount > 0 ? Formatters.count(item.forwardCount) : "转发",
-                    systemImage: "arrowshape.turn.up.right"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Button(action: onForward) {
+                    Label(
+                        forwardCount > 0 ? Formatters.count(forwardCount) : "转发",
+                        systemImage: "arrowshape.turn.up.right"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
                 Spacer()
             }
@@ -463,5 +519,116 @@ private struct DynamicCardView: View {
         guard !s.isEmpty else { return nil }
         if s.hasPrefix("//") { return URL(string: "https:\(s)") }
         return URL(string: s.replacingOccurrences(of: "http://", with: "https://"))
+    }
+}
+
+
+/// 动态评论面板：复用视频评论列表（`CommentsList`），评论对象换成动态。
+private struct DynamicCommentsSheet: View {
+    let item: DynamicItem
+    let currentUserID: Int64?
+    @StateObject private var model = MobileCommentsModel()
+    @Environment(\.dismiss) private var dismiss
+    @State private var subject: CommentSubject?
+    @State private var isResolving = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let subject {
+                    ScrollView { CommentsList(model: model, subject: subject, currentUserID: currentUserID) }
+                } else if isResolving {
+                    ScrollView { CommentsSkeleton() }
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "text.bubble").font(.largeTitle).foregroundStyle(.tertiary)
+                        Text(item.isForwardType ? "这是一条转发动态，评论在被转发的原动态下" : "这条动态没有评论区")
+                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .navigationTitle("评论")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+        .presentationDragIndicator(.visible)
+        .task { await resolve() }
+    }
+
+    /// feed 条目不一定带评论对象：拿不到时拉一次详情（与 macOS 同一做法）。
+    private func resolve() async {
+        if let s = item.commentSubject, !item.isForwardType || item.basic != nil { subject = s; return }
+        isResolving = true
+        defer { isResolving = false }
+        if let response = try? await APIClient.shared.send(DynamicDetailEndpoint(dynamicID: item.id)),
+           response.code == 0, let detail = response.data?.item {
+            subject = detail.commentSubject
+        }
+    }
+}
+
+/// 转发面板：附一句话 + 被转发动态的摘要。
+private struct DynamicRepostSheet: View {
+    let item: DynamicItem
+    let onSubmit: (String) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var isSubmitting = false
+    @FocusState private var focused: Bool
+
+    private var summary: String {
+        let body = item.modules.moduleDynamic
+        let raw = body.desc?.text ?? body.major?.archive?.title ?? body.major?.opus?.summary?.text ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("说点什么…（可留空）", text: $text, axis: .vertical)
+                    .lineLimit(3...6)
+                    .focused($focused)
+                    .padding(12)
+                    .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("@\(item.modules.moduleAuthor.name)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("AccentColor"))
+                    if !summary.isEmpty {
+                        Text(summary).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle("转发动态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        isSubmitting = true
+                        Task {
+                            let ok = await onSubmit(text)
+                            isSubmitting = false
+                            if ok { UINotificationFeedbackGenerator().notificationOccurred(.success); dismiss() }
+                        }
+                    } label: {
+                        if isSubmitting { ProgressView().controlSize(.small) } else { Text("转发").fontWeight(.semibold) }
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+            .onAppear { focused = true }
+        }
     }
 }

@@ -41,6 +41,10 @@ struct SwiftliliCommands: Commands {
                 .disabled(appState.navigationHistory.isEmpty)
             Button("刷新") { appState.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
             Button("搜索") { appState.focusSearch() }.keyboardShortcut("k", modifiers: .command)
+            Divider()
+            Button("回到顶部") { BackToTopButton.scrollMainListToTop(in: MainWindowController.shared?.window) }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(appState.isTextInputFocused)
         }
         CommandMenu("播放") {
             Button("播放 / 暂停") { playbackSession.togglePlayback() }

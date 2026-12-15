@@ -31,6 +31,8 @@ struct CommentsView: View {
     let paneWidth: CGFloat
     /// 兼容旧调用；右侧栏里不再是卡片。
     var embeddedInCard = false
+    /// 标题区上方的额外间距：放在紧贴分隔线的容器（如评论 sheet）里时给排序切换器留出呼吸空间。
+    var headerTopInset: CGFloat = 0
 
     private var rowInset: CGFloat { 14 }
 
@@ -38,6 +40,7 @@ struct CommentsView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, rowInset)
+                .padding(.top, headerTopInset)
                 .padding(.bottom, 8)
 
             // 评论列表是 AppKit 的原生绘制列表（`CommentList`）：每行一次画完、排版缓存，滚动时只搬运位图。
@@ -66,8 +69,13 @@ struct CommentsView: View {
                 }
                 if model.isLoading {
                     ZStack {
-                        Color.clear.background(.ultraThinMaterial.opacity(model.displayComments.isEmpty ? 0.9 : 0.5))
-                        ProgressView().controlSize(.small)
+                        if model.displayComments.isEmpty {
+                            AppTheme.background
+                            CommentsSkeleton()
+                        } else {
+                            Color.clear.background(.ultraThinMaterial.opacity(0.5))
+                            ProgressView().controlSize(.small)
+                        }
                     }
                     .allowsHitTesting(false)
                 }

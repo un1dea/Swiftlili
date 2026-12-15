@@ -8,7 +8,7 @@ import SwiftliliKit
 /// 窗口标题已经是"动态"，页面里不再重复标题，刷新在工具栏和 ⌘R。
 struct DynamicView: View {
     @EnvironmentObject private var appState: AppState
-    @StateObject private var model = DynamicViewModel()
+    @StateObject private var model = DynamicViewModel.shared
     @State private var commentTarget: DynamicItem?
 
     private let columnWidth: CGFloat = 680
@@ -23,8 +23,9 @@ struct DynamicView: View {
         }
         .background(AppTheme.background)
         .task(id: appState.user?.id) {
-            guard appState.user != nil else { return }
-            await model.load()
+            guard let uid = appState.user?.id else { return }
+            // 从视频页回来时沿用已有数据（连同滚动位置），换账号或手动刷新才重新拉取。
+            if model.loadedUserID != AnyHashable(uid) || model.items.isEmpty { await model.load(); model.loadedUserID = uid }
         }
         .onChange(of: appState.refreshTick) { _ in Task { await model.load() } }
         .sheet(item: $commentTarget) { item in
@@ -63,7 +64,9 @@ struct DynamicView: View {
                         onComment: { commentTarget = item }
                     ))
                 },
-                onNearEnd: { Task { await model.loadMore() } }
+                onNearEnd: { Task { await model.loadMore() } },
+                restoreKey: "dynamic",
+                isLoadingMore: !model.items.isEmpty && (model.isLoading || model.hasMore)
             )
             .ignoresSafeArea(.container, edges: .top)
             emptyOrLoading
@@ -72,9 +75,6 @@ struct DynamicView: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if model.isLoading && !model.items.isEmpty {
-            ProgressView().controlSize(.small).padding(10)
-        }
         if let error = model.errorMessage, !model.items.isEmpty {
             Button { Task { await model.loadMore() } } label: {
                 Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
@@ -90,7 +90,7 @@ struct DynamicView: View {
     @ViewBuilder private var emptyOrLoading: some View {
         if model.items.isEmpty {
             if model.isLoading {
-                ProgressView()
+                TimelineSkeleton(columnWidth: columnWidth)
             } else if let error = model.errorMessage {
                 statusMessage(symbol: "wifi.exclamationmark", title: "加载失败", detail: error) {
                     Button("重试") { Task { await model.load() } }.buttonStyle(.borderedProminent)

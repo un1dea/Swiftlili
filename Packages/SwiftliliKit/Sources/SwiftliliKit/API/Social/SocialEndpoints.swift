@@ -198,6 +198,45 @@ public struct DynamicThumbEndpoint: BiliEndpoint {
     public init(dynamicID: String, isLike: Bool, csrf: String) { self.dynamicID = dynamicID; self.isLike = isLike; self.csrf = csrf }
 }
 
+/// 转发一条动态（可附一句话）。
+///
+/// `POST /x/dynamic/feed/create/dyn?csrf=…&platform=web`，JSON 正文：
+/// `scene=4` 表示转发，被转发的动态放在 `web_repost_src.dyn_id_str`。
+/// 成功时 `data.dyn_id_str` 是新生成的转发动态 id。
+public struct DynamicRepostEndpoint: BiliEndpoint {
+    public typealias Response = VideoActionResponse
+    public let dynamicID: String
+    public let text: String
+    public let csrf: String
+    public let host = "api.bilibili.com"
+    public let path = "/x/dynamic/feed/create/dyn"
+    public let method: HTTPMethod = .post
+
+    public var queryItems: [URLQueryItem] {
+        [.init(name: "csrf", value: csrf), .init(name: "platform", value: "web")]
+    }
+
+    public var jsonBody: String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var contents: [[String: Any]] = []
+        if !trimmed.isEmpty { contents.append(["raw_text": trimmed, "type": 1, "biz_id": ""]) }
+        let body: [String: Any] = [
+            "dyn_req": [
+                "content": ["contents": contents],
+                "scene": 4,
+                "meta": ["app_meta": ["from": "create.dynamic.web", "mobi_app": "web"]]
+            ],
+            "web_repost_src": ["dyn_id_str": dynamicID]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public init(dynamicID: String, text: String, csrf: String) {
+        self.dynamicID = dynamicID; self.text = text; self.csrf = csrf
+    }
+}
+
 /// 动态点赞的**旧版**端点（表单编码，参数名是 `dynamic_id`）。
 ///
 /// 镜像里同时记录了新旧两条路径。新版 `/x/dynamic/feed/dyn/thumb` 用的是

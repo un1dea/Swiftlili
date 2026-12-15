@@ -5,7 +5,7 @@ import UIKit
 
 /// 手势产生的临时提示（进度 / 亮度 / 音量），显示在画面中上方。
 struct PlayerHUD: Equatable {
-    enum Kind: Equatable { case seek(current: Double, total: Double, delta: Double), brightness(Double), volume(Double) }
+    enum Kind: Equatable { case seek(current: Double, total: Double, delta: Double), brightness(Double), volume(Double), boost, skip(Int) }
     var kind: Kind
 }
 
@@ -40,16 +40,27 @@ struct PlayerGestureLayer: View {
     @ObservedObject var playback: PlaybackState
     var allowsSeek = true
     private enum Axis { case seek, brightness, volume }
+    /// 状态条淡入需要的时间。
+    private static let hudLeadIn: TimeInterval = 0.22
 
     @State private var axis: Axis?
     @State private var baseValue: Double = 0
     @State private var baseTime: Double = 0
+    /// 方向锁定那一刻的位移：之后的调节量从这里起算。否则起手的 14pt 判定距离会被一次性算进去，第一下就跳一大截。
+    @State private var anchor: CGSize = .zero
+    /// 亮度 / 音量：状态条出现之前（这个时刻之前）的手指移动一律不算，以状态条出现的那一刻为起点。
+    @State private var armAt = Date.distantPast
 
     var body: some View {
         GeometryReader { geo in
             Color.clear
                 .contentShape(Rectangle())
+                // 双击：左 1/3 快退 10 秒，右 1/3 快进 10 秒，中间暂停 / 播放。双击放在单击前面：双击时不会先触发单击的显隐。
+                .gesture(SpatialTapGesture(count: 2).onEnded { doubleTap(at: $0.location.x, width: geo.size.width) })
                 .onTapGesture { playback.toggleControls() }
+                .background(PlayerTouchRecognizers(
+                    onBoost: { if allowsSeek { playback.setBoost($0) } },
+                    onPinch: { playback.isFullscreen = $0 }))
                 .gesture(
                     DragGesture(minimumDistance: 14, coordinateSpace: .local)
                         .onChanged { value in change(value, in: geo.size) }
@@ -58,9 +69,31 @@ struct PlayerGestureLayer: View {
         }
     }
 
+    private func doubleTap(at x: CGFloat, width: CGFloat) {
+        let zone = x / max(width, 1)
+        if zone < 1.0 / 3, allowsSeek {
+            skip(-10)
+        } else if zone > 2.0 / 3, allowsSeek {
+            skip(10)
+        } else {
+            // 中间：直接让中央的播放 / 暂停键反映状态（控制层会显示出来），不再叠第二个图标。
+            playback.togglePlay()
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        playback.dismissHUD(after: 0.6)
+    }
+
+    /// 快进 / 快退：先收起控制层，再在对应一侧显示提示，避免和中央的快进快退键重叠。
+    private func skip(_ seconds: Int) {
+        playback.skip(Double(seconds))
+        if playback.controlsVisible { playback.toggleControls() }
+        playback.hud = PlayerHUD(kind: .skip(seconds))
+    }
+
     private func change(_ value: DragGesture.Value, in size: CGSize) {
-        let dx = value.translation.width, dy = value.translation.height
+        let rawDX = value.translation.width, rawDY = value.translation.height
         if axis == nil {
+            let dx = rawDX, dy = rawDY
             // 起手方向定性：偏横向 → 进度；偏竖向 → 看起点在左半还是右半。屏幕最左 24pt 留给系统的边缘返回手势。
             guard value.startLocation.x > 24 else { return }
             if abs(dx) > abs(dy) * 1.2 {
@@ -72,12 +105,22 @@ struct PlayerGestureLayer: View {
                 if value.startLocation.x < size.width / 2 {
                     axis = .brightness
                     baseValue = Double(UIScreen.main.brightness)
+                    armAt = Date().addingTimeInterval(Self.hudLeadIn)
                 } else {
                     axis = .volume
                     baseValue = SystemVolume.current
+                    armAt = Date().addingTimeInterval(Self.hudLeadIn)
                 }
             } else { return }
+            anchor = CGSize(width: rawDX, height: rawDY)
         }
+        // 状态条还在出现的过程中：只显示当前值，手指走多远都不算，并且不断把起点挪到当前位置。
+        if (axis == .brightness || axis == .volume), Date() < armAt {
+            anchor = CGSize(width: rawDX, height: rawDY)
+            playback.hud = PlayerHUD(kind: axis == .brightness ? .brightness(baseValue) : .volume(baseValue))
+            return
+        }
+        let dx = rawDX - anchor.width, dy = rawDY - anchor.height
         switch axis {
         case .seek:
             // 横跨整个画面 = 最多 4 分钟（短视频按整段时长），跟手 1:1。
@@ -104,6 +147,96 @@ struct PlayerGestureLayer: View {
     }
 }
 
+/// 长按 = 2 倍速（松手恢复）；二指张开 = 进全屏，二指收拢 = 退全屏。
+/// 识别器挂在窗口上（只接收落在本视图范围内的触摸），与 SwiftUI 的轻点 / 拖动手势并存、互不抢占。
+struct PlayerTouchRecognizers: UIViewRepresentable {
+    var onBoost: (Bool) -> Void
+    var onPinch: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        context.coordinator.onBoost = onBoost
+        context.coordinator.onPinch = onPinch
+    }
+
+    final class Anchor: UIView {
+        weak var coordinator: Coordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let coordinator else { return }
+            if let window { coordinator.attach(to: window, anchor: self) } else { coordinator.detach() }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onBoost: (Bool) -> Void = { _ in }
+        var onPinch: (Bool) -> Void = { _ in }
+        private weak var anchor: UIView?
+        private weak var host: UIView?
+        private var recognizers: [UIGestureRecognizer] = []
+        private var pinchHandled = false
+
+        func attach(to window: UIView, anchor: UIView) {
+            detach()
+            self.anchor = anchor; host = window
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+            press.minimumPressDuration = 0.45
+            press.allowableMovement = 12
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+            for r in [press, pinch] as [UIGestureRecognizer] {
+                r.delegate = self
+                r.cancelsTouchesInView = false
+                r.delaysTouchesBegan = false
+                r.delaysTouchesEnded = false
+                window.addGestureRecognizer(r)
+                recognizers.append(r)
+            }
+        }
+
+        func detach() {
+            for r in recognizers { host?.removeGestureRecognizer(r) }
+            recognizers.removeAll()
+        }
+
+        @objc private func pressed(_ g: UILongPressGestureRecognizer) {
+            switch g.state {
+            case .began:
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onBoost(true)
+            case .ended, .cancelled, .failed: onBoost(false)
+            default: break
+            }
+        }
+
+        @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+            switch g.state {
+            case .began: pinchHandled = false
+            case .changed:
+                guard !pinchHandled else { return }
+                if g.scale > 1.18 { pinchHandled = true; UIImpactFeedbackGenerator(style: .light).impactOccurred(); onPinch(true) }
+                else if g.scale < 0.82 { pinchHandled = true; UIImpactFeedbackGenerator(style: .light).impactOccurred(); onPinch(false) }
+            default: break
+            }
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let anchor, anchor.window != nil else { return false }
+            return anchor.bounds.contains(touch.location(in: anchor))
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
 /// 手势提示：最通透的玻璃。
 /// - 进度：居中偏上的横向胶囊（目标时间 / 总时长 + 变化秒数）；
 /// - 亮度：贴在画面**左侧**的竖向玻璃条（从下往上填充）；音量：贴在**右侧**，和手势所在的半屏对应。
@@ -115,15 +248,43 @@ struct PlayerHUDView: View {
             if let hud = playback.hud {
                 switch hud.kind {
                 case let .seek(current, total, delta):
+                    // 小而不挡画面：一行、次级字号，贴近画面上沿。
                     VStack {
-                        VStack(spacing: 2) {
-                            Text("\(time(current)) / \(time(total))").font(.headline.monospacedDigit())
-                            Text("\(delta >= 0 ? "+" : "-")\(Int(abs(delta))) 秒").font(.caption.monospacedDigit()).opacity(0.75)
+                        HStack(spacing: 6) {
+                            Text("\(time(current)) / \(time(total))").font(.footnote.weight(.semibold).monospacedDigit())
+                            Text("\(delta >= 0 ? "+" : "-")\(Int(abs(delta)))s").font(.caption2.monospacedDigit()).foregroundStyle(PlayerTheme.secondary)
                         }
-                        .glassForeground()
-                        .padding(.horizontal, 20).padding(.vertical, 12)
-                        .modifier(FloatingGlassCapsule(clear: true))
-                        .padding(.top, 54)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .playerChip(Capsule())
+                        .padding(.top, 14)
+                        Spacer(minLength: 0)
+                    }
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                case let .skip(seconds):
+                    HStack {
+                        if seconds > 0 { Spacer(minLength: 0) }
+                        VStack(spacing: 4) {
+                            Image(systemName: seconds > 0 ? "goforward.10" : "gobackward.10").font(.system(size: 24, weight: .semibold))
+                            Text("\(abs(seconds)) 秒").font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 76, height: 76)
+                        .playerChip(Circle())
+                        .padding(seconds > 0 ? .trailing : .leading, 44 + SafeInsets.horizontal)
+                        if seconds < 0 { Spacer(minLength: 0) }
+                    }
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                case .boost:
+                    VStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "forward.fill").font(.system(size: 11, weight: .bold))
+                            Text("2 倍速").font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .playerChip(Capsule())
+                        .padding(.top, 14)
                         Spacer(minLength: 0)
                     }
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
@@ -136,28 +297,27 @@ struct PlayerHUDView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: playback.hud)
-        .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
         .allowsHitTesting(false)
     }
 
     /// 竖向条：上面是填充柱（高度 = 数值），下面是图标；贴在左 / 右边缘。
     private func verticalBar(symbol: String, value: Double, leading: Bool) -> some View {
-        let height: CGFloat = 168, width: CGFloat = 52
+        let height: CGFloat = 128, width: CGFloat = 38
         return HStack {
             if !leading { Spacer(minLength: 0) }
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 ZStack(alignment: .bottom) {
-                    Capsule().fill(Color.primary.opacity(0.18))
-                    Capsule().fill(Color.primary.opacity(0.85))
-                        .frame(height: max(6, (height - 66) * value))
+                    Capsule().fill(PlayerTheme.track)
+                    Capsule().fill(Color.white)
+                        .frame(height: max(6, (height - 54) * value))
                 }
-                .frame(width: 6, height: height - 66)
-                Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).frame(width: 24, height: 24)
+                .frame(width: 5, height: height - 54)
+                Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).frame(width: 20, height: 20)
             }
-            .glassForeground()
+            .foregroundStyle(.white)
             .frame(width: width, height: height)
-            .modifier(ClearGlassRounded(cornerRadius: width / 2))
-            .padding(leading ? .leading : .trailing, 24)
+            .playerChip(Capsule())
+            .padding(leading ? .leading : .trailing, 40 + SafeInsets.horizontal)
             if leading { Spacer(minLength: 0) }
         }
         .transition(.scale(scale: 0.92).combined(with: .opacity))

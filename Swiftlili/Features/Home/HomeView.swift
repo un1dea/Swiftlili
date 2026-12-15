@@ -6,8 +6,10 @@ import SwiftliliKit
 struct HomeView: View {
     @StateObject private var model: DiscoveryViewModel
     @EnvironmentObject private var appState: AppState
+    private let scrollKey: String
 
     init(mode: DiscoveryViewModel.Mode = .recommended, title: String = "推荐") {
+        scrollKey = mode == .recommended ? "home" : "popular"
         _model = StateObject(wrappedValue: mode == .recommended
             ? DiscoveryViewModel.recommendedStore
             : DiscoveryViewModel.popularStore)
@@ -15,7 +17,8 @@ struct HomeView: View {
 
     var body: some View {
         ZStack {
-            VideoGrid(videos: model.videos, onNearEnd: { Task { await model.loadMoreIfNeeded() } })
+            VideoGrid(videos: model.videos, onNearEnd: { Task { await model.loadMoreIfNeeded() } },
+                      restoreKey: scrollKey, isLoadingMore: !model.videos.isEmpty && (model.isLoading || model.hasMore) && model.errorMessage == nil)
                 // 滚动内容要延伸到工具栏下面，工具栏的材质 / 边缘效果才有东西可模糊、淡出。
                 .ignoresSafeArea(.container, edges: .top)
             GridStatus(isEmpty: model.videos.isEmpty, isLoading: model.isLoading,

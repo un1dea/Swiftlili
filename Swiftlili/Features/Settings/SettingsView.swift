@@ -100,7 +100,7 @@ struct SettingsView: View {
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
             } footer: {
-                Text("“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
+                Text("“记住播放进度”：从历史记录进入的视频接着上次位置播放，并持续上报进度；关闭后只在开始播放时上报一次，之后不再上报。“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
             }
         }
     }

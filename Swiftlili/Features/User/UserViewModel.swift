@@ -47,6 +47,21 @@ final class UserViewModel: ObservableObject {
     let mid: Int64
     init(mid: Int64) { self.mid = mid }
 
+    /// 最近看过的几个 UP 主主页常驻：进视频再回来时内容和滚动位置原样还在。
+    private static var cache: [Int64: UserViewModel] = [:]
+    private static var cacheOrder: [Int64] = []
+    static func model(for mid: Int64) -> UserViewModel {
+        if let existing = cache[mid] {
+            cacheOrder.removeAll { $0 == mid }; cacheOrder.append(mid)
+            return existing
+        }
+        let created = UserViewModel(mid: mid)
+        cache[mid] = created; cacheOrder.append(mid)
+        if cacheOrder.count > 6 { cache[cacheOrder.removeFirst()] = nil }
+        return created
+    }
+    private(set) var hasLoaded = false
+
     func isLiked(_ item: DynamicItem) -> Bool { localLikeOverrides[item.id] ?? item.isLiked }
     func likeCount(_ item: DynamicItem) -> Int {
         guard let overridden = localLikeOverrides[item.id], overridden != item.isLiked else {
@@ -56,6 +71,7 @@ final class UserViewModel: ObservableObject {
     }
 
     func load() async {
+        hasLoaded = true
         isLoading = true; defer { isLoading = false }
         // 粉丝数单独拉：它走的是另一个接口，而且**实测匿名可用**，
         // 即使资料接口失败也能显示出来。

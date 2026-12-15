@@ -5,15 +5,16 @@ enum SearchKind: String, CaseIterable, Identifiable {
     case video
     case user
     case live
+    case bangumi
 
     var id: String { rawValue }
     var title: String {
-        switch self { case .video: return "视频"; case .user: return "UP主"; case .live: return "直播间" }
+        switch self { case .video: return "视频"; case .user: return "UP主"; case .live: return "直播间"; case .bangumi: return "番剧" }
     }
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, live, liveRoom, profile, watchLater, favorites, history, following
+    case home, popular, search, video, user, dynamic, live, liveRoom, bangumi, bangumiDetail, profile, watchLater, favorites, history, following
 
     var id: String { rawValue }
 
@@ -27,6 +28,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .dynamic: "动态"
         case .live: "直播"
         case .liveRoom: "直播间"
+        case .bangumi: "番剧"
+        case .bangumiDetail: "番剧详情"
         case .watchLater: "稍后再看"
         case .favorites: "收藏"
         case .history: "历史"
@@ -45,6 +48,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .dynamic: "bolt.horizontal"
         case .live: "dot.radiowaves.left.and.right"
         case .liveRoom: "play.tv"
+        case .bangumi, .bangumiDetail: "play.square.stack"
         case .watchLater: "clock"
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
@@ -55,9 +59,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .dynamic, .live, .profile, .watchLater, .favorites, .history, .following:
+        case .home, .popular, .dynamic, .live, .bangumi, .profile, .watchLater, .favorites, .history, .following:
             true
-        case .search, .video, .user, .liveRoom:
+        case .search, .video, .user, .liveRoom, .bangumiDetail:
             false
         }
     }
@@ -99,10 +103,21 @@ final class AppState: ObservableObject {
     @Published var selectedBVID: String?
     /// 要打开的分P cid。多分P 稿件必须带它，否则只能播第一个分P。
     @Published var selectedCID: Int64?
+    /// 从历史记录进入时的上次位置（秒）；其它入口为空。
+    private(set) var selectedResumeSeconds: Int?
     @Published private(set) var videoPresentationID = 0
     @Published var selectedUserMID: Int64?
     /// 当前直播间。直播间是**独立于视频页**的一个页面（`.liveRoom`）。
     @Published var selectedLiveRoomID: Int64?
+    /// 当前番剧详情页的 season_id（`.bangumiDetail`）。
+    @Published var selectedBangumiSeasonID: Int64?
+    /// 当前视频页播放的是哪一部番剧（决定右侧"选集"用番剧的分集）。普通视频为 nil。
+    private(set) var selectedSeasonID: Int64?
+    /// 打开过的番剧分集 bvid → season_id。小窗返回、自动连播、点选集时没有显式传 seasonID，靠它找回。
+    private var bangumiSeasonOf: [String: Int64] = [:]
+    func rememberBangumiEpisodes(_ bvids: [String], seasonID: Int64) {
+        for b in bvids { bangumiSeasonOf[b] = seasonID }
+    }
     /// 每次进入直播间都 +1，作为页面的 `.id`：同一个直播间重复进入、或从历史退回来时视图会重建。
     @Published private(set) var liveRoomPresentationID = 0
     /// 一步可回退的导航状态。
@@ -119,6 +134,8 @@ final class AppState: ObservableObject {
         var cid: Int64?
         var userMID: Int64?
         var liveRoomID: Int64?
+        var bangumiSeasonID: Int64?
+        var seasonID: Int64?
     }
 
     private(set) var navigationHistory: [NavigationEntry] = []
@@ -130,7 +147,9 @@ final class AppState: ObservableObject {
             bvid: selectedBVID,
             cid: selectedCID,
             userMID: selectedUserMID,
-            liveRoomID: selectedLiveRoomID
+            liveRoomID: selectedLiveRoomID,
+            bangumiSeasonID: selectedBangumiSeasonID,
+            seasonID: selectedSeasonID
         )
     }
 
@@ -140,8 +159,11 @@ final class AppState: ObservableObject {
     private func restore(_ entry: NavigationEntry) {
         selectedBVID = entry.bvid
         selectedCID = entry.cid
+        selectedResumeSeconds = nil
         selectedUserMID = entry.userMID
         selectedLiveRoomID = entry.liveRoomID
+        selectedBangumiSeasonID = entry.bangumiSeasonID
+        selectedSeasonID = entry.seasonID
         if entry.selection == .video { videoPresentationID += 1 }
         if entry.selection == .liveRoom { liveRoomPresentationID += 1 }
         selection = entry.selection
@@ -198,11 +220,13 @@ final class AppState: ObservableObject {
     private(set) var videoContinuesPlayback = false
 
     func openVideo(_ bvid: String, cid: Int64? = nil, rememberHistory: Bool = true,
-                   continuesPlayback: Bool = false) {
+                   continuesPlayback: Bool = false, resumeSeconds: Int? = nil, seasonID: Int64? = nil) {
         if rememberHistory { navigationHistory.append(snapshot()) }
         PlaybackTrace.log("openVideo bvid=\(bvid) rememberHistory=\(rememberHistory) 历史=\(navigationHistory.count) 栈顶=\(navigationHistory.last.map { "\($0.selection)" } ?? "-")")
         selectedBVID = bvid
         selectedCID = cid
+        selectedSeasonID = seasonID ?? bangumiSeasonOf[bvid]
+        selectedResumeSeconds = resumeSeconds
         videoContinuesPlayback = continuesPlayback
         videoPresentationID += 1
         selection = .video
@@ -210,7 +234,7 @@ final class AppState: ObservableObject {
 
     /// 打开列表里的一项：直播记录进直播间，其余进视频页。
     func open(_ video: Video) {
-        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid) }
+        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid, resumeSeconds: video.resumeSeconds) }
     }
 
     func openLiveRoom(_ roomID: Int64) {
@@ -218,6 +242,12 @@ final class AppState: ObservableObject {
         selectedLiveRoomID = roomID
         liveRoomPresentationID += 1
         selection = .liveRoom
+    }
+
+    func openBangumi(_ seasonID: Int64) {
+        navigationHistory.append(snapshot())
+        selectedBangumiSeasonID = seasonID
+        selection = .bangumiDetail
     }
 
     func openUser(_ mid: Int64) {

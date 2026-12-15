@@ -24,12 +24,12 @@ struct PlayerControlsView: View {
             // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
             // 两者永远不会同时出现、也不会叠在一起。
             if playback.isBuffering, !(playback.controlsVisible || playback.isScrubbing) {
-                GlassLoadingView().environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
+                PlayerSpinner(size: 36)
                     .allowsHitTesting(false).transition(.opacity)
             }
 
             // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
-            LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.6)],
+            LinearGradient(colors: [PlayerTheme.scrimTop, .clear, .clear, PlayerTheme.scrimBottom],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
@@ -78,39 +78,39 @@ struct PlayerControlsView: View {
 
     private var centerButtons: some View {
         HStack(spacing: 28) {
-            if !isLive { glassButton("gobackward.10", label: "后退 10 秒", size: 22, diameter: 54) { playback.skip(-10) } }
+            if !isLive { chipButton("gobackward.10", label: "后退 10 秒", size: 20, diameter: 48) { playback.skip(-10) } }
             ZStack {
+                // 转圈和播放键占同一个位置、瞬间互换（`.identity` 转场：不淡入淡出）。
+                // 不能用 `.transaction { animation = nil }` 去关动画：它会连带关掉这个按钮自身的位移动画，
+                // 全屏切换时播放键就会先于左右两个键跳到终点。
                 if playback.isBuffering {
-                    GlassLoadingView()
+                    PlayerSpinner(size: 36).transition(.identity)
                 } else {
-                    glassButton(playback.isPlaying ? "pause.fill" : "play.fill",
-                                label: playback.isPlaying ? "暂停" : "播放", size: 28, diameter: 68) { playback.togglePlay() }
+                    chipButton(playback.isPlaying ? "pause.fill" : "play.fill",
+                               label: playback.isPlaying ? "暂停" : "播放", size: 26, diameter: 64) { playback.togglePlay() }
+                        .transition(.identity)
                 }
             }
-            .frame(width: 68, height: 68)
-            // 转圈和播放按钮占同一个位置、瞬间互换：不做交叉淡入，任何一帧里都只有其中一个。
-            .transaction { $0.animation = nil }
-            if !isLive { glassButton("goforward.10", label: "快进 10 秒", size: 22, diameter: 54) { playback.skip(10) } }
+            .frame(width: 64, height: 64)
+            if !isLive { chipButton("goforward.10", label: "快进 10 秒", size: 20, diameter: 48) { playback.skip(10) } }
         }
-        // 玻璃和图标按画面亮度切换：亮画面 → 浅色玻璃 + 深色图标；暗画面 → 深色玻璃 + 白色图标。
-        .environment(\.colorScheme, playback.backdropIsLight ? .light : .dark)
         // 拖动进度（手势或进度条）时，中间按钮整体隐藏，只留拖动状态指示。
         .opacity(playback.isScrubbing ? 0 : 1)
         .allowsHitTesting(!playback.isScrubbing)
         .animation(.easeOut(duration: 0.15), value: playback.isScrubbing)
     }
 
-    /// 玻璃圆钮：液态玻璃 / 毛玻璃底 + 白色图标。
-    private func glassButton(_ symbol: String, label: String, size: CGFloat, diameter: CGFloat, action: @escaping () -> Void) -> some View {
+    /// 浮层圆钮：深色玻璃 + 白色图标（规范见 `PlayerTheme`）。
+    private func chipButton(_ symbol: String, label: String, size: CGFloat, diameter: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
-                .glassForeground()
+                .foregroundStyle(.white)
                 .frame(width: diameter, height: diameter)
+                .playerChip(Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .modifier(FloatingGlassCircle(clear: true))
+        .buttonStyle(PlayerPressStyle())
         .accessibilityLabel(label)
     }
 
@@ -137,34 +137,55 @@ struct PlayerControlsView: View {
         .padding(.bottom, 6)
     }
 
+    /// 点播底栏两行：上面整条进度条，下面左侧时间、右侧三个等宽图标按钮（发弹幕 / 倍速 / 全屏）。
     private var vodBottomBar: some View {
-        HStack(spacing: 10) {
-            Text(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime))
-                .font(.caption.monospacedDigit())
+        VStack(spacing: 0) {
             Scrubber(playback: playback)
-            Text(timeText(playback.duration)).font(.caption.monospacedDigit())
-            Button { playback.isComposing = true } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 40, height: 44)
+                .padding(.horizontal, 18)
+            HStack(alignment: .center, spacing: 0) {
+                Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(height: 36)
+                    .padding(.leading, 18)
+                Spacer(minLength: 0)
+                barButton("square.and.pencil", label: "发弹幕") { playback.isComposing = true }
+                Menu {
+                    Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
+                        ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }
+                    }
+                } label: {
+                    Group {
+                        if playback.rate == 1 {
+                            Image(systemName: "speedometer").font(.system(size: 17, weight: .semibold))
+                        } else {
+                            Text(rateText(playback.rate)).font(.footnote.weight(.bold).monospacedDigit())
+                        }
+                    }
+                    .frame(width: 44, height: 36)
                     .contentShape(Rectangle())
-            }
-            .accessibilityLabel("发弹幕")
-            Menu {
-                Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
-                    ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }
                 }
-            } label: {
-                Text(rateText(playback.rate)).font(.footnote.weight(.semibold).monospacedDigit())
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("倍速")
-            roundButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: isFullscreen ? "退出全屏" : "全屏") {
-                playback.isFullscreen.toggle()
+                .accessibilityLabel("倍速")
+                barButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                          label: isFullscreen ? "退出全屏" : "全屏") { playback.isFullscreen.toggle() }
+                    .padding(.trailing, 8)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        // 进度条到按钮行、按钮行到画面底边，两段留白大致相等：这一行在下方空间里视觉居中。
+        .padding(.bottom, 10)
+    }
+
+    /// 底栏图标按钮：固定 44×36 热区、17pt 半粗图标，三个按钮等宽等距。
+    private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                // 「写」图标的笔尖在右上，视觉重心偏低 1pt：上提对齐其它图标。
+                .offset(y: symbol == "square.and.pencil" ? -1 : 0)
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
 
     // MARK: 零件
@@ -187,7 +208,7 @@ struct PlayerControlsView: View {
     }
 
     private func rateText(_ rate: Float) -> String {
-        rate == 1 ? "倍速" : String(format: "%g×", rate)
+        String(format: "%g×", rate)
     }
 }
 
@@ -201,14 +222,13 @@ private struct Scrubber: View {
             let value = playback.isScrubbing ? playback.scrubTime : playback.currentTime
             let fraction = CGFloat(min(max(value / duration, 0), 1))
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3)).frame(height: 4)
-                Capsule().fill(Color("AccentColor")).frame(width: max(4, geo.size.width * fraction), height: 4)
+                Capsule().fill(PlayerTheme.track).frame(height: playback.isScrubbing ? 6 : 3)
+                Capsule().fill(Color("AccentColor")).frame(width: max(3, geo.size.width * fraction), height: playback.isScrubbing ? 6 : 3)
                 Circle().fill(.white)
-                    .frame(width: playback.isScrubbing ? 18 : 12, height: playback.isScrubbing ? 18 : 12)
-                    .shadow(radius: 2)
-                    .offset(x: geo.size.width * fraction - (playback.isScrubbing ? 9 : 6))
+                    .frame(width: playback.isScrubbing ? 16 : 11, height: playback.isScrubbing ? 16 : 11)
+                    .offset(x: geo.size.width * fraction - (playback.isScrubbing ? 8 : 5.5))
             }
-            .frame(height: 44)
+            .frame(height: 32)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -222,7 +242,7 @@ private struct Scrubber: View {
             )
             .animation(.easeOut(duration: 0.12), value: playback.isScrubbing)
         }
-        .frame(height: 44)
+        .frame(height: 32)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
         .accessibilityValue("\(Int(playback.currentTime)) 秒，共 \(Int(playback.duration)) 秒")

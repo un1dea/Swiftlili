@@ -1,3 +1,4 @@
+import AVKit
 import AVFoundation
 import AppKit
 import Combine
@@ -39,6 +40,29 @@ final class AVPlayerCore {
     /// 画面视图（`AVPlayerLayer`）。
     let surface = AVPlayerSurfaceView()
     private let player = AVPlayer()
+
+    // MARK: 画中画（系统 AVPictureInPictureController，用户点按钮才进入，不自动触发）
+
+    private var pip: AVPictureInPictureController?
+    private let pipDelegate = PiPDelegate()
+    var onPiPChange: ((Bool) -> Void)? {
+        get { pipDelegate.onChange }
+        set { pipDelegate.onChange = newValue }
+    }
+    var isPiPSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+    var isPiPActive: Bool { pip?.isPictureInPictureActive ?? false }
+
+    func togglePictureInPicture() {
+        guard isPiPSupported else { return }
+        if pip == nil {
+            let controller = AVPictureInPictureController(playerLayer: surface.playerLayer)
+            controller?.delegate = pipDelegate
+            pip = controller
+        }
+        guard let pip else { return }
+        if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+        else { pip.startPictureInPicture() }
+    }
 
     // MARK: 内部状态
 
@@ -285,4 +309,12 @@ final class AVPlayerSurfaceView: NSView, VideoSurface {
     override func makeBackingLayer() -> CALayer { AVPlayerLayer() }
     override var isOpaque: Bool { true }
     func renderTick() {}
+}
+
+/// 画中画的状态回调：窗口出现 / 关闭（含用户点画中画窗口上的"回到应用"或关闭）。
+final class PiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
+    var onChange: ((Bool) -> Void)?
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) { onChange?(true) }
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onChange?(false) }
+    func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { onChange?(false) }
 }

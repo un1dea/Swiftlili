@@ -19,9 +19,11 @@ final class MobileCommentsModel: ObservableObject {
     var canLoadMore: Bool { vm.canGoToNextPage }
     var pageLimitReached: Bool { vm.isPageLimitReached }
 
-    func load(aid: Int64) async {
+    func load(aid: Int64) async { await load(subject: .video(aid: aid)) }
+
+    func load(subject: CommentSubject) async {
         guard !hasLoaded else { return }
-        subject = .video(aid: aid)
+        self.subject = subject
         await reload()
     }
 
@@ -121,7 +123,7 @@ final class MobileCommentsModel: ObservableObject {
 
 struct CommentsList: View {
     @ObservedObject var model: MobileCommentsModel
-    let aid: Int64
+    let subject: CommentSubject
     let currentUserID: Int64?
 
     @State private var composerRequest: ComposerRequest?
@@ -142,11 +144,10 @@ struct CommentsList: View {
                     composerRequest = ComposerRequest(replyingTo: nil)
                 }
             } label: {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "square.and.pencil")
                         .font(.subheadline)
                         .foregroundStyle(Color("AccentColor"))
-                        .padding(.top, 2)
                     Text(currentUserID == nil ? "登录后发表评论…" : "发一条友善的评论…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -200,7 +201,7 @@ struct CommentsList: View {
             }
             footer
         }
-        .task { await model.load(aid: aid) }
+        .task { await model.load(subject: subject) }
         .sheet(item: $composerRequest) { req in
             CommentComposerSheet(
                 replyingTo: req.replyingTo,
@@ -230,7 +231,7 @@ struct CommentsList: View {
 
     @ViewBuilder private var footer: some View {
         if model.isLoading || !model.hasLoaded {
-            ProgressView().frame(maxWidth: .infinity).padding(20)
+            if model.items.isEmpty { CommentsSkeleton() } else { CommentsSkeleton(count: 2).padding(.vertical, 12) }
         } else if let error = model.errorText, model.items.isEmpty {
             VStack(spacing: 8) {
                 Text(error).font(.callout).foregroundStyle(.secondary)
@@ -253,6 +254,7 @@ struct CommentRowView: View {
     let onReply: (Comment) -> Void
     let onDelete: (Comment) -> Void
     @State private var showAllReplies = false
+    @State private var triedAutoLoad = false
 
     private var isOwnComment: Bool {
         guard let currentUserID else { return false }
@@ -348,7 +350,7 @@ struct CommentRowView: View {
             }
             if model.isLoadingReplies(comment) {
                 ProgressView().controlSize(.small)
-            } else if !showAllReplies && comment.replyCount > shown.count
+            } else if !showAllReplies && comment.replyCount > 3 && comment.replyCount > shown.count
                         || showAllReplies && model.canLoadMoreReplies(comment) {
                 Button(showAllReplies ? "查看更多回复" : "共 \(comment.replyCount) 条回复 ›") {
                     showAllReplies = true
@@ -360,6 +362,13 @@ struct CommentRowView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        // 回复不超过 3 条：不折叠。列表接口没带预览回复时，自动把它们拉下来直接显示。
+        .task {
+            guard !triedAutoLoad, comment.replyCount <= 3,
+                  model.replies(comment).count < comment.replyCount else { return }
+            triedAutoLoad = true
+            await model.loadReplies(comment)
+        }
     }
 }
 
@@ -456,7 +465,8 @@ struct CommentText: View {
             result = result + Text(String(rest[..<open]))
             if let image = images[key] {
                 let height: CGFloat = (content.emotes[key]?.size ?? 1) == 1 ? 20 : 36
-                result = result + Text(Image(uiImage: image.scaled(toHeight: height)))
+                // 内嵌图片默认坐在基线上、整体偏高：下沉一点，让表情与文字视觉居中。
+                result = result + Text(Image(uiImage: image.scaled(toHeight: height))).baselineOffset(-height * 0.2)
             } else {
                 result = result + Text(key).foregroundColor(.secondary)
             }
