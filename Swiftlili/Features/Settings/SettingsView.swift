@@ -92,8 +92,12 @@ struct SettingsView: View {
                     Text("0.5x").tag(0.5); Text("1.0x").tag(1.0); Text("1.25x").tag(1.25)
                     Text("1.5x").tag(1.5); Text("2.0x").tag(2.0)
                 }
+                Picker("起播缓冲", selection: $settings.bufferSeconds) {
+                    Text("尽快起播").tag(0.0)
+                    ForEach([1.0, 3.0, 5.0, 10.0, 20.0], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
+                }
             } footer: {
-                Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。")
+                Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。")
             }
             SettingsGroup {
                 Toggle("打开视频后自动播放", isOn: $settings.autoplay)
@@ -179,7 +183,9 @@ struct SettingsView: View {
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)).foregroundStyle(.secondary)
                 }
-                Toggle("限制图片缓存大小", isOn: $settings.limitImageCache)
+                Picker("缓存上限", selection: $settings.imageCacheLimitMB) {
+                    ForEach([64, 128, 256, 512, 1024, 2048, 4096], id: \.self) { Text($0 >= 1024 ? "\($0 / 1024) GB" : "\($0) MB").tag($0) }
+                }
                 Button("清除图片缓存") {
                     ImageRepository.shared.clearDiskCache()
                     cacheBytes = 0

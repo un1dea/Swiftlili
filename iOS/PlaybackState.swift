@@ -80,7 +80,7 @@ final class PlaybackState: ObservableObject {
             .sink { [weak self] status in
                 guard let self else { return }
                 isPlaying = status != .paused
-                isBuffering = status == .waitingToPlayAtSpecifiedRate
+                isBuffering = status == .waitingToPlayAtSpecifiedRate || isPrerolling
                 if status == .paused { showControls() } else { scheduleHide() }
                 if nowPlayingConfigured { pushNowPlayingProgress() }
             }
@@ -98,6 +98,8 @@ final class PlaybackState: ObservableObject {
     }
 
     func tearDown() {
+        prerollTask?.cancel(); prerollTask = nil
+        SystemVolume.release()
         clearNowPlaying()
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
@@ -113,6 +115,7 @@ final class PlaybackState: ObservableObject {
     // MARK: 播放操作
 
     func togglePlay() {
+        if isPrerolling { cancelPreroll(); player.pause(); showControls(); return }
         if player.timeControlStatus == .paused {
             if duration > 0, currentTime >= duration - 0.5 { seek(to: 0) }
             player.defaultRate = rate
@@ -123,8 +126,52 @@ final class PlaybackState: ObservableObject {
         showControls()
     }
 
-    func play() { player.defaultRate = rate; player.play() }
-    func pause() { player.pause() }
+    func play() { cancelPreroll(); player.defaultRate = rate; player.play() }
+    func pause() { cancelPreroll(); player.pause() }
+
+    // MARK: 起播前缓冲
+
+    private var prerollTask: Task<Void, Never>?
+    private var isPrerolling = false
+
+    /// 先攒够 `seconds` 秒画面再开始播（最长等 20 秒）；0 = 立刻播，由系统决定缓冲量。
+    func playAfterBuffering(seconds: Double) {
+        guard seconds > 0, let item = player.currentItem else { play(); return }
+        cancelPreroll()
+        isPrerolling = true
+        isBuffering = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        prerollTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(20)
+            while !Task.isCancelled, Date() < deadline {
+                guard let self else { return }
+                if item.status == .failed { break }
+                let now = item.currentTime().seconds
+                let ahead = item.loadedTimeRanges
+                    .map(\.timeRangeValue)
+                    .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
+                    .map { $0.end.seconds - now } ?? 0
+                let total = item.duration.seconds
+                let reachesEnd = total.isFinite && total > 0 && now + ahead >= total - 0.5
+                if ahead >= seconds || reachesEnd { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.isPrerolling = false
+            self.prerollTask = nil
+            self.player.automaticallyWaitsToMinimizeStalling = true
+            self.player.defaultRate = self.rate
+            self.player.play()
+        }
+    }
+
+    private func cancelPreroll() {
+        guard isPrerolling else { return }
+        prerollTask?.cancel(); prerollTask = nil
+        isPrerolling = false
+        isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        player.automaticallyWaitsToMinimizeStalling = true
+    }
 
     func skip(_ seconds: Double) { seek(to: min(max(0, currentTime + seconds), max(duration, 0))); showControls() }
 
@@ -149,6 +196,7 @@ final class PlaybackState: ObservableObject {
     // MARK: 长按 2 倍速
 
     private var boostRestoreRate: Float?
+    var isBoosting: Bool { boostRestoreRate != nil }
 
     /// 长按：临时 2 倍速（只在播放中生效）；松手恢复原倍速。
     func setBoost(_ on: Bool) {

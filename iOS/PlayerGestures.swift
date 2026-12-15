@@ -27,8 +27,23 @@ enum SystemVolume {
 
     static var current: Double { Double(AVAudioSession.sharedInstance().outputVolume) }
 
+    private static var releaseTask: Task<Void, Never>?
+
     static func set(_ value: Double) {
         slider?.value = Float(min(max(value, 0), 1))
+        // 屏幕上只要还挂着 MPVolumeView，系统就不再弹自己的音量条（按物理键没反应）。
+        // 所以只在调音量的这一小会儿挂着，停手 1 秒后立刻摘掉。
+        releaseTask?.cancel()
+        releaseTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            release()
+        }
+    }
+
+    static func release() {
+        releaseTask?.cancel(); releaseTask = nil
+        volumeView.removeFromSuperview()
     }
 }
 
@@ -92,6 +107,8 @@ struct PlayerGestureLayer: View {
 
     private func change(_ value: DragGesture.Value, in size: CGSize) {
         let rawDX = value.translation.width, rawDY = value.translation.height
+        // 长按 2 倍速期间：手指可以随便动，但不触发进度 / 亮度 / 音量。
+        if playback.isBoosting { return }
         if axis == nil {
             let dx = rawDX, dy = rawDY
             // 起手方向定性：偏横向 → 进度；偏竖向 → 看起点在左半还是右半。屏幕最左 24pt 留给系统的边缘返回手势。

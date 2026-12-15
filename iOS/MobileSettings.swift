@@ -14,6 +14,21 @@ enum MobileAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// 列表封面比例：默认 16:9（B 站原图比例），可选 4:3（封面更高，裁掉左右）。
+enum MobileCoverAspect: String, CaseIterable, Identifiable {
+    case wide, classic
+    var id: String { rawValue }
+    var title: String { self == .wide ? "16:9（默认）" : "4:3" }
+    /// 高 / 宽。
+    var heightRatio: CGFloat { self == .wide ? 9.0 / 16 : 3.0 / 4 }
+    var thumbnailSuffix: String { self == .wide ? "@480w_270h_1c.webp" : "@480w_360h_1c.webp" }
+    static let key = "coverAspect"
+    static let didChange = Notification.Name("MobileCoverAspectDidChange")
+    static var current: MobileCoverAspect {
+        MobileCoverAspect(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .wide
+    }
+}
+
 /// iOS 端设置（与 macOS 版同名同义，键名一致）。存 `UserDefaults`，各处读取当前值。
 @MainActor
 final class MobileSettings: ObservableObject {
@@ -30,6 +45,12 @@ final class MobileSettings: ObservableObject {
     }
 
     @Published var appearance: MobileAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); Self.applyWindowStyle(appearance) } }
+    @Published var coverAspect: MobileCoverAspect {
+        didSet {
+            defaults.set(coverAspect.rawValue, forKey: MobileCoverAspect.key)
+            NotificationCenter.default.post(name: MobileCoverAspect.didChange, object: nil)
+        }
+    }
     // 播放
     @Published var defaultQuality: Int { didSet { defaults.set(defaultQuality, forKey: "defaultQuality") } }
     @Published var defaultSpeed: Double { didSet { defaults.set(defaultSpeed, forKey: "defaultSpeed") } }
@@ -47,7 +68,12 @@ final class MobileSettings: ObservableObject {
     @Published var danmakuProtectsShielded: Bool { didSet { defaults.set(danmakuProtectsShielded, forKey: "danmakuProtectsShielded") } }
     @Published var danmakuBlockedKeywordsText: String { didSet { defaults.set(danmakuBlockedKeywordsText, forKey: "danmakuBlockedKeywords") } }
     // 缓存
-    @Published var limitImageCache: Bool { didSet { defaults.set(limitImageCache, forKey: "limitImageCache") } }
+    @Published var imageCacheLimitMB: Int {
+        didSet { defaults.set(imageCacheLimitMB, forKey: ImageCache.limitKey); ImageCache.shared.applyLimit(megabytes: imageCacheLimitMB) }
+    }
+    /// 起播前先缓冲多少秒（默认 3 秒）。
+    @Published var bufferSeconds: Double { didSet { defaults.set(bufferSeconds, forKey: "bufferSeconds") } }
+    static let bufferOptions: [Double] = [0, 1, 3, 5, 10, 20]
 
     static let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     static let qualities: [(title: String, value: Int)] = [
@@ -60,9 +86,10 @@ final class MobileSettings: ObservableObject {
             "autoplay": true, "rememberProgress": true, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
             "danmakuArea": 0.75, "danmakuAllowsTop": true, "danmakuAllowsBottom": true, "danmakuAllowsAdvanced": true,
             "danmakuHighLikedOnly": false, "danmakuSmartLevel": 0, "danmakuProtectsShielded": true,
-            "limitImageCache": true,
+            ImageCache.limitKey: 250, "bufferSeconds": 3.0,
         ])
         appearance = MobileAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        coverAspect = MobileCoverAspect.current
         let quality = defaults.integer(forKey: "defaultQuality")
         defaultQuality = quality == 112 ? 116 : quality
         defaultSpeed = Self.speeds.contains(defaults.double(forKey: "defaultSpeed")) ? defaults.double(forKey: "defaultSpeed") : 1.0
@@ -80,7 +107,10 @@ final class MobileSettings: ObservableObject {
         danmakuSmartLevel = [9, 10].contains(smart) ? smart : 0
         danmakuProtectsShielded = defaults.bool(forKey: "danmakuProtectsShielded")
         danmakuBlockedKeywordsText = defaults.string(forKey: "danmakuBlockedKeywords") ?? ""
-        limitImageCache = defaults.bool(forKey: "limitImageCache")
+        imageCacheLimitMB = ImageCache.storedLimitMB
+        let buffer = defaults.double(forKey: "bufferSeconds")
+        bufferSeconds = Self.bufferOptions.contains(buffer) ? buffer : 3
+
     }
 
     /// 拼成弹幕过滤管线直接可用的值。简洁模式 = 只留普通滚动弹幕。

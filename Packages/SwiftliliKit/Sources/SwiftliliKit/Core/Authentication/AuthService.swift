@@ -8,6 +8,11 @@ public struct AuthenticatedUser: Equatable, Sendable {
     public let vipType: Int
     public let vipDueDate: Date?
 
+    public init(id: Int64, name: String, avatarURL: URL?, vipStatus: Int, vipType: Int, vipDueDate: Date?) {
+        self.id = id; self.name = name; self.avatarURL = avatarURL
+        self.vipStatus = vipStatus; self.vipType = vipType; self.vipDueDate = vipDueDate
+    }
+
     public var isVIP: Bool { vipStatus == 1 }
     public var vipTitle: String {
         guard isVIP else { return "普通用户" }

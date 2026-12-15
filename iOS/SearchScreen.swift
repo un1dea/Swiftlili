@@ -807,6 +807,7 @@ struct SearchScreen: View {
 
 private struct SearchUserCard: View {
     let user: SearchUser
+    @Environment(\.openUser) private var openUser
 
     private var avatarURL: URL? {
         let raw = user.upic
@@ -847,6 +848,8 @@ private struct SearchUserCard: View {
         }
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { openUser(user.mid) }
     }
 }
 

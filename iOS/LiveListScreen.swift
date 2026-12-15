@@ -157,10 +157,26 @@ struct PopularLiveScreen: View {
 
             TopScrim(height: SafeInsets.top + 64)
 
-            TabSwitcher(titles: ["热门", "直播"], progress: progress) { tabIndex = $0 }
-                .padding(.leading, max(14, 12 + sidebarInset))
-                .padding(.trailing, 14)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                // iPad（`toolbars.md`）：与侧栏按钮同一中线的工具栏式一行——左标题、右定宽分段。
+                ZStack(alignment: .top) {
+                    Text("热门")
+                        .font(.title2.weight(.bold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, max(16, 12 + sidebarInset))
+                        .frame(height: TabSwitcherView.height)
+                    TabSwitcher(titles: ["视频", "直播"], progress: progress) { tabIndex = $0 }
+                        .frame(width: 200)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 16)
+                }
                 .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
+            } else {
+                TabSwitcher(titles: ["热门", "直播"], progress: progress) { tabIndex = $0 }
+                    .padding(.leading, max(14, 12 + sidebarInset))
+                    .padding(.trailing, 14)
+                    .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
+            }
         }
         .ignoresSafeArea(edges: .top)
     }

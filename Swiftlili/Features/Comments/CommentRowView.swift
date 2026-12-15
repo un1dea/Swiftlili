@@ -59,14 +59,42 @@ final class CommentRowView: NSView {
         (l.avatar.map { [$0] } ?? []) + l.images
     }
 
-    private func cancelTasks() { tasks.forEach { $0.cancel() }; tasks.removeAll() }
+    private func cancelTasks() {
+        tasks.forEach { $0.cancel() }; tasks.removeAll()
+        spinners.values.forEach { $0.stopAnimation(nil); $0.removeFromSuperview() }
+        spinners.removeAll()
+    }
+
+    /// 配图加载中的转圈（头像太小不转）。
+    private var spinners: [URL: NSProgressIndicator] = [:]
+
+    private func showSpinner(for item: CommentRowLayout.ImageItem) {
+        guard item.radius < item.rect.width / 2, item.rect.width >= 60, spinners[item.url] == nil else { return }
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isIndeterminate = true
+        indicator.sizeToFit()
+        indicator.frame.origin = CGPoint(x: item.rect.midX - indicator.frame.width / 2, y: item.rect.midY - indicator.frame.height / 2)
+        addSubview(indicator)
+        indicator.startAnimation(nil)
+        spinners[item.url] = indicator
+    }
+
+    private func hideSpinner(for url: URL) {
+        spinners[url]?.stopAnimation(nil)
+        spinners[url]?.removeFromSuperview()
+        spinners[url] = nil
+    }
 
     private func loadMissing(_ l: CommentRowLayout) {
-        for item in allImages(l) where l.loadedImages[item.url] == nil {
+        for item in allImages(l) where l.loadedImages[item.url] == nil && !l.failedImages.contains(item.url) {
+            showSpinner(for: item)
             tasks.append(Task { [weak self] in
-                guard let image = try? await ImageRepository.shared.image(for: item.url, maximumPixelSize: item.pixelSize),
-                      !Task.isCancelled, let self, self.rowLayout === l else { return }
-                l.loadedImages[item.url] = image
+                let image = try? await ImageRepository.shared.image(for: item.url, maximumPixelSize: item.pixelSize)
+                guard !Task.isCancelled, let self, self.rowLayout === l else { return }
+                self.hideSpinner(for: item.url)
+                if let image { l.loadedImages[item.url] = image } else { l.failedImages.insert(item.url) }
                 l.version += 1
                 self.needsDisplay = true
             })
@@ -165,7 +193,22 @@ final class CommentRowView: NSView {
         let path = circle ? NSBezierPath(ovalIn: item.rect)
                           : NSBezierPath(roundedRect: item.rect, xRadius: item.radius, yRadius: item.radius)
         guard let image = l.loadedImages[item.url] else {
-            CommentColor.imagePlaceholder.nsColor.setFill(); path.fill(); return
+            CommentColor.imagePlaceholder.nsColor.setFill(); path.fill()
+            if !circle, l.failedImages.contains(item.url), item.rect.width >= 60 {
+                // 加载失败：占位里画「重试」图标和说明，点一下重新加载。
+                let config = NSImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+                    .applying(.init(paletteColors: [NSColor.secondaryLabelColor]))
+                if let base = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil),
+                   let icon = base.withSymbolConfiguration(config) {
+                    let size = icon.size
+                    icon.draw(in: CGRect(x: item.rect.midX - size.width / 2, y: item.rect.midY - size.height - 2, width: size.width, height: size.height))
+                }
+                let text = NSAttributedString(string: "加载失败，点击重试", attributes: [
+                    .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+                let w = text.size().width
+                text.draw(at: CGPoint(x: item.rect.midX - w / 2, y: item.rect.midY + 6))
+            }
+            return
         }
         ctx.saveGState()
         path.addClip()
@@ -207,7 +250,12 @@ final class CommentRowView: NSView {
         case .like(let c): actions.like(c)
         case .reply(let c): actions.reply(c)
         case .delete(let c): actions.delete(c)
-        case .picture(let urls, let index): actions.picture(urls, index)
+        case .picture(let urls, let index):
+            // 这张图加载失败：点它 = 重试，不开大图。
+            if urls.indices.contains(index), l.failedImages.contains(urls[index]) {
+                l.failedImages.remove(urls[index]); l.version += 1
+                loadMissing(l); needsDisplay = true
+            } else { actions.picture(urls, index) }
         case .note(let cvid, let fallback): actions.note(cvid, fallback)
         case .more(let c): actions.more(c)
         }

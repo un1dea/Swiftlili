@@ -66,10 +66,15 @@ private final class MobileLibraryModel: ObservableObject {
     private var favoritePage = 0
 
     func videos(for tab: MeLibraryTab) -> [Video] {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-debugFakeUser") {   // DBGFAKE
+            return (0..<60).map { Video(id: "BVfake\($0)", title: "调试视频标题 \($0) 一二三四五六七八九十", creator: "UP主", views: "1万播放", published: "1小时前", duration: "10:00", thumbnailURL: nil, ownerID: nil) }
+        }
+        #endif
         switch tab {
-        case .history: historyVideos
-        case .watchLater: watchLaterVideos
-        case .favorites: favoriteVideos
+        case .history: return historyVideos
+        case .watchLater: return watchLaterVideos
+        case .favorites: return favoriteVideos
         }
     }
 
@@ -262,6 +267,7 @@ private struct ProfileView: View {
     @State private var tabIndex = 0
     @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
+    @State private var showFollowings = false
 
     private var currentTab: MeLibraryTab {
         MeLibraryTab(rawValue: tabIndex) ?? .history
@@ -283,10 +289,13 @@ private struct ProfileView: View {
 
             VStack(spacing: 10) {
                 profileHeader
-                TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
-                    .padding(.horizontal, 14)
+                if UIDevice.current.userInterfaceIdiom != .pad {
+                    TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
+                        .padding(.horizontal, 14)
+                }
             }
-            .padding(.top, SafeInsets.top)
+            // iPad：头像一行与侧栏按钮在同一条水平中线上（头像 44pt，和按钮同高）。
+            .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? SafeInsets.barTop(height: 44) : SafeInsets.top)
         }
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
@@ -296,6 +305,7 @@ private struct ProfileView: View {
                 Task { await library.ensureLoaded(tab, user: user) }
             }
         }
+        .sheet(isPresented: $showFollowings) { FollowingsScreen(mid: user.id) }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { session.logOut() }
             Button("取消", role: .cancel) {}
@@ -311,7 +321,8 @@ private struct ProfileView: View {
 
         let footer: VideoCollectionFooter = {
             if videos.isEmpty {
-                if isLoading { return .loading }
+                // 还没开始加载的那一帧也算"加载中"（否则会先闪一下"列表为空"）→ 显示骨架屏。
+                if isLoading || (!library.loadedTabs.contains(tab) && error == nil) { return .loading }
                 if let error { return .message(error, retryable: true) }
                 return .message(emptyText(for: tab), retryable: false)
             }
@@ -322,8 +333,9 @@ private struct ProfileView: View {
             : (tab == .history ? AnyView(historyFilterStrip) : nil)
         return VideoCollection(
             videos: videos,
-            topInset: (strip == nil ? 98 : 96) + SafeInsets.top,
+            topInset: UIDevice.current.userInterfaceIdiom == .pad ? 60 + SafeInsets.top : (strip == nil ? 98 : 96) + SafeInsets.top,
             header: strip,
+            headerHeight: strip == nil ? nil : Self.listHeaderHeight,
             footer: footer,
             onNearEnd: { video in Task { await library.loadMoreIfNeeded(tab, current: video) } },
             onSelect: { openVideo($0) },
@@ -353,11 +365,20 @@ private struct ProfileView: View {
 
             Spacer()
 
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                // iPad（`toolbars.md`）：头像昵称在左、标签切换在右，同一行，省下一整行竖向空间给内容。
+                TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
+                    .frame(width: 320)
+            }
+
             Menu {
                 Button {
                     Task { await library.reload(currentTab, user: user) }
                 } label: {
                     Label("刷新列表", systemImage: "arrow.clockwise")
+                }
+                Button { showFollowings = true } label: {
+                    Label("我的关注", systemImage: "person.2")
                 }
                 Button { onSettings() } label: {
                     Label("设置", systemImage: "gearshape")
@@ -370,16 +391,18 @@ private struct ProfileView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 22, weight: .regular))
+                    .foregroundStyle(Color.primary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            // 菜单默认按强调色（粉）着色，叠在 secondary 上就发淡；顶栏控件保持单色、对比足够（`liquid-glass.md`：标签保持单色）。
+            .tint(.primary)
             .accessibilityLabel("账号操作")
         }
         .padding(.leading, max(14, 12 + sidebarInset))
         .padding(.trailing, 12)
-        .padding(.top, 6)
+        .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 0 : 6)
     }
 
     /// 列表头：左边一行安静的说明文字，右边一个下拉菜单按钮（`pull-down-buttons.md`：用菜单承载"同一列表的筛选"，
@@ -407,9 +430,13 @@ private struct ProfileView: View {
             .accessibilityLabel("筛选")
         }
         .padding(.horizontal, 14)
-        // ScrollView 子视图之间有系统默认 8pt，网格自带 8pt：这里抵掉，让行内文字上下各约 10pt。
-        .padding(.bottom, -7)
+        // 列表头高度固定为 `listHeaderHeight`（比 36 的内容矮 7pt，让行内文字上下各约 10pt）。
+        // 以前用负的 bottom padding 抵掉，列表头是自适应高度的格子，负边距会让它的测量高度来回变，
+        // 滑到它挪出顶栏的位置时整个列表被一上一下地推——所以改成固定高度、不再自适应。
+        .frame(height: Self.listHeaderHeight, alignment: .top)
     }
+
+    static let listHeaderHeight: CGFloat = 29
 
     private var historyFilterStrip: some View {
         let options = [("all", "全部"), ("archive", "视频"), ("live", "直播")]

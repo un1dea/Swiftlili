@@ -345,6 +345,16 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         }
     }
 
+    /// 侧栏开合 / 旋转让分页器自己的安全区变了：页内的列表要按新的边距重排。
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        func invalidate(_ v: UIView) {
+            if let c = v as? UICollectionView { c.collectionViewLayout.invalidateLayout() }
+            v.subviews.forEach(invalidate)
+        }
+        invalidate(view)
+    }
+
     private func bindInteractivePopGesture() {
         guard let pop = findNavigationController()?.interactivePopGestureRecognizer,
               pop !== boundPopGesture else { return }

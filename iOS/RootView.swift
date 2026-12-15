@@ -233,11 +233,19 @@ struct PadRoot: View {
                 BangumiDetailScreen(seasonID: route.seasonID)
                     .environment(\.openVideo) { path.append($0) }
                     .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
+            }
+            .navigationDestination(for: UserRoute.self) { route in
+                UserScreen(mid: route.mid)
+                    .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
             }
             .navigationDestination(for: SearchRoute.self) { route in
                 SearchScreen(initialQuery: route.query)
                     .environment(\.openVideo) { path.append($0) }
                     .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
             }
             #if DEBUG
             .onAppear {
@@ -254,6 +262,7 @@ struct PadRoot: View {
         }
         .environment(\.openVideo) { path.append($0) }
         .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+        .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
         .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
     }
 }
@@ -344,15 +353,24 @@ struct SectionScreen: View {
                     }
                     .environment(\.openVideo) { path.append($0) }
                     .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
                     .navigationDestination(for: BangumiRoute.self) { route in
                         BangumiDetailScreen(seasonID: route.seasonID)
                             .environment(\.openVideo) { path.append($0) }
                             .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                            .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
                     }
-                    .navigationDestination(for: SearchRoute.self) { route in
+            .navigationDestination(for: UserRoute.self) { route in
+                UserScreen(mid: route.mid)
+                    .environment(\.openVideo) { path.append($0) }
+                    .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
+            }
+            .navigationDestination(for: SearchRoute.self) { route in
                 SearchScreen(initialQuery: route.query)
                     .environment(\.openVideo) { path.append($0) }
                     .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                    .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
             }
                     .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
             }

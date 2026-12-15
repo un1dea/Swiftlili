@@ -347,7 +347,7 @@ private struct CommentMediaPreviewView: View {
                             .textSelection(.enabled)
                             .tint(systemSelectionTint)
                         ForEach(images, id: \.absoluteString) { url in
-                            CachedAsyncImage(url: url, contentMode: .fit)
+                            CachedAsyncImage(url: url, contentMode: .fit, showsStatus: true)
                                 .frame(maxWidth: 720, minHeight: 180, maxHeight: 520)
                         }
                     }

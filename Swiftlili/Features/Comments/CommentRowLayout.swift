@@ -142,6 +142,8 @@ final class CommentRowLayout {
 
     /// 已取到的图片。跟排版结果绑在一起，行被回收后还在。
     var loadedImages: [URL: NSImage] = [:]
+    /// 下载失败的图（评论里的配图）：画「加载失败，点击重试」，点一下重新加载。
+    var failedImages: Set<URL> = []
     /// 图片 / 表情到达时 +1，让缓存的位图作废。
     var version = 0
     /// 缓存的位图：键是 版本 + 缩放 + 深浅色。

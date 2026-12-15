@@ -33,6 +33,13 @@ final class VideoPageModel: ObservableObject {
     @Published var relatedFailed = false
     @Published var errorMessage: String?
     @Published var isPreparing = false
+    struct QualityOption: Identifiable, Hashable { let qn: Int; let title: String; var id: Int { qn } }
+    /// 这个视频真正能选的清晰度（取流结果里确实有对应视频流的档位）。
+    @Published private(set) var qualities: [QualityOption] = []
+    @Published private(set) var currentQuality = 0
+    /// 听视频模式：只拉音频流，画面换成封面，可后台播放。
+    @Published private(set) var isAudioOnly = false
+    private var qualityOverride: Int?
     @Published private(set) var isLiked = false
     @Published private(set) var isFavorited = false
     @Published private(set) var userCoinCount = 0
@@ -98,24 +105,43 @@ final class VideoPageModel: ObservableObject {
         } catch { relatedFailed = true }
     }
 
-    func play(pageIndex index: Int) async {
+    /// 播放中换清晰度：重新取流，回到刚才的位置、保持播放状态和倍速。
+    func changeQuality(_ qn: Int) async {
+        guard qn != currentQuality, !isPreparing, let playback else { return }
+        qualityOverride = qn
+        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: playback.rate)
+    }
+
+    /// 听视频 ⇄ 看视频：重新取流（听视频只拉音频），位置、播放状态、倍速不变。
+    func setAudioOnly(_ on: Bool) async {
+        guard on != isAudioOnly, !isPreparing, let playback else { return }
+        isAudioOnly = on
+        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: playback.rate)
+    }
+
+    func play(pageIndex index: Int, resumeAt: Double? = nil, keepPlaying: Bool? = nil, rate keepRate: Float? = nil) async {
         guard let detail, detail.pages.indices.contains(index) else { return }
         pageIndex = index
         isPreparing = true; errorMessage = nil
         defer { isPreparing = false }
         do {
             let cid = detail.pages[index].cid
-            let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: MobileSettings.shared.defaultQuality)
+            let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: qualityOverride ?? MobileSettings.shared.defaultQuality)
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
             }
+            currentQuality = streams.payload.quality
+            qualities = Self.qualityOptions(from: streams.payload)
             if let stream = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality),
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
                 aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
                 isPortraitVideo = h > w
                 if UIDevice.current.userInterfaceIdiom == .phone { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
             }
-            let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
+            let master = isAudioOnly
+                ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: audio, headers: Self.streamHeaders())
+                : try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
+            let wasFullscreen = playback?.isFullscreen ?? false
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
             statusObserver = item.publisher(for: \.status).sink { [weak self] status in
                 guard status == .failed else { return }
@@ -134,22 +160,36 @@ final class VideoPageModel: ObservableObject {
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
             playback = state
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
-            if wantsFullscreen && !isPortraitVideo { state.isFullscreen = true }
+            if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
             reporter?.stop()
             reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state, reportsProgress: MobileSettings.shared.rememberProgress)
             // 从历史记录进入：按接口给的上次位置续播（不到开头 / 结尾 5 秒才续播；-1 表示已看完）。
             let saved = TimeInterval(resumeSeconds ?? 0)
-            if MobileSettings.shared.rememberProgress, index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
+            if let resumeAt { state.seek(to: resumeAt) }
+            else if MobileSettings.shared.rememberProgress, index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
             danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.configureNowPlaying(title: detail.title, artist: detail.owner.name, artworkURL: URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")))
-            state.applyInitialRate(Float(MobileSettings.shared.defaultSpeed))
-            if MobileSettings.shared.autoplay { state.play() }
+            state.applyInitialRate(keepRate ?? Float(MobileSettings.shared.defaultSpeed))
+            if keepPlaying ?? MobileSettings.shared.autoplay { state.playAfterBuffering(seconds: MobileSettings.shared.bufferSeconds) }
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private static func qualityOptions(from payload: PlayURLPayload) -> [QualityOption] {
+        let present = Set(payload.dash.video.map(\.id))
+        let names = Dictionary(zip(payload.acceptQuality, payload.acceptDescription), uniquingKeysWith: { a, _ in a })
+        var list: [QualityOption] = []
+        if let formats = payload.supportFormats, !formats.isEmpty {
+            list = formats.map { QualityOption(qn: $0.quality, title: $0.newDescription ?? names[$0.quality] ?? "清晰度 \($0.quality)") }
+        } else {
+            list = zip(payload.acceptQuality, payload.acceptDescription).map { QualityOption(qn: $0.0, title: $0.1) }
+        }
+        let real = list.filter { present.contains($0.qn) }
+        return real.isEmpty ? list : real
     }
 
     var currentEpisodeIndex: Int? { episodes.firstIndex { $0.bvid == bvid } }
@@ -820,11 +860,33 @@ struct VideoScreen: View {
         safeBottom = window.safeAreaInsets.bottom
     }
 
+    /// 点播清晰度菜单（只列这个视频真正有的档位）。
+    private var qualityMenu: AnyView? {
+        guard model.qualities.count > 1 else { return nil }
+        let current = model.qualities.first { $0.qn == model.currentQuality }?.title ?? "清晰度"
+        // 底栏上只放档位关键字（如「1080P」），完整名称在菜单里。
+        let short = current.split(separator: " ").first { $0.uppercased().contains("P") || $0.uppercased().contains("K") }.map(String.init) ?? current
+        return AnyView(
+            Menu {
+                Picker("清晰度", selection: Binding(get: { model.currentQuality }, set: { qn in Task { await model.changeQuality(qn) } })) {
+                    ForEach(model.qualities) { Text($0.title).tag($0.qn) }
+                }
+            } label: {
+                Text(short).font(.footnote.weight(.semibold)).lineLimit(1)
+                    .frame(minWidth: 44, minHeight: 36).contentShape(Rectangle())
+            }
+            .accessibilityLabel("清晰度")
+        )
+    }
+
     private var playerContent: some View {
         ZStack {
             Color.black
             if let playback = model.playback {
-                PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() })
+                PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() },
+                           qualityMenu: qualityMenu, isAudioOnly: model.isAudioOnly,
+                           coverURL: model.detail.flatMap { URL(string: $0.pic.hasPrefix("//") ? "https:\($0.pic)" : $0.pic.replacingOccurrences(of: "http://", with: "https://")) },
+                           onToggleAudio: { Task { await model.setAudioOnly(!model.isAudioOnly) } })
             }
             // 播放器一旦存在，加载 / 缓冲就由播放器自己的控制层表现（占用播放按钮的位置），这里不再叠第二个指示。
             if model.playback == nil, model.errorMessage == nil {
@@ -851,6 +913,7 @@ struct VideoScreen: View {
                 }
                 Text(model.detail?.owner.name ?? video.creator).font(.subheadline)
             }
+            .opensUserPage(model.detail?.owner.mid ?? video.ownerID)
             if let stat = model.detail?.stat {
                 Text("\(Formatters.count(stat.view))播放 · \(Formatters.count(stat.danmaku))弹幕 · \(Formatters.count(stat.reply))评论")
                     .font(.caption).foregroundStyle(.secondary)
@@ -957,13 +1020,30 @@ struct PlayerHost: View {
     @ObservedObject var playback: PlaybackState
     let danmaku: DanmakuSession
     let onBack: () -> Void
+    var qualityMenu: AnyView?
+    var isAudioOnly = false
+    var coverURL: URL?
+    var onToggleAudio: (() -> Void)?
 
     var body: some View {
         ZStack {
             PlayerSurface(playback: playback, overlay: danmaku.canvas, attachesPiP: true)
+            if isAudioOnly {
+                ZStack {
+                    Color.black
+                    CachedImage(url: coverURL, placeholder: .black).blur(radius: 24).opacity(0.7)
+                    VStack {
+                        Spacer()
+                        Label("听视频模式", systemImage: "headphones").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 12).padding(.vertical, 6).background(.black.opacity(0.35), in: Capsule())
+                            .padding(.bottom, 64)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: playback.isFullscreen, onLeading: {
                 if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
-            })
+            }, qualityMenu: qualityMenu, isAudioOnly: isAudioOnly, onToggleAudio: onToggleAudio)
         }
         .sheet(isPresented: $playback.isComposing) {
             DanmakuComposer(danmaku: danmaku, playback: playback)

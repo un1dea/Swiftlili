@@ -263,9 +263,10 @@ struct CommentRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            avatar(comment.member.avatar, size: 36)
+            avatar(comment.member.avatar, size: 36).opensUserPage(Int64(comment.member.mid))
             VStack(alignment: .leading, spacing: 6) {
                 Text(comment.member.uname).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .opensUserPage(Int64(comment.member.mid))
                 CommentText(content: comment.content)
                 if !comment.content.pictures.isEmpty { pictures }
                 if !model.replies(comment).isEmpty || comment.replyCount > 0 { repliesBox }
@@ -307,7 +308,7 @@ struct CommentRowView: View {
         let columns = [GridItem(.adaptive(minimum: 90, maximum: 140), spacing: 6)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
             ForEach(Array(comment.content.pictures.enumerated()), id: \.element.id) { offset, picture in
-                CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")))
+                CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")), showsStatus: true)
                     .frame(height: 100).clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())

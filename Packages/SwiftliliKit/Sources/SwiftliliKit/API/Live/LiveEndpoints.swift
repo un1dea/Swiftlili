@@ -199,8 +199,11 @@ public struct LivePlayInfoPayload: Decodable, Sendable {
         public let currentQN: Int
         public let baseURL: String
         public let urlInfo: [URLInfo]
+        /// 这个房间、这个账号**真正能选**的档位（`g_qn_desc` 是全站所有档位的全集，不能直接当菜单）。
+        public let acceptQN: [Int]?
         private enum CodingKeys: String, CodingKey {
             case codecName = "codec_name", currentQN = "current_qn", baseURL = "base_url", urlInfo = "url_info"
+            case acceptQN = "accept_qn"
         }
     }
     public struct Format: Decodable, Sendable {
@@ -232,7 +235,13 @@ public struct LivePlayInfoPayload: Decodable, Sendable {
     /// 请求时已经带了 `codec=0` 只要 AVC，这里再兜一层。
     public func makePlayInfo() -> LivePlayInfo {
         let playurl = playurlInfo?.playurl
+        // 真实可选档位 = 各编码的 accept_qn 取并集；接口没给时才退回全集。
+        var accepted = Set<Int>()
+        for stream in playurl?.stream ?? [] {
+            for format in stream.format { for codec in format.codec { accepted.formUnion(codec.acceptQN ?? []) } }
+        }
         let qualities = (playurl?.qnDescriptions ?? [])
+            .filter { accepted.isEmpty || accepted.contains($0.qn) }
             .map { LiveQuality(qn: $0.qn, title: $0.desc) }
 
         var flv: [URL] = []

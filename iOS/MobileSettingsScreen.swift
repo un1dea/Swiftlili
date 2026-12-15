@@ -20,13 +20,22 @@ struct MobileSettingsScreen: View {
                 } footer: { Text("默认跟随系统的浅色 / 深色。") }
 
                 Section {
+                    Picker("封面比例", selection: $settings.coverAspect) {
+                        ForEach(MobileCoverAspect.allCases) { Text($0.title).tag($0) }
+                    }
+                } footer: { Text("影响首页、热门、搜索、我的等视频列表；4:3 的封面更高，会裁掉画面左右两边。") }
+
+                Section {
                     Picker("默认清晰度", selection: $settings.defaultQuality) {
                         ForEach(MobileSettings.qualities, id: \.value) { Text($0.title).tag($0.value) }
                     }
                     Picker("默认倍速", selection: $settings.defaultSpeed) {
                         ForEach(MobileSettings.speeds, id: \.self) { Text(String(format: "%gx", $0)).tag($0) }
                     }
-                } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。") }
+                    Picker("起播缓冲", selection: $settings.bufferSeconds) {
+                        ForEach(MobileSettings.bufferOptions, id: \.self) { Text($0 == 0 ? "尽快起播" : "\(Int($0)) 秒").tag($0) }
+                    }
+                } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。") }
 
                 Section {
                     Toggle("打开视频后自动播放", isOn: $settings.autoplay)
@@ -67,7 +76,9 @@ struct MobileSettingsScreen: View {
                         Spacer()
                         Text(ByteCountFormatter.string(fromByteCount: Int64(cacheBytes), countStyle: .file)).foregroundStyle(.secondary)
                     }
-                    Toggle("限制图片缓存大小", isOn: $settings.limitImageCache)
+                    Picker("缓存上限", selection: $settings.imageCacheLimitMB) {
+                        ForEach(ImageCache.limitOptions, id: \.self) { Text($0 >= 1024 ? "\($0 / 1024) GB" : "\($0) MB").tag($0) }
+                    }
                     Button("清除图片缓存", role: .destructive) { confirmClear = true }
                         .disabled(cacheBytes == 0)
                 } header: { Text("缓存") } footer: {
@@ -75,14 +86,16 @@ struct MobileSettingsScreen: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { keywordsFocused = false })
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                // 键盘上的「完成」收起键盘（原先靠整页的点击手势，会吃掉菜单 / 选择器的点按）。
+                ToolbarItem(placement: .keyboard) { Button("完成") { keywordsFocused = false } }
+            }
             .confirmationDialog("清除图片缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清除", role: .destructive) { ImageCache.shared.clear(); cacheBytes = ImageCache.shared.diskUsage }
             }
-            .onChange(of: settings.limitImageCache) { ImageCache.shared.applyLimit($0) }
             .onAppear { cacheBytes = ImageCache.shared.diskUsage }
         }
     }

@@ -13,6 +13,9 @@ struct PlayerControlsView: View {
     /// 直播：没有进度条 / 快进后退 / 倍速 / 发弹幕，底栏显示「直播」标记和清晰度菜单。
     var isLive = false
     var qualityMenu: AnyView?
+    /// 听视频（纯音频）开关；nil = 不显示（直播）。
+    var isAudioOnly = false
+    var onToggleAudio: (() -> Void)?
 
     var body: some View {
         ZStack {
@@ -65,7 +68,10 @@ struct PlayerControlsView: View {
             roundButton(isFullscreen ? "chevron.down" : "chevron.left", label: isFullscreen ? "退出全屏" : "返回", action: onLeading)
             Spacer(minLength: 0)
             DanmakuMenu(danmaku: danmaku)
-            if playback.isPiPSupported {
+            if let onToggleAudio {
+                roundButton(isAudioOnly ? "headphones.circle.fill" : "headphones", label: isAudioOnly ? "切回看视频" : "听视频", action: onToggleAudio)
+            }
+            if playback.isPiPSupported, !isAudioOnly {
                 roundButton(playback.isPiPActive ? "pip.exit" : "pip.enter", label: "画中画") { playback.togglePiP() }
             }
             AirPlayButton().frame(width: 44, height: 44)
@@ -150,6 +156,7 @@ struct PlayerControlsView: View {
                     .padding(.leading, 18)
                 Spacer(minLength: 0)
                 barButton("square.and.pencil", label: "发弹幕") { playback.isComposing = true }
+                if let qualityMenu { qualityMenu }
                 Menu {
                     Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
                         ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }

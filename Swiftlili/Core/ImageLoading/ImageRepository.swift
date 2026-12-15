@@ -59,13 +59,13 @@ final class ImageRepository {
             return image
         }
 
-        let shouldLimitDiskCache = UserDefaults.standard.bool(forKey: "limitImageCache")
+        let diskLimitMB = Self.configuredLimitMB
         let loader = loader
         let decoder = decoder
         let request = Task<CGImage, Error> {
             let data = try await loader.data(
                 for: Self.cdnURL(for: url, maximumPixelSize: maximumPixelSize),
-                limitDiskCache: shouldLimitDiskCache
+                diskLimitMB: diskLimitMB
             )
             return try await decoder.thumbnail(from: data, maximumPixelSize: maximumPixelSize)
         }
@@ -130,8 +130,13 @@ final class ImageRepository {
         Task { await loader.clearDiskCache() }
     }
 
+    nonisolated static var configuredLimitMB: Int {
+        let v = UserDefaults.standard.integer(forKey: "imageCacheLimitMB")
+        return v > 0 ? v : 128
+    }
+
     private func applyConfiguredMemoryLimit() {
-        let limited = UserDefaults.standard.bool(forKey: "limitImageCache")
+        let limited = Self.configuredLimitMB <= 256
         cache.totalCostLimit = (limited ? 96 : 256) * 1024 * 1024
         cache.countLimit = limited ? 240 : 600
     }
@@ -164,7 +169,7 @@ private actor ImageDataLoader {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
     }
 
-    func data(for url: URL, limitDiskCache: Bool) async throws -> Data {
+    func data(for url: URL, diskLimitMB: Int) async throws -> Data {
         let diskURL = cacheURL(for: url)
         if let data = try? Data(contentsOf: diskURL, options: .mappedIfSafe) { return data }
         if let request = requests[url] { return try await request.value }
@@ -190,7 +195,7 @@ private actor ImageDataLoader {
         // **无论开关如何都要有上限。** 早先的写法是"关掉 limitDiskCache 就完全不整理"，
         // 那是一条无界增长的路径；用户反馈的"缓存增长过快、要频繁清理"里，
         // 这条比上限本身更危险。开关现在只决定上限**大小**，不再决定"有没有上限"。
-        let diskLimit: Int64 = limitDiskCache ? 128 * 1024 * 1024 : 512 * 1024 * 1024
+        let diskLimit = Int64(max(diskLimitMB, 16)) * 1024 * 1024
         if Date().timeIntervalSince(lastTrimDate) >= 60 {
             lastTrimDate = Date()
             trimDiskCache(to: diskLimit)

@@ -47,7 +47,10 @@ final class SettingsStore: ObservableObject {
     @Published var danmakuFontScale: Double { didSet { defaults.set(danmakuFontScale, forKey: "danmakuFontScale") } }
     /// 滚动速度倍率（0.75 慢 / 1 标准 / 1.5 快）。
     @Published var danmakuSpeed: Double { didSet { defaults.set(danmakuSpeed, forKey: "danmakuSpeed") } }
-    @Published var limitImageCache: Bool { didSet { defaults.set(limitImageCache, forKey: "limitImageCache") } }
+    /// 图片磁盘缓存上限（MB）。
+    @Published var imageCacheLimitMB: Int { didSet { defaults.set(imageCacheLimitMB, forKey: "imageCacheLimitMB") } }
+    /// 起播前先缓冲多少秒（默认 3 秒，0 = 尽快起播）。
+    @Published var bufferSeconds: Double { didSet { defaults.set(bufferSeconds, forKey: "bufferSeconds") } }
 
     // MARK: - 弹幕过滤
     //
@@ -100,7 +103,7 @@ final class SettingsStore: ObservableObject {
         defaults.register(defaults: ["appearance": AppearanceMode.system.rawValue,
                                      "rememberProgress": true, "defaultQuality": 80,
                                      "defaultSpeed": 1.0, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
-                                     "limitImageCache": true,
+                                     "imageCacheLimitMB": 128, "bufferSeconds": 3.0,
                                      // 弹幕过滤：默认全开、不过滤，保持既有观感不变
                                      "danmakuAllowsScroll": true, "danmakuAllowsTop": true,
                                      "danmakuAllowsBottom": true, "danmakuAllowsSubtitle": true,
@@ -132,7 +135,10 @@ final class SettingsStore: ObservableObject {
                            max(0.1, defaults.double(forKey: "defaultSpeed")))
         defaultDanmakuEnabled = defaults.bool(forKey: "defaultDanmakuEnabled")
         danmakuSimpleMode = defaults.bool(forKey: "danmakuSimpleMode")
-        limitImageCache = defaults.bool(forKey: "limitImageCache")
+        let limitMB = defaults.integer(forKey: "imageCacheLimitMB")
+        imageCacheLimitMB = limitMB > 0 ? limitMB : 128
+        let buffer = defaults.double(forKey: "bufferSeconds")
+        bufferSeconds = [0, 1, 3, 5, 10, 20].contains(buffer) ? buffer : 3
 
         danmakuBlockedKeywordsText = defaults.string(forKey: "danmakuBlockedKeywords") ?? ""
         danmakuBlockedColors = (defaults.array(forKey: "danmakuBlockedColors") as? [Int] ?? [])

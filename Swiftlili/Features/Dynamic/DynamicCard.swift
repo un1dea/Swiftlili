@@ -170,7 +170,7 @@ private struct DynamicAttachments: View {
                 Color.clear
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .overlay {
-                        CachedAsyncImage(url: coverURL(archive.cover), maximumPixelSize: 720)
+                        CachedAsyncImage(url: coverURL(archive.cover), maximumPixelSize: 720, showsStatus: true)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         Text(archive.durationText)
@@ -219,7 +219,7 @@ private struct PictureGrid: View {
                     Color.clear
                         .aspectRatio(columns == 1 ? 4.0 / 3.0 : 1, contentMode: .fit)
                         .overlay {
-                            CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480)
+                            CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480, showsStatus: true)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

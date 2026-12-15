@@ -153,11 +153,14 @@ private final class ZoomPage: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     private let imageView = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .large)
+    private let retryButton = UIButton(type: .system)
+    private let url: URL
     var onSingleTap: () -> Void = {}
     var currentImage: UIImage? { imageView.image }
     var isAtMinimumZoom: Bool { scroll.zoomScale <= scroll.minimumZoomScale + 0.01 }
 
     init(url: URL) {
+        self.url = url
         super.init(frame: .zero)
         scroll.delegate = self
         scroll.minimumZoomScale = 1
@@ -179,11 +182,29 @@ private final class ZoomPage: UIView, UIScrollViewDelegate {
         single.require(toFail: double)
         addGestureRecognizer(single)
 
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "arrow.clockwise")
+        config.title = "加载失败，点按重试"
+        config.imagePadding = 8
+        config.baseForegroundColor = .white
+        retryButton.configuration = config
+        retryButton.isHidden = true
+        retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
+        addSubview(retryButton)
+        load()
+    }
+
+    @objc private func retry() { load() }
+
+    private func load() {
+        retryButton.isHidden = true
+        spinner.startAnimating()
         Task { [weak self] in
-            let image = await ImageCache.shared.load(url)
             guard let self else { return }
+            let image = await ImageCache.shared.load(self.url)
             self.spinner.stopAnimating()
             self.imageView.image = image
+            self.retryButton.isHidden = image != nil
             self.setNeedsLayout()
         }
     }
@@ -193,6 +214,8 @@ private final class ZoomPage: UIView, UIScrollViewDelegate {
         super.layoutSubviews()
         scroll.frame = bounds
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        retryButton.sizeToFit()
+        retryButton.center = CGPoint(x: bounds.midX, y: bounds.midY)
         guard scroll.zoomScale == 1 else { return }
         imageView.frame = bounds
         scroll.contentSize = bounds.size

@@ -71,6 +71,27 @@ public final class LocalHLSBridge: @unchecked Sendable {
         return URL(string: "http://127.0.0.1:\(port)/\(id)/master.m3u8")!
     }
 
+    /// 只播音频（听视频模式）：master 里只有音频流，不拉视频分片，省流量，后台播放也更稳。
+    public func prepareAudioOnly(audio: URL, headers: [String: String]) async throws -> URL {
+        let port = try await ensureStarted()
+        let ai = try await index(of: audio, headers: headers)
+        let id = UUID().uuidString.prefix(8).lowercased()
+        var info = "#EXT-X-STREAM-INF:BANDWIDTH=128000"
+        if let aCodec = Self.codec(in: ai.initData, isVideo: false) { info += ",CODECS=\"\(aCodec)\"" }
+        let master = "#EXTM3U\n#EXT-X-VERSION:7\n" + info + "\na.m3u8\n"
+        var session = Session(video: audio, audio: audio, headers: headers, files: [
+            "master.m3u8": master,
+            "a.m3u8": Self.playlist(for: ai, file: "a.m4s"),
+        ])
+        session.segments["a.m4s"] = ai.segments.map { ($0.offset, $0.size) }
+        queue.sync {
+            sessions[String(id)] = session
+            order.append(String(id))
+            while order.count > 4 { sessions[order.removeFirst()] = nil }
+        }
+        return URL(string: "http://127.0.0.1:\(port)/\(id)/master.m3u8")!
+    }
+
     // MARK: - 直播 HLS（给分片补上签名参数）
 
     private struct LiveSource { let url: URL; let headers: [String: String] }

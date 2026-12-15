@@ -82,6 +82,10 @@ final class AVPlayerCore {
     private var startTime: Double?
     private var isLiveStream = false
     private var hasBecomeReady = false
+    /// 起播前先缓冲（设置里「起播缓冲」，默认 3 秒）：只在每次装载后的第一次开始播放时做。
+    private var prerollTask: Task<Void, Never>?
+    private var isPrerolling = false
+    private var didPrerollThisLoad = false
 
     init() {
         surface.playerLayer.player = player
@@ -106,6 +110,7 @@ final class AVPlayerCore {
         teardownItem()
         loadResult = nil
         hasBecomeReady = false
+        prerollTask?.cancel(); prerollTask = nil; isPrerolling = false; didPrerollThisLoad = false
         self.startTime = startTime
         userPaused = !autoplay
         state = .loading
@@ -216,7 +221,45 @@ final class AVPlayerCore {
 
     private func applyPlayback() {
         guard player.currentItem != nil else { return }
-        if userPaused { player.pause() } else { player.rate = Float(rate) }
+        if userPaused { cancelPreroll(); player.pause(); return }
+        let seconds = UserDefaults.standard.object(forKey: "bufferSeconds") as? Double ?? 3
+        if !didPrerollThisLoad, !isLiveStream, seconds > 0, let item = player.currentItem {
+            didPrerollThisLoad = true
+            startPreroll(item: item, seconds: seconds, generation: generation)
+        } else if !isPrerolling {
+            player.rate = Float(rate)
+        }
+    }
+
+    private func startPreroll(item: AVPlayerItem, seconds: Double, generation gen: Int) {
+        isPrerolling = true
+        state = .buffering
+        player.automaticallyWaitsToMinimizeStalling = false
+        prerollTask = Task { @MainActor [weak self] in
+            let deadline = Date().addingTimeInterval(20)
+            while !Task.isCancelled, Date() < deadline {
+                if item.status == .failed { break }
+                let now = item.currentTime().seconds
+                let ahead = item.loadedTimeRanges.map(\.timeRangeValue)
+                    .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
+                    .map { $0.end.seconds - now } ?? 0
+                let total = item.duration.seconds
+                if ahead >= seconds || (total.isFinite && total > 0 && now + ahead >= total - 0.5) { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !Task.isCancelled, let self, gen == self.generation else { return }
+            self.isPrerolling = false
+            self.prerollTask = nil
+            self.player.automaticallyWaitsToMinimizeStalling = true
+            if !self.userPaused { self.player.rate = Float(self.rate) }
+        }
+    }
+
+    private func cancelPreroll() {
+        guard isPrerolling else { return }
+        prerollTask?.cancel(); prerollTask = nil
+        isPrerolling = false
+        player.automaticallyWaitsToMinimizeStalling = true
     }
 
     func setPaused(_ paused: Bool) { userPaused = paused; if hasBecomeReady { applyPlayback() } }
@@ -227,7 +270,7 @@ final class AVPlayerCore {
 
     func setRate(_ value: Double) {
         rate = max(0.1, value)
-        if hasBecomeReady, !userPaused { player.rate = Float(rate) }
+        if hasBecomeReady, !userPaused, !isPrerolling { player.rate = Float(rate) }
     }
 
     func seek(to seconds: Double) {
@@ -240,6 +283,7 @@ final class AVPlayerCore {
     func setMuted(_ value: Bool) { muted = value; player.isMuted = value }
 
     func stop() {
+        cancelPreroll()
         generation += 1
         loadTask?.cancel()
         teardownItem()
@@ -265,7 +309,7 @@ final class AVPlayerCore {
         switch player.timeControlStatus {
         case .playing: state = .playing
         case .waitingToPlayAtSpecifiedRate: state = userPaused ? .paused : .buffering
-        case .paused: state = .paused
+        case .paused: state = isPrerolling ? .buffering : .paused
         @unknown default: break
         }
     }

@@ -28,6 +28,8 @@ struct VideoCollection: UIViewRepresentable {
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20
     var header: AnyView?
+    /// 列表头的固定高度；nil = 按内容自适应。头部高度会随滚动重新测量时，固定高度能避免列表被来回推动。
+    var headerHeight: CGFloat?
     var footer: VideoCollectionFooter = .none
     var onNearEnd: (Video) -> Void = { _ in }
     var onSelect: (Video) -> Void = { _ in }
@@ -89,6 +91,9 @@ struct VideoCollection: UIViewRepresentable {
         func configure(_ view: UICollectionView) {
             collection = view
             NotificationCenter.default.addObserver(forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main) { [weak view] _ in
+                MainActor.assumeIsolated { view?.collectionViewLayout.invalidateLayout(); view?.reloadData() }
+            }
+            NotificationCenter.default.addObserver(forName: MobileCoverAspect.didChange, object: nil, queue: .main) { [weak view] _ in
                 MainActor.assumeIsolated { view?.collectionViewLayout.invalidateLayout(); view?.reloadData() }
             }
             #if DEBUG
@@ -157,8 +162,29 @@ struct VideoCollection: UIViewRepresentable {
 
         // MARK: 版面
 
+        /// 分页器自己的左右安全区（iPad 并排侧栏时左边是侧栏宽度）。
+        ///
+        /// 分页的每一页是并排放着的：第 0 页在屏幕里，系统给它算出侧栏的安全区；第 1、2 页在屏幕外，系统算出来是 0。
+        /// 于是离屏页按更宽的宽度排版，滑进来后安全区才生效、整页重排——封面从大变小。
+        /// 所以分页里的列表不再读自己这页的安全区，统一用分页器的（对每一页都一样）。
+        private func pagerInsets() -> UIEdgeInsets? {
+            var responder: UIResponder? = collection
+            while let current = responder {
+                if let pager = current as? PagerController { return pager.view.safeAreaInsets }
+                responder = current.next
+            }
+            return nil
+        }
+
         func layoutSection(_ index: Int, _ env: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
-            let width = env.container.effectiveContentSize.width
+            // 系统会按这一页自己的安全区（own）缩进每个 section；分页里再补上「分页器的安全区 − 自己的」，
+            // 合计恒等于分页器的安全区，页与页之间不再有差别。
+            let pager = pagerInsets()
+            let own = collection?.safeAreaInsets ?? .zero
+            let extraL = pager.map { $0.left - own.left } ?? 0
+            let extraR = pager.map { $0.right - own.right } ?? 0
+            let width = env.container.effectiveContentSize.width - extraL - extraR
+            let section: NSCollectionLayoutSection
             switch index {
             case 1:
                 // iPad 封面放大：按宽度定列数——横屏（不管侧栏开没开）4 列，竖屏 3 列；iPhone 按最小列宽自适应。
@@ -172,21 +198,24 @@ struct VideoCollection: UIViewRepresentable {
                     layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(itemH)),
                     repeatingSubitem: item, count: columns)
                 group.interItemSpacing = .fixed(spacing)
-                group.contentInsets = .init(top: 0, leading: margin, bottom: 0, trailing: margin)
-                let section = NSCollectionLayoutSection(group: group)
+                group.contentInsets = .init(top: 0, leading: margin + extraL, bottom: 0, trailing: margin + extraR)
+                section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = rowSpacing
                 // 顶部控件到第一行封面的距离 = 行与行之间的距离（rowSpacing），所有页面一致。
                 section.contentInsets = .init(top: rowSpacing, leading: 0, bottom: 8, trailing: 0)
-                return section
             case 0:
-                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(40))
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                                  heightDimension: parent.headerHeight.map { .absolute($0) } ?? .estimated(40))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
-                return NSCollectionLayoutSection(group: group)
+                group.contentInsets = .init(top: 0, leading: extraL, bottom: 0, trailing: extraR)
+                section = NSCollectionLayoutSection(group: group)
             default:
                 let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
-                return NSCollectionLayoutSection(group: group)
+                group.contentInsets = .init(top: 0, leading: extraL, bottom: 0, trailing: extraR)
+                section = NSCollectionLayoutSection(group: group)
             }
+            return section
         }
 
         // MARK: 滚动意图
@@ -359,7 +388,7 @@ final class VideoCardCell: UICollectionViewCell {
 
     /// 固定高度：只由宽度和当前字号决定，滚动时不做任何测量。
     static func height(forWidth width: CGFloat) -> CGFloat {
-        width * 9 / 16 + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(titleLines)
+        width * MobileCoverAspect.current.heightRatio + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(titleLines)
             + titleToByline + ceil(bylineFont.lineHeight)
     }
 
@@ -427,7 +456,7 @@ final class VideoCardCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = contentView.bounds.width
-        let coverH = w * 9 / 16
+        let coverH = w * MobileCoverAspect.current.heightRatio
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
         scrim.frame = CGRect(x: 0, y: coverH * 0.5, width: w, height: coverH * 0.5)
         var y = cover.frame.maxY + Self.coverToTitle
@@ -576,7 +605,7 @@ final class VideoCardCell: UICollectionViewCell {
         guard let url, let host = url.host, host.hasSuffix("hdslb.com") else { return url }
         let s = url.absoluteString
         guard !s.contains("@") else { return url }
-        return URL(string: s + "@480w_270h_1c.webp") ?? url
+        return URL(string: s + MobileCoverAspect.current.thumbnailSuffix) ?? url
     }
 }
 

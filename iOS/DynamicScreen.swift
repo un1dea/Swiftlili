@@ -236,19 +236,39 @@ struct DynamicScreen: View {
                 selection: $tabIndex,
                 progress: tabProgress
             )
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: .vertical)
 
             TopScrim(height: SafeInsets.top + 64, color: Color(.systemGroupedBackground))
 
-            // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
-            TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
-                .padding(.leading, max(14, 12 + sidebarInset))
-                .padding(.trailing, 14)
-                .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                // iPad（HIG `toolbars.md` / `designing-for-ipados.md`）：与侧栏按钮同一水平中线的工具栏式一行——
+                // 左标题「动态」，右侧定宽分段筛选；不再用整行铺满的标签条。
+                let barTop = SafeInsets.barTop(height: TabSwitcherView.height)
+                ZStack(alignment: .top) {
+                    Text("动态")
+                        .font(.title2.weight(.bold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, max(16, 12 + sidebarInset))
+                        .frame(height: TabSwitcherView.height)
+                    TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
+                        .frame(width: 200)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 16)
+                }
+                .padding(.top, barTop)
+            } else {
+                // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
+                TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
+                    .padding(.leading, max(14, 12 + sidebarInset))
+                    .padding(.trailing, 14)
+                    .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
+            }
         }
         .ignoresSafeArea(edges: .top)
         .task { await model.loadInitialIfNeeded() }
     }
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     private func requireLogin(_ action: () -> Void) {
         if session.user == nil { model.toastMessage = "请先登录" } else { action() }
@@ -256,7 +276,7 @@ struct DynamicScreen: View {
 
     private func dynamicList(items: [DynamicItem], emptyText: String) -> some View {
         ScrollView {
-            LazyVStack(spacing: 12) {
+            LazyVStack(spacing: isPad ? 16 : 12) {
                 Color.clear.frame(height: 42 + SafeInsets.top)
                 if model.isLoading && model.items.isEmpty {
                     DynamicSkeleton()
@@ -300,9 +320,9 @@ struct DynamicScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, isPad ? 24 : 14)
             .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24)
-            .frame(maxWidth: 680)
+            .frame(maxWidth: isPad ? 760 : 680)
             .frame(maxWidth: .infinity)
         }
         .shieldedRefreshable { await model.refresh() }
@@ -320,6 +340,7 @@ private struct DynamicCardView: View {
     let onForward: () -> Void
     let onOpenVideo: (Video) -> Void
 
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var author: DynamicItem.Modules.Author { item.modules.moduleAuthor }
     private var bodyModule: DynamicItem.Modules.Body { item.modules.moduleDynamic }
 
@@ -339,11 +360,12 @@ private struct DynamicCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             // 作者栏
             HStack(spacing: 10) {
-                avatar(author.face, size: 38)
+                avatar(author.face, size: isPad ? 44 : 38).opensUserPage(author.mid)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(author.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                        .opensUserPage(author.mid)
                     if !author.pubTime.isEmpty {
                         Text(author.pubTime)
                             .font(.caption)
@@ -359,7 +381,7 @@ private struct DynamicCardView: View {
 
             if let textContent {
                 Text(textContent)
-                    .font(.subheadline)
+                    .font(isPad ? .body : .subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -418,8 +440,8 @@ private struct DynamicCardView: View {
             }
             .padding(.top, 2)
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(isPad ? 18 : 14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: isPad ? 18 : 14, style: .continuous))
     }
 
     private func archiveEmbed(_ archive: DynamicItem.Modules.Body.Major.Archive, ownerName: String, ownerID: Int64) -> some View {
@@ -433,34 +455,43 @@ private struct DynamicCardView: View {
             thumbnailURL: secureURL(archive.cover),
             ownerID: ownerID
         )
+        let cover = ZStack(alignment: .bottomTrailing) {
+            Color.secondary.opacity(0.14)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { CachedImage(url: secureURL(archive.cover), showsStatus: true) }
+                .clipped()
+            if !archive.durationText.isEmpty {
+                Text(archive.durationText)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .padding(6)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        let info = VStack(alignment: .leading, spacing: 8) {
+            Text(archive.title)
+                .font(isPad ? .headline : .subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Text("\(archive.stat.play)播放 · \(archive.stat.danmaku)弹幕")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         return Button { onOpenVideo(video) } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .bottomTrailing) {
-                    Color.secondary.opacity(0.14)
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay { CachedImage(url: secureURL(archive.cover)) }
-                        .clipped()
-                    if !archive.durationText.isEmpty {
-                        Text(archive.durationText)
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .padding(6)
+            Group {
+                if isPad {
+                    // iPad：封面在左、标题与数据在右，横向利用宽度，卡片不再被一张超大封面撑高。
+                    HStack(alignment: .top, spacing: 14) {
+                        cover.frame(width: 300)
+                        info.frame(maxWidth: .infinity, alignment: .leading)
                     }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) { cover; info }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                Text(archive.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                Text("\(archive.stat.play)播放 · \(archive.stat.danmaku)弹幕")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
         }
@@ -475,7 +506,7 @@ private struct DynamicCardView: View {
             ForEach(Array(urls.prefix(9).enumerated()), id: \.offset) { offset, url in
                 Color.secondary.opacity(0.12)
                     .aspectRatio(urls.count == 1 ? 16 / 9 : 1, contentMode: .fit)
-                    .overlay { CachedImage(url: url) }
+                    .overlay { CachedImage(url: url, showsStatus: true) }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
