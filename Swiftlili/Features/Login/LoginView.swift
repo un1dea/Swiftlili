@@ -26,10 +26,10 @@ struct LoginView: View {
             }
             .padding(.top, 28)
 
-            Picker("登录方式", selection: $mode) {
-                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
+            FullWidthSegmented(
+                options: Mode.allCases.map { ($0.rawValue, $0) },
+                selection: $mode)
+                .frame(maxWidth: .infinity)
             .padding(.horizontal, 32).padding(.top, 20)
             }
 

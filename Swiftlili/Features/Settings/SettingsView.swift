@@ -63,10 +63,9 @@ struct SettingsView: View {
     private var general: some View {
         SettingsForm {
             SettingsGroup {
-                Picker("外观", selection: $settings.appearance) {
-                    ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                FullWidthSegmented(
+                    options: AppearanceMode.allCases.map { ($0.title, $0) },
+                    selection: $settings.appearance)
             } footer: {
                 Text("默认跟随系统的浅色 / 深色。")
             }

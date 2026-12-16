@@ -475,10 +475,13 @@ struct PlayerStage: View, Equatable {
                             revealControls()
                         },
                         onDoubleTap: { controller.toggleFullScreen() },
-                        onHoldBegan: revealControls,
+                        onHoldBegan: {},
                         onHoldRecognized: {
                             guard !controller.isLive, !speedBoostArmed else { return }
                             speedBoostArmed = true
+                            // 长按进入倍速就收起控制栏（并取消待执行的自动隐藏），
+                            // 否则它稍后自己消失时会把倍速一起带掉。
+                            hideControlsImmediately()
                             speedBoostRestoreRate = controller.speed
                             controller.setRate(PlaybackController.boostRate)
                         },
@@ -642,7 +645,7 @@ struct PlayerStage: View, Equatable {
     }
 
     private func revealControls() {
-        guard !isMini else { return }
+        guard !isMini, !speedBoostArmed else { return }
         hideControlsTask?.cancel()
         if !controlsVisible {
             withAnimation(.easeOut(duration: 0.15)) { controlsVisible = true }

@@ -99,21 +99,19 @@ struct SearchView: View {
 
     /// 搜索范围：视频 / UP 主。旧版放在顶部搜索框里；现在搜索框是系统的搜索工具栏项，范围放在页面里。
     private var kindPicker: some View {
-        Picker("搜索范围", selection: Binding(
+        FullWidthSegmented(options: SearchKind.allCases.map { ($0.title, $0) }, selection: Binding(
             get: { appState.searchKind },
             set: { kind in
                 guard kind != appState.searchKind else { return }
+                // 视频 / 直播间、UP 主、番剧的结果是不同的视图树，切换时这个控件会被重建；记下旧位置让滑块照样滑过去。
+                FullWidthSegmentedMemory.note("search-kind", from: SearchKind.allCases.firstIndex(of: appState.searchKind) ?? 0)
                 appState.searchKind = kind
                 // 已有关键词就按新的范围重新搜一次。
                 if !appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     appState.submitSearch()
                 }
             }
-        )) {
-            ForEach(SearchKind.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        ), memoryKey: "search-kind")
     }
 
     private var resultsHeader: some View {

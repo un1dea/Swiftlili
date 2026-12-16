@@ -254,11 +254,8 @@ private struct BangumiRankPage: View {
     var body: some View {
         BangumiPageScroll(topInset: topInset, onRefresh: { await model.loadRank() }) {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("榜单周期", selection: $model.rankDays) {
-                    Text("三日榜").tag(3)
-                    Text("周榜").tag(7)
-                }
-                .pickerStyle(.segmented).padding(.horizontal, 16)
+                BiliSegmentedPicker(items: [3, 7], title: { $0 == 3 ? "三日榜" : "周榜" }, selection: $model.rankDays)
+                    .padding(.horizontal, 16)
                 BangumiGrid(cards: model.rank, showsRank: true, skeletons: model.isLoadingRank && model.rank.isEmpty ? 9 : 0)
                 if let error = model.rankError, model.rank.isEmpty {
                     BangumiMessage(text: error, retry: { Task { await model.loadRank() } })

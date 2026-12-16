@@ -13,10 +13,9 @@ struct MobileSettingsScreen: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("外观", selection: $settings.appearance) {
-                        ForEach(MobileAppearance.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    BiliSegmentedPicker(items: Array(MobileAppearance.allCases), title: { $0.title }, selection: $settings.appearance)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .accessibilityLabel("外观")
                 } footer: { Text("默认跟随系统的浅色 / 深色。") }
 
                 Section {

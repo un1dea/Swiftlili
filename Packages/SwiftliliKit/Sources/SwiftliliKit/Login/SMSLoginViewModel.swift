@@ -17,6 +17,8 @@ public final class SMSLoginViewModel: ObservableObject {
     @Published public var countdown = 0
     @Published public var message: String?
     @Published public var messageIsError = false
+    /// 验证码已发出（用于分步界面从「手机号」切到「验证码」）。
+    @Published public var codeSent = false
 
     private var captchaKey: String?
     private var timer: Task<Void, Never>?
@@ -44,6 +46,7 @@ public final class SMSLoginViewModel: ObservableObject {
             do {
                 captchaKey = try await AuthService.shared.sendSMS(cid: cid, tel: phone, captcha: result)
                 message = "验证码已发送，请查看短信"; messageIsError = false
+                codeSent = true
                 startCountdown()
             } catch { fail(error) }
         }
@@ -72,6 +75,12 @@ public final class SMSLoginViewModel: ObservableObject {
                 countdown -= 1
             }
         }
+    }
+
+    /// 回到「输入手机号」一步：清掉验证码与提示，已发出的验证码作废（要重新获取）。
+    public func backToPhone() {
+        codeSent = false; code = ""; captchaKey = nil
+        message = nil; messageIsError = false
     }
 
     public func stop() { timer?.cancel() }

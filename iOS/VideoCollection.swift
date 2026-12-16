@@ -145,9 +145,16 @@ struct VideoCollection: UIViewRepresentable {
             snapshot.appendSections([0, 1, 2])
             if new.header != nil { snapshot.appendItems([.header], toSection: 0) }
             // 首次加载（还没有任何条目）：用骨架卡片代替页脚转圈。
-            let showsSkeleton = ids.isEmpty && new.footer == .loading
+            var showsSkeleton = ids.isEmpty && new.footer == .loading
+            #if DEBUG
+            // 调试：`-debugSkeletonCards` 一直显示骨架卡片（看封面比例设置是否生效）。
+            let forceSkeleton = ProcessInfo.processInfo.arguments.contains("-debugSkeletonCards")
+            if forceSkeleton { showsSkeleton = true }
+            #else
+            let forceSkeleton = false
+            #endif
             if showsSkeleton { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: 1) }
-            snapshot.appendItems(ids.map { .video($0) }, toSection: 1)
+            if !forceSkeleton { snapshot.appendItems(ids.map { .video($0) }, toSection: 1) }
             // 翻页加载：在末尾追加一排骨架卡片，代替页脚转圈（加载完被真实卡片顶替）。
             let showsMoreSkeleton = !ids.isEmpty && new.footer == .loading
             if showsMoreSkeleton { snapshot.appendItems((100..<104).map { .skeleton($0) }, toSection: 1) }

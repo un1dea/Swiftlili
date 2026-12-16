@@ -20,6 +20,8 @@ import SwiftliliKit
 @MainActor
 final class PlaybackClock: ObservableObject {
     @Published var timeSeconds: Double = 0
+    /// 当前位置所在缓冲段的结束秒（进度条上的缓冲条）。
+    @Published var bufferedSeconds: Double = 0
 }
 
 @MainActor
@@ -183,6 +185,10 @@ final class PlaybackController: NSObject, ObservableObject {
                 }
                 self.apply(coreState: state)
             }
+        }
+        Self.core.onBufferedChange = { [weak self] end in
+            guard let clock = self?.clock, abs(clock.bufferedSeconds - end) > 0.3 || end < clock.bufferedSeconds else { return }
+            clock.bufferedSeconds = end
         }
         Self.core.onTimeChange = { [weak self] time, total in
             MainActor.assumeIsolated { self?.applyProgress(time: time, duration: total) }

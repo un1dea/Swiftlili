@@ -39,6 +39,7 @@ final class VideoPageModel: ObservableObject {
     @Published private(set) var currentQuality = 0
     /// 听视频模式：只拉音频流，画面换成封面，可后台播放。
     @Published private(set) var isAudioOnly = false
+    private var rateBeforeAudio: Float?
     private var qualityOverride: Int?
     @Published private(set) var isLiked = false
     @Published private(set) var isFavorited = false
@@ -115,8 +116,12 @@ final class VideoPageModel: ObservableObject {
     /// 听视频 ⇄ 看视频：重新取流（听视频只拉音频），位置、播放状态、倍速不变。
     func setAudioOnly(_ on: Bool) async {
         guard on != isAudioOnly, !isPreparing, let playback else { return }
+        // 听视频没有倍速入口：进入时回到 1×（记住原倍速），回到看视频时恢复，免得停在一个看不见也改不了的倍速上。
+        let rate: Float
+        if on { rateBeforeAudio = playback.rate; rate = 1 } else { rate = rateBeforeAudio ?? playback.rate; rateBeforeAudio = nil }
+        if on { playback.isFullscreen = false }       // 听视频没有全屏
         isAudioOnly = on
-        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: playback.rate)
+        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: rate)
     }
 
     func play(pageIndex index: Int, resumeAt: Double? = nil, keepPlaying: Bool? = nil, rate keepRate: Float? = nil) async {
@@ -130,9 +135,11 @@ final class VideoPageModel: ObservableObject {
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
             }
-            currentQuality = streams.payload.quality
             qualities = Self.qualityOptions(from: streams.payload)
-            if let stream = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality),
+            let chosen = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality)
+            // 实际播放的档位以选中的视频流为准：接口回报的 quality 可能不在可选列表里（如请求 4K 却只有 1080P），底栏会因此找不到名称。
+            currentQuality = chosen?.id ?? streams.payload.quality
+            if let stream = chosen,
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
                 aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
                 isPortraitVideo = h > w
@@ -143,6 +150,7 @@ final class VideoPageModel: ObservableObject {
                 : try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
             let wasFullscreen = playback?.isFullscreen ?? false
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
+            item.preferredForwardBufferDuration = 30      // 只往前缓冲约 30 秒，随播放往后推（默认策略会把低码率视频整个缓冲完）
             statusObserver = item.publisher(for: \.status).sink { [weak self] status in
                 guard status == .failed else { return }
                 Task { @MainActor in self?.errorMessage = item.error?.localizedDescription ?? "播放失败" }
@@ -497,7 +505,9 @@ struct VideoScreen: View {
             let paneW = side ? min(420, max(340, W * 0.32)) : 0
             let top = full ? 0 : safeTop
             let pw = full ? W : W - paneW
-            let ph = full ? H : pw / max(model.aspectRatio, 0.1)
+            // 听视频：播放器区域是方形（iPad 限制一个上限，免得把下面的内容挤没）。
+            let audioSide = UIDevice.current.userInterfaceIdiom == .pad ? min(pw, 560) : pw
+            let ph = full ? H : (model.isAudioOnly ? audioSide : pw / max(model.aspectRatio, 0.1))
             let phoneTabBar: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0
             let belowH = max(0, H - top - ph)
 
@@ -506,6 +516,11 @@ struct VideoScreen: View {
 
                 // 状态栏（刘海 / 灵动岛）那一条也涂黑：播放器顶在它的下沿。
                 Color.black.frame(width: pw, height: top + ph)
+
+                // 微光（参考 YouTube）：画面平均色，每 2 秒取一次，渐变过渡；顶部状态栏一条染色，并向下溢出到播放器下方。
+                if let playback = model.playback, !full, !model.isAudioOnly {
+                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph)
+                }
 
                 // 详情 / 评论：全屏时淡出。
                 Group {
@@ -540,10 +555,12 @@ struct VideoScreen: View {
                 .allowsHitTesting(!full)
 
                 // 播放器：位置和大小随全屏变化（动画）。
+                // 听视频：背景向上顶满到屏幕顶部（盖住状态栏那条黑），内容仍在状态栏下面。
+                let audioFill = model.isAudioOnly && !full
                 playerContent
-                    .frame(width: pw, height: ph)
+                    .frame(width: pw, height: ph + (audioFill ? top : 0))
                     .clipped()
-                    .offset(y: top)
+                    .offset(y: audioFill ? 0 : top)
 
                 // 操作反馈浮层（点赞 / 投币 / 收藏 / 三连）：屏幕居中液态玻璃卡片。
                 if let toastText {
@@ -561,6 +578,8 @@ struct VideoScreen: View {
                 }
             }
             .frame(width: W, height: H, alignment: .topLeading)
+            // 看视频 ⇄ 听视频：区域高度（16:9 ⇄ 方形）走弹簧。放在下面那个 transaction 的内侧，不会被"iPhone 不加布局动画"清掉。
+            .animation(PlayerHost.modeSpring, value: model.isAudioOnly)
             .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone && !model.isPortraitVideo { t.animation = nil } }
             .animation(UIDevice.current.userInterfaceIdiom == .pad || model.isPortraitVideo ? .easeInOut(duration: 0.35) : nil, value: full)
             .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
@@ -884,7 +903,7 @@ struct VideoScreen: View {
             Color.black
             if let playback = model.playback {
                 PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() },
-                           qualityMenu: qualityMenu, isAudioOnly: model.isAudioOnly,
+                           qualityMenu: qualityMenu, isAudioOnly: model.isAudioOnly, audioTopInset: model.isAudioOnly && !model.isFullscreen ? safeTop : 0,
                            coverURL: model.detail.flatMap { URL(string: $0.pic.hasPrefix("//") ? "https:\($0.pic)" : $0.pic.replacingOccurrences(of: "http://", with: "https://")) },
                            onToggleAudio: { Task { await model.setAudioOnly(!model.isAudioOnly) } })
             }
@@ -1022,29 +1041,35 @@ struct PlayerHost: View {
     let onBack: () -> Void
     var qualityMenu: AnyView?
     var isAudioOnly = false
+    var audioTopInset: CGFloat = 0
     var coverURL: URL?
     var onToggleAudio: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 看视频 ⇄ 听视频共用的弹簧（播放器区域高度与内容过渡同步）。
+    static let modeSpring = Animation.spring(response: 0.5, dampingFraction: 0.86)
 
     var body: some View {
         ZStack {
-            PlayerSurface(playback: playback, overlay: danmaku.canvas, attachesPiP: true)
             if isAudioOnly {
+                // 听视频：方形舞台 + 黑胶唱片；没有画面手势、清晰度 / 弹幕 / 倍速（见 `AudioPlayerView.swift`）。
+                AudioStage(playback: playback, coverURL: coverURL, isFullscreen: playback.isFullscreen, topInset: audioTopInset, onLeading: {
+                    if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
+                }, onToggleAudio: { onToggleAudio?() })
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+            } else {
                 ZStack {
-                    Color.black
-                    CachedImage(url: coverURL, placeholder: .black).blur(radius: 24).opacity(0.7)
-                    VStack {
-                        Spacer()
-                        Label("听视频模式", systemImage: "headphones").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 12).padding(.vertical, 6).background(.black.opacity(0.35), in: Capsule())
-                            .padding(.bottom, 64)
-                    }
+                    PlayerSurface(playback: playback, overlay: danmaku.canvas, attachesPiP: true)
+                    PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: playback.isFullscreen, onLeading: {
+                        if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
+                    }, qualityMenu: qualityMenu, isAudioOnly: false, onToggleAudio: onToggleAudio)
                 }
-                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
             }
-            PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: playback.isFullscreen, onLeading: {
-                if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
-            }, qualityMenu: qualityMenu, isAudioOnly: isAudioOnly, onToggleAudio: onToggleAudio)
         }
+        // 看视频 ⇄ 听视频：内容交叉过渡；播放器区域的高度变化（16:9 ⇄ 方形）在外层同一条弹簧上。
+        // 放在 `.sheet` 之前、`.animation` 在最内层，不受外层"iPhone 旋转时不加布局动画"的 transaction 影响。
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.modeSpring, value: isAudioOnly)
         .sheet(isPresented: $playback.isComposing) {
             DanmakuComposer(danmaku: danmaku, playback: playback)
         }
@@ -1061,6 +1086,14 @@ struct PlayerHost: View {
                     case "volume": playback.hud = PlayerHUD(kind: .volume(0.35))
                     default: playback.hud = PlayerHUD(kind: .seek(current: 83, total: 213, delta: 24))
                     }
+                }
+            }
+            // 调试：`-debugAudio` —— 6 秒后切到听视频，16 秒后切回（只触发一次）；`-debugAudioHold` 则不切回。
+            if ProcessInfo.processInfo.arguments.contains("-debugAudio"), !PlaybackState.debugAudioDone {
+                PlaybackState.debugAudioDone = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { onToggleAudio?() }
+                if !ProcessInfo.processInfo.arguments.contains("-debugAudioHold") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 16) { onToggleAudio?() }
                 }
             }
             // 调试：`-debugFullscreen` —— 播放 6 秒后进入全屏，14 秒后退出（只触发一次）。
@@ -1382,5 +1415,28 @@ private struct LikeTripleButton: View {
             }
         )
         .accessibilityLabel(isLiked ? "取消点赞，长按一键三连" : "点赞，长按一键三连")
+    }
+}
+
+
+/// 微光：只观察 `ambientColors`，不让整页跟着刷新。
+/// 状态栏那一条直接延续视频顶部一行的颜色（取自视频像素本身）；控制层出现时视频顶部被压暗，这一条同步压暗同样的程度，接缝不会露出来。
+private struct AmbientGlow: View {
+    @ObservedObject var playback: PlaybackState
+    let width: CGFloat, top: CGFloat, playerHeight: CGFloat
+
+    var body: some View {
+        let colors = playback.ambientColors
+        let dimmed = playback.controlsVisible || playback.isScrubbing
+        ZStack {
+            LinearGradient(colors: colors ?? [.black, .black, .black], startPoint: .leading, endPoint: .trailing)
+            PlayerTheme.scrimTop.opacity(dimmed ? 1 : 0)
+        }
+        .frame(width: width, height: top)
+        // 第一帧出来时淡入；之后每次取样的颜色变化也是渐变。
+        .opacity(colors == nil ? 0 : 1)
+        .animation(.easeInOut(duration: 0.8), value: colors)
+        .animation(.easeInOut(duration: 0.25), value: dimmed)
+        .allowsHitTesting(false)
     }
 }

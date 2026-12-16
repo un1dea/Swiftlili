@@ -43,6 +43,7 @@ final class LiveRoomModel: ObservableObject {
                 throw APIError.server(code: response.code, message: response.message)
             }
             self.info = info
+            LiveRoomEntryEndpoint.reportEntry(roomID: roomID)
             if info.uid > 0 {
                 Task { [weak self] in
                     let r = try? await APIClient.shared.send(LiveAnchorEndpoint(uid: info.uid))

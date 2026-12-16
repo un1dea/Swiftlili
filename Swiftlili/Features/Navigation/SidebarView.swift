@@ -30,7 +30,16 @@ struct SidebarView: View {
             ForEach(sections, id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.items) { item in
-                        Label(item.title, systemImage: item.symbol).tag(item)
+                        Label {
+                            Text(item.title)
+                        } icon: {
+                            if let icon = item.sidebarIcon {
+                                Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)
+                            } else {
+                                Image(systemName: item.symbol)
+                            }
+                        }
+                        .tag(item)
                     }
                 }
             }

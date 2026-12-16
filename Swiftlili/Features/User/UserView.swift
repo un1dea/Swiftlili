@@ -175,12 +175,10 @@ struct UserView: View {
     // MARK: - 资料块（两个标签共用）
 
     private var tabPicker: some View {
-        Picker("内容", selection: $model.tab) {
-            ForEach(UserViewModel.Tab.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: 180)
+        FullWidthSegmented(
+            options: UserViewModel.Tab.allCases.map { ($0.title, $0) },
+            selection: $model.tab)
+            .frame(width: 180, height: 28)
     }
 
     @ViewBuilder private var profileBlock: some View {

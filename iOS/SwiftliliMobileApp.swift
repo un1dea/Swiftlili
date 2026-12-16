@@ -10,11 +10,6 @@ struct SwiftliliMobileApp: App {
     init() {
         // 点播是"媒体播放"：即使静音开关打开也要出声，并允许画中画 / AirPlay。
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        // 分段控件选中态用哔哩哔哩粉（强调色），文字白色；拖动滑块时的变色由 `TrackingSegmentedControl` 处理。
-        let pink = UIColor(named: "AccentColor") ?? .systemPink
-        let segmented = UISegmentedControl.appearance()
-        segmented.selectedSegmentTintColor = pink
-        segmented.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
     }
 
     @MainActor static func applyAppearance(_ mode: MobileAppearance) {
@@ -26,13 +21,40 @@ struct SwiftliliMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(session)
-                .environmentObject(settings)
-                .task { await session.restore() }
-                // 外观：直接设窗口的 `overrideUserInterfaceStyle`，UIKit 承载的部分（列表、标签）也跟着变。
-                .onAppear { Self.applyAppearance(settings.appearance) }
-                .onChange(of: settings.appearance) { Self.applyAppearance($0) }
+            LaunchGate {
+                RootView()
+                    .environmentObject(session)
+                    .environmentObject(settings)
+                    .task { await session.restore() }
+                    // 外观：直接设窗口的 `overrideUserInterfaceStyle`，UIKit 承载的部分（列表、标签）也跟着变。
+                    .onAppear { Self.applyAppearance(settings.appearance) }
+                    .onChange(of: settings.appearance) { Self.applyAppearance($0) }
+            }
+        }
+    }
+}
+
+/// 启动页（`SplashView`）：粉底小电视动画，约 1.7 秒后淡出，露出下面的内容。
+/// 状态放在这个视图自己里（而不是 `App` 结构体的 @State），收起才可靠。
+private struct LaunchGate<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @State private var showSplash = true
+
+    var body: some View {
+        ZStack {
+            content()
+            if showSplash {
+                SplashView()
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+        }
+        .task {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-debugSplashHold") { return }   // 调试：一直停在启动页
+            #endif
+            try? await Task.sleep(nanoseconds: 1_700_000_000)
+            withAnimation(.easeInOut(duration: 0.4)) { showSplash = false }
         }
     }
 }
@@ -66,103 +88,31 @@ final class SessionModel: ObservableObject {
     }
 }
 
-/// 原生 `UISegmentedControl` 包装：保留 iOS 26 液态玻璃拖动特效，同时在手指按住拖动滑块期间
-/// 把选中项文字切为粉色（避免透明玻璃滑块经过时出现白底白字），松手落位后恢复粉底白字。
-struct BiliSegmentedPicker<Item: Hashable>: UIViewRepresentable {
+/// 分段选择器（不带分页内容）：和各页的标签切换器是同一个自绘组件 `TabSwitcher`（玻璃轨道 + 粉色胶囊滑块 + 弹簧），
+/// 项目里不再使用系统的 `UISegmentedControl` / `.pickerStyle(.segmented)`。
+struct BiliSegmentedPicker<Item: Hashable>: View {
     let items: [Item]
     let title: (Item) -> String
     @Binding var selection: Item
+    @StateObject private var progress: PagerProgress
 
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    init(items: [Item], title: @escaping (Item) -> String, selection: Binding<Item>) {
+        self.items = items
+        self.title = title
+        self._selection = selection
+        _progress = StateObject(wrappedValue: PagerProgress(CGFloat(items.firstIndex(of: selection.wrappedValue) ?? 0)))
+    }
 
-    func makeUIView(context: Context) -> TrackingSegmentedControl {
-        let control = TrackingSegmentedControl(items: items.map(title))
-        let pink = UIColor(named: "AccentColor") ?? .systemPink
-        control.selectedSegmentTintColor = pink
-        control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
-        if let idx = items.firstIndex(of: selection) {
-            control.selectedSegmentIndex = idx
+    var body: some View {
+        TabSwitcher(titles: items.map(title), progress: progress) { index in
+            if items.indices.contains(index), items[index] != selection { selection = items[index] }
         }
-        control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
-        return control
-    }
-
-    func updateUIView(_ control: TrackingSegmentedControl, context: Context) {
-        context.coordinator.parent = self
-        if let idx = items.firstIndex(of: selection), control.selectedSegmentIndex != idx {
-            control.selectedSegmentIndex = idx
+        .frame(height: TabSwitcherView.height)
+        // 外部改了选中项（不是点这个控件）：滑块也跟过去。
+        .onChange(of: selection) { value in
+            guard let index = items.firstIndex(of: value), abs(progress.value - CGFloat(index)) > 0.01 else { return }
+            progress.set(CGFloat(index), animated: true)
         }
-    }
-
-    final class Coordinator: NSObject {
-        var parent: BiliSegmentedPicker
-        init(parent: BiliSegmentedPicker) { self.parent = parent }
-
-        @objc func changed(_ sender: UISegmentedControl) {
-            let idx = sender.selectedSegmentIndex
-            guard parent.items.indices.contains(idx) else { return }
-            let chosen = parent.items[idx]
-            if parent.selection != chosen {
-                parent.selection = chosen
-            }
-        }
-    }
-}
-
-final class TrackingSegmentedControl: UISegmentedControl, UIGestureRecognizerDelegate {
-    private let accent = UIColor(named: "AccentColor") ?? .systemPink
-    private var startPoint: CGPoint = .zero
-    private var isDragging = false
-
-    override init(items: [Any]?) {
-        super.init(items: items)
-        installTouchObserver()
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        installTouchObserver()
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    private func installTouchObserver() {
-        let touch = UILongPressGestureRecognizer(target: self, action: #selector(handleTouch(_:)))
-        touch.minimumPressDuration = 0
-        touch.cancelsTouchesInView = false
-        touch.delaysTouchesBegan = false
-        touch.delaysTouchesEnded = false
-        touch.delegate = self
-        addGestureRecognizer(touch)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
-    }
-
-    @objc private func handleTouch(_ gr: UILongPressGestureRecognizer) {
-        let point = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            startPoint = point
-            isDragging = false
-        case .changed:
-            if !isDragging, abs(point.x - startPoint.x) > 4 {
-                isDragging = true
-                setDraggingAppearance(true)
-            }
-        case .ended, .cancelled, .failed:
-            if isDragging {
-                isDragging = false
-                setDraggingAppearance(false)
-            }
-        default:
-            break
-        }
-    }
-
-    private func setDraggingAppearance(_ dragging: Bool) {
-        setTitleTextAttributes([.foregroundColor: dragging ? accent : UIColor.white], for: .selected)
     }
 }
 

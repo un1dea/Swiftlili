@@ -64,7 +64,8 @@ struct LiveView: View {
 
     // MARK: 分区
 
-    /// 一级分区切换。选中态用系统强调色，不再硬编码品牌粉。
+    /// 一级分区切换。选中态用系统强调色；选中底色在各项之间滑动（和个人中心的分段控件同一种弹簧）。
+    @Namespace private var areaNS
     private var areaPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
@@ -76,7 +77,13 @@ struct LiveView: View {
                             .foregroundStyle(isSelected ? Color.white : Color.secondary)
                             .padding(.horizontal, 14)
                             .frame(height: 28)
-                            .background(isSelected ? Color.accentColor : Color.clear, in: Capsule())
+                            .background {
+                                if isSelected {
+                                    Capsule().fill(Color.accentColor)
+                                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                                        .matchedGeometryEffect(id: "area-pill", in: areaNS)
+                                }
+                            }
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -85,6 +92,7 @@ struct LiveView: View {
             }
             .padding(3)
             .background(Color.primary.opacity(0.06), in: Capsule())
+            .animation(.interpolatingSpring(stiffness: 420, damping: 30), value: model.area)
             .padding(.horizontal, VideoGridMetrics.horizontalInset)
             .padding(.top, 6)
         }

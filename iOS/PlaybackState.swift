@@ -13,10 +13,14 @@ final class PlaybackState: ObservableObject {
 
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
+    /// 当前位置所在缓冲段的结束秒（进度条上的缓冲条）。
+    @Published private(set) var bufferedTime: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
     @Published private(set) var rate: Float = 1
     @Published var controlsVisible = true
+    /// 画面顶部的氛围色（YouTube 式微光）：取视频画面最上面一条，左 / 中 / 右三段；0.5 秒一次，暂停时保持上一次。
+    @Published private(set) var ambientColors: [Color]?
     @Published private(set) var isScrubbing = false
     /// 手势提示（进度 / 亮度 / 音量）。
     @Published var hud: PlayerHUD?
@@ -44,6 +48,7 @@ final class PlaybackState: ObservableObject {
     var onFullscreenChange: ((Bool) -> Void)?
     #if DEBUG
     static var debugFullscreenDone = false
+    static var debugAudioDone = false
     #endif
     @Published private(set) var isPiPActive = false
 
@@ -59,6 +64,7 @@ final class PlaybackState: ObservableObject {
     private var lastNowPlayingPush: Double = -10
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var resignObserver: NSObjectProtocol?
+    private var ambientOutput: AVPlayerItemVideoOutput?
 
     init(player: AVPlayer, fallbackDuration: Double) {
         self.player = player
@@ -67,11 +73,24 @@ final class PlaybackState: ObservableObject {
         // 退到后台继续播放（音频照常，画中画才有画面）；否则系统会在 App 进后台时直接暂停。
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
 
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        ambientOutput = output
+        player.currentItem?.add(output)
+        Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.sampleAmbient() } }
+            .store(in: &cancellables)
+
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isScrubbing else { return }
                 let seconds = time.seconds
                 if seconds.isFinite { self.currentTime = seconds }
+                if let item = self.player.currentItem {
+                    let now = seconds.isFinite ? seconds : 0
+                    let end = item.loadedTimeRanges.map(\.timeRangeValue)
+                        .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }?.end.seconds ?? now
+                    if end.isFinite, abs(end - self.bufferedTime) > 0.3 || end < self.bufferedTime { self.bufferedTime = end }
+                }
                 if self.nowPlayingConfigured, abs(seconds - self.lastNowPlayingPush) >= 1 { self.pushNowPlayingProgress() }
             }
         }
@@ -97,6 +116,34 @@ final class PlaybackState: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// 取视频画面最上面 8% 的一条，左 / 中 / 右各算一个平均色（抽样几十个像素）。
+    /// 取的是视频本身的像素（不含控制层的压暗），所以和叠在画面上的 UI 无关。第一帧出来前不动，出来后立刻有值。
+    private func sampleAmbient() {
+        guard let output = ambientOutput, player.timeControlStatus == .playing || ambientColors == nil else { return }
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard w > 8, h > 8 else { return }
+        let rows = 4, cols = 8, segments = 3
+        var colors: [Color] = []
+        for seg in 0..<segments {
+            var r = 0.0, g = 0.0, b = 0.0, n = 0.0
+            for j in 0..<rows {
+                let y = min(h - 1, (j * 2 + 1) * (h * 8 / 100) / (rows * 2))
+                let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
+                for i in 0..<cols {
+                    let x = min(w - 1, (seg * cols + i) * w / (cols * segments) + w / (cols * segments * 2))
+                    b += Double(row[x * 4]); g += Double(row[x * 4 + 1]); r += Double(row[x * 4 + 2]); n += 1
+                }
+            }
+            colors.append(Color(.sRGB, red: r / n / 255, green: g / n / 255, blue: b / n / 255, opacity: 1))
+        }
+        ambientColors = colors
+    }
+
     func tearDown() {
         prerollTask?.cancel(); prerollTask = nil
         SystemVolume.release()
@@ -110,6 +157,7 @@ final class PlaybackState: ObservableObject {
         cancellables.removeAll()
         pipObservers.removeAll()
         pip = nil
+        ambientOutput = nil
     }
 
     // MARK: 播放操作

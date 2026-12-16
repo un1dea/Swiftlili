@@ -42,6 +42,11 @@ final class LibraryViewModel: ObservableObject {
     private var historyViewAt = 0
     private var historyBusiness = ""
     private var page = 0
+    /// 每次 `load` 自增。切换筛选 / 收藏夹会连续触发加载：上一次还在路上的请求回来时，
+    /// 发现代数变了就直接丢弃，否则它会把**旧筛选**的数据追加到新列表里（表现为闪烁、内容重叠）。
+    private var generation = 0
+    /// 新一轮加载拿到第一页时，先清空旧列表再放新数据（旧列表在此之前一直保留，避免整页闪成空白）。
+    private var replaceOnNextPage = false
 
     init(mode: Mode) { self.mode = mode }
 
@@ -56,30 +61,39 @@ final class LibraryViewModel: ObservableObject {
     var loadedUserID: AnyHashable?
 
     func load(user: AuthenticatedUser?) async {
-        guard !isLoading else { return }
+        generation += 1
+        let gen = generation
         resetPagination()
+        replaceOnNextPage = true
         isLoading = true; errorMessage = nil
-        defer { isLoading = false }
+        defer { if gen == generation { isLoading = false } }
         do {
             if mode == .favorites {
                 guard let user else { throw APIError.server(code: -1, message: "请先登录") }
                 if folders.isEmpty {
                     let response = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id))
+                    guard gen == generation else { return }
                     guard response.code == 0, let data = response.data else { throw APIError.server(code: response.code, message: response.message) }
                     folders = data.list ?? []; selectedFolderID = folders.first?.id
                 }
             }
-            try await fetchNextPage(user: user)
-        } catch { errorMessage = error.localizedDescription }
+            try await fetchNextPage(user: user, generation: gen)
+        } catch {
+            if gen == generation {
+                errorMessage = error.localizedDescription
+                if replaceOnNextPage { videos = []; replaceOnNextPage = false }
+            }
+        }
     }
 
     func loadMoreIfNeeded(current: Video? = nil, user: AuthenticatedUser?) async {
         if let current, current.id != videos.last?.id { return }
         guard !isLoading, hasMore else { return }
+        let gen = generation
         isLoading = true; errorMessage = nil
-        defer { isLoading = false }
-        do { try await fetchNextPage(user: user) }
-        catch { errorMessage = error.localizedDescription }
+        defer { if gen == generation { isLoading = false } }
+        do { try await fetchNextPage(user: user, generation: gen) }
+        catch { if gen == generation { errorMessage = error.localizedDescription } }
     }
 
     func remove(_ video: Video) {
@@ -96,7 +110,7 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    private func fetchNextPage(user: AuthenticatedUser?) async throws {
+    private func fetchNextPage(user: AuthenticatedUser?, generation gen: Int) async throws {
         switch mode {
         case .history:
             let oldMax = historyMax
@@ -108,6 +122,7 @@ final class LibraryViewModel: ObservableObject {
                 business: historyBusiness,
                 type: historyFilter.rawValue
             ))
+            guard gen == generation else { return }
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
@@ -122,6 +137,7 @@ final class LibraryViewModel: ObservableObject {
         case .watchLater:
             guard page == 0 else { hasMore = false; return }
             let response = try await APIClient.shared.send(WatchLaterEndpoint())
+            guard gen == generation else { return }
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
@@ -142,6 +158,7 @@ final class LibraryViewModel: ObservableObject {
                 folderID: selectedFolderID,
                 page: nextPage
             ))
+            guard gen == generation else { return }
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
@@ -158,7 +175,6 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func resetPagination() {
-        videos = []
         errorMessage = nil
         hasMore = true
         historyMax = 0
@@ -168,6 +184,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func appendUnique(_ newVideos: [Video]) {
+        if replaceOnNextPage { videos = []; replaceOnNextPage = false }
         var existing = Set(videos.map(\.id))
         videos.append(contentsOf: newVideos.filter { existing.insert($0.id).inserted })
     }

@@ -69,7 +69,15 @@ struct PlayerControlsView: View {
             Spacer(minLength: 0)
             DanmakuMenu(danmaku: danmaku)
             if let onToggleAudio {
-                roundButton(isAudioOnly ? "headphones.circle.fill" : "headphones", label: isAudioOnly ? "切回看视频" : "听视频", action: onToggleAudio)
+                // 自绘 SVG：两种状态同一轮廓、同一尺寸（描边 ↔ 耳罩实心），不再用两个尺寸不同的系统符号。
+                Button(action: onToggleAudio) {
+                    Image(isAudioOnly ? "IconHeadphonesFill" : "IconHeadphones")
+                        .renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(isAudioOnly ? "切回看视频" : "听视频")
             }
             if playback.isPiPSupported, !isAudioOnly {
                 roundButton(playback.isPiPActive ? "pip.exit" : "pip.enter", label: "画中画") { playback.togglePiP() }
@@ -230,6 +238,8 @@ private struct Scrubber: View {
             let fraction = CGFloat(min(max(value / duration, 0), 1))
             ZStack(alignment: .leading) {
                 Capsule().fill(PlayerTheme.track).frame(height: playback.isScrubbing ? 6 : 3)
+                Capsule().fill(Color.white.opacity(0.35))
+                    .frame(width: max(3, geo.size.width * CGFloat(min(max(playback.bufferedTime / duration, 0), 1))), height: playback.isScrubbing ? 6 : 3)
                 Capsule().fill(Color("AccentColor")).frame(width: max(3, geo.size.width * fraction), height: playback.isScrubbing ? 6 : 3)
                 Circle().fill(.white)
                     .frame(width: playback.isScrubbing ? 16 : 11, height: playback.isScrubbing ? 16 : 11)

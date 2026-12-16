@@ -31,6 +31,7 @@ final class AVPlayerCore {
     // MARK: 对外回调（与旧核心一致）
 
     var onStateChange: ((PlayerState) -> Void)?
+    var onBufferedChange: ((Double) -> Void)?       // 当前播放位置所在缓冲段的结束秒
     var onTimeChange: ((Double, Double) -> Void)?   // (当前秒, 总秒)
 
     private(set) var state: PlayerState = .idle {
@@ -325,6 +326,9 @@ final class AVPlayerCore {
         let current = time.seconds.isFinite ? max(0, time.seconds) : 0
         let total = item.duration.isNumeric && item.duration.seconds.isFinite ? item.duration.seconds : 0
         onTimeChange?(current, total)
+        let end = item.loadedTimeRanges.map(\.timeRangeValue)
+            .first { $0.start.seconds <= current + 0.5 && $0.end.seconds >= current }?.end.seconds ?? current
+        onBufferedChange?(end.isFinite ? end : current)
     }
 
     /// 全屏黑匣子日志用的一行描述。

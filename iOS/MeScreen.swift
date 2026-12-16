@@ -5,10 +5,18 @@ import SwiftliliKit
 struct MeScreen: View {
     @EnvironmentObject private var session: SessionModel
     @State private var showSettings = false
+    /// 调试：`-debugForceLogin` 即使已登录也显示登录页（不改动账号，只看界面）。
+    private static var debugForceLogin: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-debugForceLogin")
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         Group {
-            if let user = session.user {
+            if let user = session.user, !Self.debugForceLogin {
                 ProfileView(user: user, onSettings: { showSettings = true })
             } else if session.isRestoring {
                 ProfileSkeleton()
@@ -81,6 +89,53 @@ private final class MobileLibraryModel: ObservableObject {
     func ensureLoaded(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
         guard !loadedTabs.contains(tab), !loadingTabs.contains(tab) else { return }
         await reload(tab, user: user)
+    }
+
+    private var lastRefreshed: [MeLibraryTab: Date] = [:]
+
+    /// 进入某个标签：没加载过就正常加载；**再次进入**（第 2 次起）静默刷新——旧列表原样留在屏幕上，
+    /// 新数据回来后原地换：没有骨架、没有转圈、不回到顶部，也不丢掉已经翻出来的后续页。
+    func enter(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
+        guard !loadingTabs.contains(tab) else { return }
+        guard loadedTabs.contains(tab) else { await reload(tab, user: user); return }
+        if let last = lastRefreshed[tab], Date().timeIntervalSince(last) < 3 { return }
+        await silentRefresh(tab, user: user)
+    }
+
+    private func silentRefresh(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
+        lastRefreshed[tab] = Date()
+        switch tab {
+        case .history: await silentRefreshHistory()
+        case .watchLater, .favorites:
+            // 稍后再看 / 收藏夹：整页替换式刷新（reload 在 isRefresh 下本来就保留旧内容到新数据回来）。
+            await reload(tab, user: user, keepFolders: tab == .favorites, isRefresh: true)
+        }
+    }
+
+    /// 历史：只取第一页，和已有列表合并——新的第一页在前，旧列表里没出现在第一页的条目接在后面，
+    /// 翻页游标保持不变（已经翻出来的后续页、"加载更多"都不受影响）。
+    private func silentRefreshHistory() async {
+        let old = historyVideos
+        let cursor = (historyMax, historyViewAt, historyBusiness)
+        let hadMore = hasMoreTabs[.history] ?? true
+        guard !old.isEmpty else { return }
+        do {
+            historyMax = 0; historyViewAt = 0; historyBusiness = ""
+            try await fetchHistoryPage(replacing: false)
+            let fresh = silentHistoryPage
+            var seen = Set(fresh.map(\.id))
+            let merged = fresh + old.filter { seen.insert($0.id).inserted }
+            if old.count > fresh.count {
+                // 已经翻出了后续页：游标回到刷新前，"加载更多"接着原来的位置。
+                (historyMax, historyViewAt, historyBusiness) = cursor
+                hasMoreTabs[.history] = hadMore
+            }
+            if merged != old { historyVideos = merged }
+        } catch {
+            // 静默刷新失败就当什么也没发生：保留旧列表，不弹错误、不改游标。
+            (historyMax, historyViewAt, historyBusiness) = cursor
+            hasMoreTabs[.history] = hadMore
+        }
     }
 
     func selectHistoryFilter(_ filter: String, user: AuthenticatedUser) async {
@@ -173,7 +228,10 @@ private final class MobileLibraryModel: ObservableObject {
         }
     }
 
-    private func fetchHistoryPage() async throws {
+    /// 静默刷新取到的第一页（不直接写进 `historyVideos`，由调用方合并后一次性替换）。
+    private var silentHistoryPage: [Video] = []
+
+    private func fetchHistoryPage(replacing: Bool = true) async throws {
         let oldMax = historyMax, oldViewAt = historyViewAt, oldBiz = historyBusiness
         let resp = try await APIClient.shared.send(HistoryEndpoint(
             max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: historyFilter
@@ -210,10 +268,15 @@ private final class MobileLibraryModel: ObservableObject {
             else if item.progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(item.progress) / Double(item.duration)) }
             return video
         }
-        // 第一页（游标为空）整个替换；后续页追加。
-        if oldMax == 0, oldViewAt == 0, oldBiz.isEmpty { historyVideos = [] }
-        var known = Set(historyVideos.map(\.id))
-        historyVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
+        if replacing {
+            // 第一页（游标为空）整个替换；后续页追加。
+            if oldMax == 0, oldViewAt == 0, oldBiz.isEmpty { historyVideos = [] }
+            var known = Set(historyVideos.map(\.id))
+            historyVideos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
+        } else {
+            var known = Set<String>()
+            silentHistoryPage = mapped.filter { known.insert($0.id).inserted }
+        }
         historyMax = data.cursor.max
         historyViewAt = data.cursor.viewAt
         historyBusiness = data.cursor.business
@@ -299,10 +362,10 @@ private struct ProfileView: View {
         }
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
-        .task { await library.ensureLoaded(.history, user: user) }
+        .task { await library.enter(currentTab, user: user) }
         .onChange(of: tabIndex) { next in
             if let tab = MeLibraryTab(rawValue: next) {
-                Task { await library.ensureLoaded(tab, user: user) }
+                Task { await library.enter(tab, user: user) }
             }
         }
         .sheet(isPresented: $showFollowings) { FollowingsScreen(mid: user.id) }
@@ -329,11 +392,19 @@ private struct ProfileView: View {
             if isLoadingMore { return .loading }
             return hasMore ? .none : .end("没有更多了")
         }()
-        let strip: AnyView? = tab == .favorites && !library.folders.isEmpty ? AnyView(folderStrip)
+        // 收藏夹下拉在文件夹列表回来之前用骨架占位（不然列表头从无到有，整个列表会被顶下去一截）。
+        var favoritesPending = tab == .favorites && library.folders.isEmpty
+            && (isLoading || (!library.loadedTabs.contains(tab) && error == nil))
+        #if DEBUG
+        // 调试：`-debugFavSkeleton` 让收藏页一直停在"文件夹还没回来"的状态，用来看骨架。
+        if tab == .favorites, ProcessInfo.processInfo.arguments.contains("-debugFavSkeleton") { favoritesPending = true }
+        #endif
+        let strip: AnyView? = tab == .favorites
+            ? (!library.folders.isEmpty ? AnyView(folderStrip) : (favoritesPending ? AnyView(folderStripSkeleton) : nil))
             : (tab == .history ? AnyView(historyFilterStrip) : nil)
         return VideoCollection(
             videos: videos,
-            topInset: UIDevice.current.userInterfaceIdiom == .pad ? 60 + SafeInsets.top : (strip == nil ? 98 : 96) + SafeInsets.top,
+            topInset: UIDevice.current.userInterfaceIdiom == .pad ? 60 + SafeInsets.top : (strip == nil ? 98 : Self.stripTopInset) + SafeInsets.top,
             header: strip,
             headerHeight: strip == nil ? nil : Self.listHeaderHeight,
             footer: footer,
@@ -437,6 +508,9 @@ private struct ProfileView: View {
     }
 
     static let listHeaderHeight: CGFloat = 29
+    /// 列表头文字上方（到标签切换器）的空隙要和文字下方（到第一行封面）一样大：
+    /// 下方 ≈ 24pt、上方原本 ≈ 12pt，所以整体下移 12pt（列表头和封面一起下移，下方空隙不变）。
+    static let stripTopInset: CGFloat = 96 + 12
 
     private var historyFilterStrip: some View {
         let options = [("all", "全部"), ("archive", "视频"), ("live", "直播")]
@@ -444,6 +518,17 @@ private struct ProfileView: View {
         return listHeader(caption: "观看记录", current: current, options: options, selected: library.historyFilter) { value in
             Task { await library.selectHistoryFilter(value, user: user) }
         }
+    }
+
+    /// 收藏夹下拉的骨架：左边说明文字照常显示，右边用灰块占住下拉按钮的位置（尺寸与真实按钮一致）。
+    private var folderStripSkeleton: some View {
+        HStack(spacing: 8) {
+            Text("收藏夹").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 8)
+            SkeletonBar(width: 118, height: 18, radius: 6).skeleton().frame(height: 36)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.listHeaderHeight, alignment: .top)
     }
 
     private var folderStrip: some View {
@@ -486,19 +571,21 @@ private struct LoginScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                Text("登录哔哩哔哩").font(.title2.weight(.semibold)).padding(.top, 24)
+            VStack(alignment: .leading, spacing: 20) {
                 // 扫码要用"另一台设备"的哔哩哔哩 App 扫：手机本机用不上，只在 iPad 上提供。
                 if sizeClass == .regular {
                     BiliSegmentedPicker(items: Mode.allCases, title: \.rawValue, selection: $mode)
                         .frame(height: 32)
                 }
                 switch mode {
-                case .sms: smsForm
-                case .qr: qrCode
+                case .sms: SMSLoginFlow(sms: sms) { session.user = $0 }
+                case .qr:
+                    Text("登录哔哩哔哩").font(.title2.weight(.semibold)).frame(maxWidth: .infinity).padding(.top, 24)
+                    qrCode.frame(maxWidth: .infinity)
                 }
             }
             .padding(.horizontal, 24)
+            .padding(.top, 8)
             .frame(maxWidth: 440)
             .frame(maxWidth: .infinity)
         }
@@ -519,62 +606,6 @@ private struct LoginScreen: View {
                 }
                 .presentationDetents([.large])
             }
-        }
-    }
-
-    private var smsForm: some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Menu {
-                        ForEach(SMSLoginViewModel.countryCodes, id: \.code) { item in
-                            Button {
-                                sms.cid = item.code
-                            } label: {
-                                if sms.cid == item.code {
-                                    Label("\(item.name)  +\(item.code)", systemImage: "checkmark")
-                                } else {
-                                    Text("\(item.name)  +\(item.code)")
-                                }
-                            }
-                        }
-                    } label: {
-                        Text("+\(sms.cid)").monospacedDigit()
-                    }
-                    Divider().frame(height: 18)
-                    TextField("手机号", text: $sms.phone)
-                        .keyboardType(.numberPad).textContentType(.telephoneNumber)
-                        .onChange(of: sms.phone) { sms.phone = String($0.filter(\.isNumber).prefix(15)) }
-                }
-                .padding(.horizontal, 14).frame(height: 48)
-                Divider()
-                HStack(spacing: 10) {
-                    TextField("验证码", text: $sms.code)
-                        .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        .onChange(of: sms.code) { sms.code = String($0.filter(\.isNumber).prefix(6)) }
-                    Button(sms.countdown > 0 ? "\(sms.countdown) 秒后重发" : "获取验证码") { sms.requestCode() }
-                        .disabled(!sms.canRequestCode).monospacedDigit()
-                }
-                .padding(.horizontal, 14).frame(height: 48)
-            }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            Button {
-                sms.login { session.user = $0 }
-            } label: {
-                HStack(spacing: 6) {
-                    if sms.isBusy { ProgressView().tint(.white) }
-                    Text("登录 / 注册").frame(maxWidth: .infinity)
-                }
-                .padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large)
-            .disabled(!sms.canLogin)
-
-            Text(sms.message ?? " ")
-                .font(.callout).foregroundStyle(sms.messageIsError ? Color.red : .secondary)
-                .multilineTextAlignment(.center)
-            Text("未注册的手机号验证后将自动创建账号").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -607,5 +638,212 @@ private struct LoginScreen: View {
         guard let output = filter.outputImage,
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+
+// MARK: - 短信登录：两步（手机号 → 验证码）
+
+/// 步骤切换的整屏位移：前进时新页从右侧滑入、旧页向左滑出，返回时反向；键盘全程不收起。
+private struct StepShift: ViewModifier {
+    let x: CGFloat
+    let opacity: Double
+    func body(content: Content) -> some View { content.offset(x: x).opacity(opacity) }
+}
+
+private struct Shake: GeometryEffect {
+    var shakes: CGFloat
+    var animatableData: CGFloat { get { shakes } set { shakes = newValue } }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(shakes * .pi * 4), y: 0))
+    }
+}
+
+private struct SMSLoginFlow: View {
+    @ObservedObject var sms: SMSLoginViewModel
+    let onSuccess: (AuthenticatedUser) -> Void
+
+    private enum Field { case phone, code }
+    @FocusState private var focus: Field?
+    @State private var forward = true
+    @State private var shakes: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var step: Int { sms.codeSent ? 1 : 0 }
+    /// 推入式换页：新页从边缘整屏滑入、旧页整屏滑出（不淡入淡出），返回时方向相反。
+    private var transition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let d = UIScreen.main.bounds.width
+        return .asymmetric(
+            insertion: .modifier(active: StepShift(x: forward ? d : -d, opacity: 1), identity: StepShift(x: 0, opacity: 1)),
+            removal: .modifier(active: StepShift(x: forward ? -d : d, opacity: 1), identity: StepShift(x: 0, opacity: 1)))
+    }
+    private var maskedPhone: String {
+        let p = sms.phone
+        guard p.count > 7 else { return p }
+        return String(p.prefix(3)) + String(repeating: "•", count: p.count - 7) + String(p.suffix(4))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if step == 0 { phoneStep.transition(transition) } else { codeStep.transition(transition) }
+        }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.9), value: step)
+        .onAppear {
+            if step == 0 { focus = .phone }
+            #if DEBUG
+            // 调试：`-debugSMSFlow` —— 预填手机号，3 秒后进验证码页，6 秒后返回（验证转场动画，不走真实发短信）。
+            if ProcessInfo.processInfo.arguments.contains("-debugSMSFlow") {
+                sms.phone = "13812345678"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { sms.codeSent = true }
+                if !ProcessInfo.processInfo.arguments.contains("-debugSMSHold") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { forward = false; sms.backToPhone() }
+                }
+            }
+            #endif
+        }
+        .onChange(of: sms.codeSent) { sent in
+            focus = sent ? .code : .phone
+            // 方向要在换页那一帧之前定好：前进是默认值，返回键里先置 false，这里等动画结束再复位。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { forward = true }
+        }
+        .onChange(of: sms.message) { _ in
+            // 验证码错了：清空、抖一下、重新聚焦，随时可以再输。
+            guard step == 1, sms.messageIsError, sms.message != nil else { return }
+            sms.code = ""
+            withAnimation(.linear(duration: 0.4)) { shakes += 1 }
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            focus = .code
+        }
+        .overlay(alignment: .topLeading) {
+            if step == 1 {
+                Button {
+                    forward = false
+                    sms.backToPhone()
+                } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("修改手机号")
+                .offset(x: -12, y: -4)           // 占用每页顶部预留的一行（见 headerRow），不会压到 iPad 上的模式切换器
+                .transition(.opacity)
+            }
+        }
+    }
+
+    // 第一步：只问手机号。
+    /// 每页顶部预留一行给返回键：两页标题位置一致，也不会和 iPad 上方的模式切换器重叠。
+    private var headerRow: some View { Color.clear.frame(height: 36) }
+
+    private var phoneStep: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            headerRow
+            VStack(alignment: .leading, spacing: 8) {
+                Text("登录哔哩哔哩").font(.largeTitle.weight(.bold))
+                Text("输入手机号，我们会发送一条验证码。未注册的手机号验证后将自动创建账号。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(SMSLoginViewModel.countryCodes, id: \.code) { item in
+                        Button {
+                            sms.cid = item.code
+                        } label: {
+                            if sms.cid == item.code {
+                                Label("\(item.name)  +\(item.code)", systemImage: "checkmark")
+                            } else {
+                                Text("\(item.name)  +\(item.code)")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("+\(sms.cid)").monospacedDigit()
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                Divider().frame(height: 22)
+                TextField("手机号", text: $sms.phone)
+                    .font(.title3).monospacedDigit()
+                    .keyboardType(.numberPad).textContentType(.telephoneNumber)
+                    .focused($focus, equals: .phone)
+                    .onChange(of: sms.phone) { sms.phone = String($0.filter(\.isNumber).prefix(15)) }
+            }
+            .padding(.horizontal, 16).frame(height: 56)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            Button { sms.requestCode() } label: {
+                HStack(spacing: 8) {
+                    if sms.isBusy { ProgressView().tint(.white) }
+                    Text("获取验证码").frame(maxWidth: .infinity)
+                }
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(!sms.canRequestCode)
+
+            if sms.messageIsError, let message = sms.message {
+                Text(message).font(.callout).foregroundStyle(.red)
+            }
+        }
+    }
+
+    // 第二步：只输入验证码；输满 6 位自动提交。
+    private var codeStep: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            headerRow
+            VStack(alignment: .leading, spacing: 8) {
+                Text("输入验证码").font(.largeTitle.weight(.bold))
+                Text("已发送至 +\(sms.cid) \(maskedPhone)").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ZStack {
+                // 真实输入框藏在格子下面：保留系统数字键盘、短信自动填充（oneTimeCode）与粘贴。
+                TextField("", text: $sms.code)
+                    .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    .focused($focus, equals: .code)
+                    .foregroundStyle(.clear).tint(.clear)
+                    .onChange(of: sms.code) { value in
+                        let digits = String(value.filter(\.isNumber).prefix(6))
+                        if digits != value { sms.code = digits }
+                        if digits.count == 6, !sms.isBusy { sms.login(onSuccess: onSuccess) }
+                    }
+                    .accessibilityLabel("验证码")
+                codeBoxes.allowsHitTesting(false)
+            }
+            .frame(height: 58)
+            .contentShape(Rectangle())
+            .onTapGesture { focus = .code }
+            .modifier(Shake(shakes: shakes))
+
+            HStack(spacing: 8) {
+                if sms.isBusy { ProgressView() }
+                if sms.messageIsError, let message = sms.message {
+                    Text(message).font(.callout).foregroundStyle(.red)
+                } else if sms.isBusy {
+                    Text("正在登录…").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button(sms.countdown > 0 ? "\(sms.countdown) 秒后可重新获取" : "重新获取验证码") { sms.requestCode() }
+                    .font(.callout).monospacedDigit()
+                    .disabled(!sms.canRequestCode)
+            }
+        }
+    }
+
+    private var codeBoxes: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<6, id: \.self) { i in
+                let chars = Array(sms.code)
+                let active = focus == .code && i == min(chars.count, 5)
+                Text(i < chars.count ? String(chars[i]) : "")
+                    .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .frame(maxWidth: .infinity).frame(height: 58)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(active ? Color.accentColor : .clear, lineWidth: 2))
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: sms.code)
     }
 }

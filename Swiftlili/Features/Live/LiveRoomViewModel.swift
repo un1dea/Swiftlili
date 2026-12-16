@@ -39,6 +39,7 @@ final class LiveRoomViewModel: ObservableObject {
                 throw APIError.server(code: infoResponse.code, message: infoResponse.message)
             }
             self.info = info
+            LiveRoomEntryEndpoint.reportEntry(roomID: roomID)
 
             // 主播资料不影响看直播，失败就不显示。
             if info.uid > 0 {

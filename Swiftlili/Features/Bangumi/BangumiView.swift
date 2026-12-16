@@ -272,6 +272,7 @@ private struct BangumiTimelineTab: View {
 
     private static let weekdays = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
+    @Namespace private var dayNS
     private var day: BangumiTimelineDay? { model.days.first { $0.id == model.selectedDayID } }
 
     var body: some View {
@@ -288,14 +289,22 @@ private struct BangumiTimelineTab: View {
                             }
                             .foregroundStyle(selected ? Color.white : Color.primary)
                             .frame(width: 62, height: 44)
-                            .background(selected ? Color.accentColor : Color.primary.opacity(0.07),
-                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.07))
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor)
+                                            .matchedGeometryEffect(id: "day-pill", in: dayNS)
+                                    }
+                                }
+                            }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).pointerCursor()
                     }
                 }
                 .padding(.horizontal, BangumiLayout.inset)
+                .animation(.interpolatingSpring(stiffness: 420, damping: 30), value: model.selectedDayID)
             }
             if let day, !day.episodes.isEmpty {
                 LazyVStack(spacing: 0) {

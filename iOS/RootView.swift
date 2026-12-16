@@ -13,13 +13,14 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .me: "我的"
         }
     }
-    var symbol: String {
+    /// 与 macOS 侧栏共用同一套自绘 SVG（Assets 里的 Sidebar*）。
+    var icon: String {
         switch self {
-        case .home: "house"
-        case .popular: "flame"
-        case .bangumi: "play.square.stack"
-        case .dynamic: "rectangle.stack"
-        case .me: "person.crop.circle"
+        case .home: "SidebarHome"
+        case .popular: "SidebarPopular"
+        case .bangumi: "SidebarBangumi"
+        case .dynamic: "SidebarDynamic"
+        case .me: "SidebarProfile"
         }
     }
 }
@@ -67,7 +68,7 @@ struct RootView: View {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in
                     SectionScreen(section: section)
-                        .tabItem { Label(section.title, systemImage: section.symbol) }
+                        .tabItem { Label(section.title, image: section.icon) }
                         .tag(section)
                 }
             }
@@ -154,7 +155,7 @@ struct PadRoot: View {
                             if portrait { setVisibilityProgrammatically(.detailOnly) }     // 竖屏下选完栏目就把浮着的侧栏收回去
                         }
                     )) { section in
-                        Label(section.title, systemImage: section.symbol).tag(section)
+                        Label(section.title, image: section.icon).tag(section)
                     }
                     .navigationBarTitleDisplayMode(.inline)
                     // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。

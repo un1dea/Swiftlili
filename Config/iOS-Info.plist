@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- 启动画面底色与 App 内启动页（SplashView）一致，两者无缝衔接。 -->
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 	<!-- 点播走本机 HLS 桥（http://127.0.0.1），只放行本地网络，不放开其它明文请求。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

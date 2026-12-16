@@ -272,7 +272,8 @@ struct PlayerScrubber: View {
             let w = proxy.size.width
             let h: CGFloat = (isHovering || isScrubbing) ? 6 : 4
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.28)).frame(height: h)
+                Capsule().fill(Color.white.opacity(0.2)).frame(height: h)
+                Capsule().fill(Color.white.opacity(0.28)).frame(width: max(0, w * min(1, max(0, clock.bufferedSeconds / duration))), height: h)
                 Capsule().fill(Color.white).frame(width: max(0, w * fraction), height: h)
                 if isHovering || isScrubbing {
                     Circle().fill(Color.white).frame(width: 13, height: 13)
@@ -334,11 +335,10 @@ struct DanmakuSettingsPopover: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("弹幕形式").font(.system(size: 12, weight: .semibold))
-                Picker("弹幕形式", selection: Binding(get: { controller.flowingDanmaku }, set: { controller.flowingDanmaku = $0 })) {
-                    Text("正常").tag(true)
-                    Text("简洁").tag(false)
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                FullWidthSegmented(
+                    options: [("正常", true), ("简洁", false)],
+                    selection: Binding(get: { controller.flowingDanmaku }, set: { controller.flowingDanmaku = $0 }),
+                    height: 24, fontSize: 12)
                 Text(controller.flowingDanmaku ? "弹幕从右向左滚动，顶部和底部有固定弹幕。"
                                                : "只在画面右侧显示最近几条，安静不遮挡。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -350,20 +350,20 @@ struct DanmakuSettingsPopover: View {
             }
             if controller.flowingDanmaku {
                 row("显示区域") {
-                    Picker("显示区域", selection: $settings.danmakuArea) {
-                        Text("1/4").tag(0.25); Text("半屏").tag(0.5); Text("3/4").tag(0.75); Text("全屏").tag(1.0)
-                    }.pickerStyle(.segmented).labelsHidden()
+                    FullWidthSegmented(
+                        options: [("1/4", 0.25), ("半屏", 0.5), ("3/4", 0.75), ("全屏", 1.0)],
+                        selection: $settings.danmakuArea, height: 24, fontSize: 12)
                 }
                 row("滚动速度") {
-                    Picker("滚动速度", selection: $settings.danmakuSpeed) {
-                        Text("慢").tag(0.75); Text("标准").tag(1.0); Text("快").tag(1.5)
-                    }.pickerStyle(.segmented).labelsHidden()
+                    FullWidthSegmented(
+                        options: [("慢", 0.75), ("标准", 1.0), ("快", 1.5)],
+                        selection: $settings.danmakuSpeed, height: 24, fontSize: 12)
                 }
             }
             row("字号") {
-                Picker("字号", selection: $settings.danmakuFontScale) {
-                    Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
-                }.pickerStyle(.segmented).labelsHidden()
+                FullWidthSegmented(
+                    options: [("小", 0.8), ("标准", 1.0), ("大", 1.25)],
+                    selection: $settings.danmakuFontScale, height: 24, fontSize: 12)
             }
         }
         .padding(16)

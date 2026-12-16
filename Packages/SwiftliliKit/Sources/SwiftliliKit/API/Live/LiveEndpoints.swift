@@ -291,3 +291,36 @@ public struct LivePlayInfoEndpoint: BiliEndpoint {
     }
     public init(roomID: Int64, qn: Int) { self.roomID = roomID; self.qn = qn }
 }
+
+/// 进入直播间的上报（网页端进房时调用）。B 站的「历史记录 › 直播」就是靠它生成的，
+/// 不调它，看直播不会留下任何历史。需要登录（`bili_jct`），没有就什么都不做。
+public struct LiveRoomEntryEndpoint: BiliEndpoint {
+    public typealias Response = HeartbeatResponse
+    public let roomID: Int64
+    public let csrf: String
+    public let host = "api.live.bilibili.com"
+    public let path = "/xlive/web-room/v1/index/roomEntryAction"
+    public let method: HTTPMethod = .post
+    public var bodyItems: [URLQueryItem] {
+        [
+            .init(name: "room_id", value: String(roomID)),
+            .init(name: "platform", value: "pc_link"),
+            .init(name: "csrf_token", value: csrf),
+            .init(name: "csrf", value: csrf),
+            .init(name: "visit_id", value: "")
+        ]
+    }
+    public init(roomID: Int64, csrf: String) { self.roomID = roomID; self.csrf = csrf }
+
+    /// 读 Cookie 里的 `bili_jct`，未登录返回 nil。
+    public static func reportEntry(roomID: Int64) {
+        guard let csrf = HTTPCookieStorage.shared.cookies?
+            .first(where: { $0.name == "bili_jct" && $0.domain.hasSuffix("bilibili.com") })?.value else { return }
+        Task {
+            let r = try? await APIClient.shared.send(LiveRoomEntryEndpoint(roomID: roomID, csrf: csrf))
+            #if DEBUG
+            print("[liveEntry] room=\(roomID) code=\(r?.code ?? -999) msg=\(r?.message ?? "nil")")
+            #endif
+        }
+    }
+}

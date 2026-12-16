@@ -48,12 +48,29 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .dynamic: "bolt.horizontal"
         case .live: "dot.radiowaves.left.and.right"
         case .liveRoom: "play.tv"
-        case .bangumi, .bangumiDetail: "play.square.stack"
+        case .bangumi, .bangumiDetail: "tv"
         case .watchLater: "clock"
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
         case .following: "person.2"
         case .profile: "person.crop.circle"
+        }
+    }
+
+    /// 侧栏用的自绘 SVG 图标（Assets 里的 Sidebar*），统一 24 格、1.7 线宽、圆头圆角。
+    var sidebarIcon: String? {
+        switch self {
+        case .home: "SidebarHome"
+        case .popular: "SidebarPopular"
+        case .dynamic: "SidebarDynamic"
+        case .live: "SidebarLive"
+        case .bangumi: "SidebarBangumi"
+        case .profile: "SidebarProfile"
+        case .watchLater: "SidebarWatchLater"
+        case .favorites: "SidebarFavorites"
+        case .history: "SidebarHistory"
+        case .following: "SidebarFollowing"
+        default: nil
         }
     }
 

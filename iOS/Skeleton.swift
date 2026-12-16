@@ -248,7 +248,7 @@ final class SkeletonCardCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = contentView.bounds.width
-        let coverH = w * 9 / 16
+        let coverH = w * MobileCoverAspect.current.heightRatio      // 跟随设置里的封面比例
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
         var y = coverH + 12
         line1.frame = CGRect(x: 1, y: y, width: w - 2, height: 14); y += 20

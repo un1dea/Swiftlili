@@ -98,6 +98,9 @@ final class PlayerHoldGestureView: NSView {
     private var pendingSingleTap: DispatchWorkItem?
     private var isPressed = false
     private var didBoost = false
+    /// 本次按下是否进过加速档（即使加速档中途被打断也保持为真）。
+    /// 松手时据此决定要不要当单击：进过加速档的按下，松手绝不能触发暂停。
+    private var holdConsumedPress = false
 
     /// 这个覆盖层只处理鼠标，不需要自己画任何东西，也绝不能挡住键盘焦点。
     override var acceptsFirstResponder: Bool { false }
@@ -119,6 +122,7 @@ final class PlayerHoldGestureView: NSView {
         }
         isPressed = true
         didBoost = false
+        holdConsumedPress = false
         scheduleHoldTimer()
         onHoldBegan()
     }
@@ -128,8 +132,9 @@ final class PlayerHoldGestureView: NSView {
             super.mouseUp(with: event)
             return
         }
-        let wasBoosting = didBoost
+        let wasBoosting = didBoost || holdConsumedPress
         endHold()
+        holdConsumedPress = false
         if !wasBoosting { registerTap() }
     }
 
@@ -223,6 +228,7 @@ final class PlayerHoldGestureView: NSView {
         let timer = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in
             guard let self, self.isPressed, !self.didBoost else { return }
             self.didBoost = true
+            self.holdConsumedPress = true
             PlaybackTrace.log("hold -> 进入加速档")
             self.onHoldRecognized()
         }

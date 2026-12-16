@@ -29,6 +29,7 @@ final class VideoCardView: NSView {
 
     private(set) var videoID: String?
     private var imageTask: Task<Void, Never>?
+    private var configuredAt: CFTimeInterval = 0
     private(set) var isHovered = false
     private var title = "", creator = "", stats = "", duration = ""
     private var titleLines: CGFloat = 2
@@ -138,7 +139,11 @@ final class VideoCardView: NSView {
         title = video.title; creator = video.creator
         stats = video.statsLine; duration = video.duration
         measuredWidth = -1
-        setImage(nil, animated: false)
+        configuredAt = CACurrentMediaTime()
+        // 封面已在内存缓存里：和标题同一帧直接换上，不经过「空白 → 淡入」，
+        // 否则切换列表时每张卡片都会闪一下灰底再淡入（旧封面还会叠在上面）。
+        let cached = video.thumbnailURL.flatMap { ImageRepository.shared.cachedImage(for: $0, maximumPixelSize: 720) }
+        setImage(cached?.cgImage(forProposedRect: nil, context: nil, hints: nil), animated: false)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         titleLayer.string = title; creatorLayer.string = creator
@@ -157,14 +162,19 @@ final class VideoCardView: NSView {
         needsLayout = true
 
         imageTask?.cancel()
-        guard let url = video.thumbnailURL else { return }
+        guard let url = video.thumbnailURL, cached == nil else { return }
         let id = video.id
         imageTask = Task { [weak self] in
             // 取到封面时已不是同一张卡片（被复用了）就丢掉。
             guard let image = try? await ImageRepository.shared.image(for: url, maximumPixelSize: 720),
                   !Task.isCancelled, let self, self.videoID == id,
                   let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-            self.setImage(cg, animated: true)
+            // 命中内存缓存时封面几乎立刻就到：这时候**不能**做淡入。
+            // CATransition 取的是“上一次已渲染的画面”，而此刻上一张卡片的旧封面还在屏上
+            // （刚设的 nil 还没来得及提交渲染），淡入就会变成「旧封面 → 新封面」的叠影。
+            // 只有真的等了网络（空白已经渲染出来）才淡入。
+            let waited = CACurrentMediaTime() - self.configuredAt
+            self.setImage(cg, animated: waited > 0.06)
         }
     }
 
@@ -178,6 +188,7 @@ final class VideoCardView: NSView {
     }
 
     private func setImage(_ image: CGImage?, animated: Bool) {
+        imageLayer.removeAnimation(forKey: "fade")
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let fade = CATransition()
             fade.type = .fade
