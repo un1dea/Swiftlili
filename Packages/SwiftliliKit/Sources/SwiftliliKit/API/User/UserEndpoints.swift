@@ -218,6 +218,12 @@ public struct UserProfile: Decodable, Sendable {
             title = (try? c.decode(String.self, forKey: .title)) ?? ""
         }
         private enum CodingKeys: String, CodingKey { case role, title }
+        public init(role: Int, title: String) { self.role = role; self.title = title }
+    }
+
+    public init(mid: Int64, name: String, face: String, sign: String, level: Int, official: Official?) {
+        self.mid = mid; self.name = name; self.face = face; self.sign = sign
+        self.level = level; self.official = official; self.liveRoom = nil
     }
 
     public let mid: Int64
@@ -260,7 +266,14 @@ public struct UserProfile: Decodable, Sendable {
 }
 
 public struct UserVideosPayload: Decodable, Sendable {
-    public struct List: Decodable, Sendable { public let vlist: [UserVideo] }
+    public struct List: Decodable, Sendable {
+        public let vlist: [UserVideo]
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            vlist = (try? c.decode([UserVideo].self, forKey: .vlist)) ?? []
+        }
+        private enum CodingKeys: String, CodingKey { case vlist }
+    }
     /// 分页信息。`count` 是投稿总数，用它判断"还有没有下一页"比猜页大小可靠。
     public struct Page: Decodable, Sendable {
         public let count: Int
@@ -287,6 +300,19 @@ public struct UserVideo: Decodable, Sendable {
         case bvid, title, pic, length, play, created, comment
         case videoReview = "video_review"
     }
+
+    /// 宽松解码：个别字段缺失 / 类型不对（如播放数是 "--"）不该让整页列表读取失败。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bvid = try c.decode(String.self, forKey: .bvid)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        pic = (try? c.decode(String.self, forKey: .pic)) ?? ""
+        length = (try? c.decode(String.self, forKey: .length)) ?? ""
+        play = (try? c.decode(Int.self, forKey: .play)) ?? 0
+        created = (try? c.decode(Int.self, forKey: .created)) ?? 0
+        comment = try? c.decodeIfPresent(Int.self, forKey: .comment)
+        videoReview = try? c.decodeIfPresent(Int.self, forKey: .videoReview)
+    }
 }
 
 public struct FollowingsPayload: Decodable, Sendable {
@@ -300,4 +326,32 @@ public struct FollowingUser: Decodable, Sendable, Identifiable {
     public let face: String
     public let sign: String
     public var id: Int64 { mid }
+}
+
+/// 名片接口：**匿名可用**（`acc/info` 没登录会被风控拦掉，拿不到昵称头像）。
+/// 只用来在 `acc/info` 失败时兜底出昵称 / 头像 / 签名 / 等级 / 认证。
+public struct UserCardEndpoint: BiliEndpoint {
+    public typealias Response = BiliEnvelope<UserCardPayload>
+    public let mid: Int64
+    public let host = "api.bilibili.com"
+    public let path = "/x/web-interface/card"
+    public var queryItems: [URLQueryItem] { [.init(name: "mid", value: String(mid))] }
+    public init(mid: Int64) { self.mid = mid }
+}
+
+public struct UserCardPayload: Decodable, Sendable {
+    struct Card: Decodable {
+        struct Level: Decodable { let current_level: Int? }
+        let name: String
+        let face: String
+        let sign: String?
+        let level_info: Level?
+        let Official: UserProfile.Official?
+    }
+    let card: Card
+
+    public func profile(mid: Int64) -> UserProfile {
+        UserProfile(mid: mid, name: card.name, face: card.face, sign: card.sign ?? "",
+                    level: card.level_info?.current_level ?? 0, official: card.Official)
+    }
 }

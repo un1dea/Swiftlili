@@ -381,8 +381,11 @@ final class PlaybackController: NSObject, ObservableObject {
 
         // seek 也有落地时间：等位置追上目标就收起遮罩，另设兜底超时。
         let generation = playbackSeekGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        // 位置追上目标（applyProgress 清 seekSettle）或超时后才收起，中途不收，避免"闪一下又出现"。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
             guard let self, self.playbackSeekGeneration == generation else { return }
+            self.seekSettle = nil
+            if case .buffering = Self.core.state { return }
             self.isLoadingVideo = false
         }
     }
@@ -645,15 +648,20 @@ final class PlaybackController: NSObject, ObservableObject {
             isLoadingVideo = true
             hasStartedPlayback = false; seekSettle = nil
         case .playing:
-            isLoadingVideo = false
+            // 跳转落地前播放器还会报旧的 .playing，别因此把 loading 收掉再重新出现（闪一下）。
+            if seekSettle == nil { isLoadingVideo = false }
             isPlaying = true
             hasStartedPlayback = true
         case .paused:
             isPlaying = false
             hasStartedPlayback = true
-            isLoadingVideo = false
+            if seekSettle == nil { isLoadingVideo = false }
         case .buffering:
-            break
+            // 缓冲中（含卡顿后的自动重新缓冲）：播放键跟着"用户有没有主动暂停"走，用户没暂停就一直显示播放中。
+            isPlaying = !Self.core.isPaused
+            // 缓冲也要有 loading（跳转/切清晰度/卡顿后重新缓冲），落地到 .playing/.paused 时收起。
+            if hasStartedPlayback, !isLoadingVideo { videoLoadingMessage = "正在缓冲…" }
+            isLoadingVideo = true
         case .ended:
             PlayerLog.write("[ended] 收到 ended 事件，当前 hasReachedEnd=\(hasReachedEnd) bvid=\(bvid ?? "-")")
             guard !hasReachedEnd else { return }
@@ -682,8 +690,10 @@ final class PlaybackController: NSObject, ObservableObject {
 
     private func applyProgress(time: Double, duration total: Double) {
         if let settle = seekSettle {
-            if abs(time - settle.target) < 2 || Date() > settle.deadline { seekSettle = nil }
-            else {
+            if abs(time - settle.target) < 2 || Date() > settle.deadline {
+                seekSettle = nil
+                if case .buffering = Self.core.state {} else if isLoadingVideo, hasStartedPlayback { isLoadingVideo = false }
+            } else {
                 if total > 0, abs(total - durationSeconds) > 0.5 { durationSeconds = total }
                 return
             }

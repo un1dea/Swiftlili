@@ -135,6 +135,9 @@ final class VideoPageModel: ObservableObject {
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
             }
+            // 换清晰度 / 换集：旧流没下完的分片作废，起播阶段不预取（开始播放后由播放器打开），别和新流抢带宽。
+            LocalHLSBridge.shared.setPrefetchEnabled(false)
+            LocalHLSBridge.shared.cancelAllPending()
             qualities = Self.qualityOptions(from: streams.payload)
             let chosen = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality)
             // 实际播放的档位以选中的视频流为准：接口回报的 quality 可能不在可选列表里（如请求 4K 却只有 1080P），底栏会因此找不到名称。
@@ -145,9 +148,24 @@ final class VideoPageModel: ObservableObject {
                 isPortraitVideo = h > w
                 if UIDevice.current.userInterfaceIdiom == .phone { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
             }
-            let master = isAudioOnly
-                ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: audio, headers: Self.streamHeaders())
-                : try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: Self.streamHeaders())
+            // 某个 CDN 节点域名解析失败 / 被拒时，依次换备用节点重试（最多 4 次），别直接报错。
+            var master: URL?
+            var lastError: Error?
+            let attempts = min(4, max(streams.video.count, streams.audio.count))
+            for k in 0..<max(1, attempts) {
+                try Task.checkCancellation()
+                let v = k == 0 ? video : streams.video[k % streams.video.count]
+                let a = k == 0 ? audio : streams.audio[k % streams.audio.count]
+                do {
+                    master = isAudioOnly
+                        ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: a, headers: Self.streamHeaders())
+                        : try await LocalHLSBridge.shared.prepare(video: v, audio: a, headers: Self.streamHeaders())
+                    break
+                } catch is CancellationError { throw CancellationError() }
+                catch let e as URLError where e.code == .cancelled { throw e }
+                catch { lastError = error }
+            }
+            guard let master else { throw lastError ?? APIError.server(code: -1, message: "没有可用的播放地址") }
             let wasFullscreen = playback?.isFullscreen ?? false
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
             item.preferredForwardBufferDuration = 30      // 只往前缓冲约 30 秒，随播放往后推（默认策略会把低码率视频整个缓冲完）
@@ -167,6 +185,7 @@ final class VideoPageModel: ObservableObject {
             let next = AVPlayer(playerItem: item)
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
             playback = state
+            state.fastStart = true          // 点播：快速起播（见 PlaybackState.fastStart）
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
             if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
             reporter?.stop()

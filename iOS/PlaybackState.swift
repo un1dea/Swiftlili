@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import Combine
 import MediaPlayer
+import SwiftliliKit
 import SwiftUI
 import UIKit
 
@@ -66,6 +67,19 @@ final class PlaybackState: ObservableObject {
     private var resignObserver: NSObjectProtocol?
     private var ambientOutput: AVPlayerItemVideoOutput?
 
+    // MARK: 快速起播（点播专用；与 macOS 的 AVPlayerCore 同一套逻辑）
+    /// 点播打开：不让 AVPlayer 自己「为了不卡而多等缓冲」，由我们控制——数据一够就播，真卡住了再攒几秒接着播。
+    /// 4K / 杜比的码率接近带宽时，AVPlayer 自己的判断会让它在换清晰度 / 拖进度条后多等好几个大分片才肯播。
+    /// 直播保持系统默认（不设置）。
+    var fastStart = false {
+        didSet { player.automaticallyWaitsToMinimizeStalling = systemWaits }
+    }
+    private var systemWaits: Bool { !fastStart }
+    private var wantsPlaying = false
+    /// 拖进度条 / 跳转后，等目标位置的数据到了再接着播的这段时间（对外仍是播放中）。
+    private var seekResuming = false
+    private var stallObserver: NSObjectProtocol?
+
     init(player: AVPlayer, fallbackDuration: Double) {
         self.player = player
         self.fallbackDuration = fallbackDuration
@@ -98,10 +112,33 @@ final class PlaybackState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self else { return }
-                isPlaying = status != .paused
-                isBuffering = status == .waitingToPlayAtSpecifiedRate || isPrerolling
-                if status == .paused { showControls() } else { scheduleHide() }
+                let wasPlaying = isPlaying
+                // 快速起播下，用户没点暂停时 AVPlayer 停下只可能是"没数据了"（正在重新缓冲 / 跳转后等数据）：
+                // 播放键必须一直显示"播放中"，不能闪成暂停。只有用户自己暂停、或画中画 / 系统打断造成的暂停才显示暂停。
+                let atEnd = duration > 0 && currentTime >= duration - 1     // 播完了：缓冲区空是正常的，不是卡顿
+                let rebuffering = fastStart && status == .paused && wantsPlaying && !atEnd
+                    && (isPrerolling || seekResuming || player.currentItem?.isPlaybackBufferEmpty == true)
+                isPlaying = status != .paused || rebuffering
+                isBuffering = status == .waitingToPlayAtSpecifiedRate || isPrerolling || rebuffering
+                if fastStart {
+                    // 真正开始播放后才打开预取（起播阶段只让带宽服务当前要播的分片）。
+                    if status == .playing { LocalHLSBridge.shared.setPrefetchEnabled(true) }
+                    // 快速起播下卡住时 AVPlayer 可能直接停下（rate = 0）而不是进入 waiting：补一道兜底。
+                    // 只在缓冲真的空了时才算卡住：画中画 / 系统打断 / 耳机拔出引起的暂停不能被自动续播。
+                    if status == .paused, wasPlaying, player.currentItem?.isPlaybackBufferEmpty == true { playbackStalled() }
+                }
+                if status == .paused, !rebuffering { showControls() } else { scheduleHide() }
                 if nowPlayingConfigured { pushNowPlayingProgress() }
+            }
+            .store(in: &cancellables)
+        player.publisher(for: \.currentItem)
+            .compactMap { $0 }
+            .sink { [weak self] item in
+                guard let self else { return }
+                if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+                stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.playbackStalled() }
+                }
             }
             .store(in: &cancellables)
         player.publisher(for: \.currentItem)
@@ -146,6 +183,7 @@ final class PlaybackState: ObservableObject {
 
     func tearDown() {
         prerollTask?.cancel(); prerollTask = nil
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver); self.stallObserver = nil }
         SystemVolume.release()
         clearNowPlaying()
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
@@ -163,19 +201,26 @@ final class PlaybackState: ObservableObject {
     // MARK: 播放操作
 
     func togglePlay() {
-        if isPrerolling { cancelPreroll(); player.pause(); showControls(); return }
-        if player.timeControlStatus == .paused {
+        if isPrerolling { cancelPreroll(); wantsPlaying = false; seekResuming = false; isPlaying = false; player.pause(); showControls(); return }
+        // 以对外的播放状态为准（缓冲 / 跳转等数据期间 AVPlayer 本身是停着的，但用户看到的是"播放中"，这时点一下应当是暂停）。
+        if !isPlaying {
             if duration > 0, currentTime >= duration - 0.5 { seek(to: 0) }
+            wantsPlaying = true
             player.defaultRate = rate
             player.play()
         } else {
+            // 缓冲期间用户自己点了暂停：之后即使缓冲好了也保持暂停。
+            wantsPlaying = false
+            seekResuming = false
+            cancelPreroll()
+            isPlaying = false
             player.pause()
         }
         showControls()
     }
 
-    func play() { cancelPreroll(); player.defaultRate = rate; player.play() }
-    func pause() { cancelPreroll(); player.pause() }
+    func play() { cancelPreroll(); wantsPlaying = true; player.defaultRate = rate; player.play() }
+    func pause() { cancelPreroll(); wantsPlaying = false; seekResuming = false; player.pause() }
 
     // MARK: 起播前缓冲
 
@@ -188,6 +233,7 @@ final class PlaybackState: ObservableObject {
         cancelPreroll()
         isPrerolling = true
         isBuffering = true
+        if fastStart { wantsPlaying = true; isPlaying = true }   // 重新缓冲期间对外仍是播放中
         player.automaticallyWaitsToMinimizeStalling = false
         prerollTask = Task { [weak self] in
             let deadline = Date().addingTimeInterval(20)
@@ -207,7 +253,8 @@ final class PlaybackState: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.isPrerolling = false
             self.prerollTask = nil
-            self.player.automaticallyWaitsToMinimizeStalling = true
+            self.player.automaticallyWaitsToMinimizeStalling = self.systemWaits
+            self.wantsPlaying = true
             self.player.defaultRate = self.rate
             self.player.play()
         }
@@ -218,14 +265,42 @@ final class PlaybackState: ObservableObject {
         prerollTask?.cancel(); prerollTask = nil
         isPrerolling = false
         isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = systemWaits
+    }
+
+    /// 播放中真的没数据了（快速起播模式下 AVPlayer 不会自己等）：停下来攒几秒再接着播。拖进度条后也走这里。
+    private func playbackStalled() {
+        guard fastStart, wantsPlaying, !isPrerolling, player.currentItem != nil else { return }
+        let total = duration
+        if total > 0, currentTime >= total - 1 { return }
+        playAfterBuffering(seconds: max(2, MobileSettings.shared.bufferSeconds))
     }
 
     func skip(_ seconds: Double) { seek(to: min(max(0, currentTime + seconds), max(duration, 0))); showControls() }
 
     func seek(to seconds: Double) {
         currentTime = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .zero)
+        if fastStart {
+            // 跳转：旧位置之后的预取已经没用，先取消并暂停预取，免得和新位置要播的分片抢带宽；这次 seek 完成后再恢复。
+            LocalHLSBridge.shared.setPrefetchEnabled(false)
+            LocalHLSBridge.shared.cancelPendingPrefetch()
+        }
+        // 快速起播下 AVPlayer 不会自己等数据：跳转到还没缓冲的位置时它会直接停下（rate = 0），之后不会自己恢复。
+        // 所以"原本在播放"的话，这里明确接上：先显示缓冲，seek 完成（目标位置的数据到了）后继续播。
+        let resumeAfter = fastStart && wantsPlaying && isPlaying
+        if resumeAfter { isBuffering = true; isPlaying = true; seekResuming = true }
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .zero) { [weak self] finished in
+            guard finished else { return }    // 被新的 seek 顶掉：由最后一次负责恢复
+            Task { @MainActor [weak self] in
+                guard let self, self.fastStart else { return }
+                LocalHLSBridge.shared.setPrefetchEnabled(true)
+                self.seekResuming = false
+                if resumeAfter, self.wantsPlaying, !self.isPrerolling {
+                    self.player.defaultRate = self.rate
+                    self.player.play()
+                }
+            }
+        }
     }
 
     /// 开始播放前套用「默认倍速」（不弹控制层）。

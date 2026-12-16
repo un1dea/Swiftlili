@@ -41,7 +41,7 @@ enum CommentHit {
 /// 颜色在**绘制时**才解析成具体值（深浅色模式切换后重画即可）。
 enum CommentColor {
     case label, secondary, tertiary, accent
-    case boxFill, cardFill, separator, imagePlaceholder
+    case boxFill, cardFill, separator, imagePlaceholder, skeleton
 
     var nsColor: NSColor {
         switch self {
@@ -53,6 +53,7 @@ enum CommentColor {
         case .cardFill: return NSColor.labelColor.withAlphaComponent(0.07)
         case .separator: return .separatorColor
         case .imagePlaceholder: return .quaternaryLabelColor
+        case .skeleton: return NSColor.labelColor.withAlphaComponent(0.09)
         }
     }
 }
@@ -186,13 +187,33 @@ final class CommentRowLayout {
             y += 8
         }
 
-        if let title = input.moreTitle {
-            let text = input.isLoadingMore ? "正在加载…" : "\(title)  ›"
+        if input.isLoadingMore, input.moreTitle != nil {
+            // 回复加载中：用骨架占位（头像圆 + 两行灰条），代替一行「正在加载…」文字。
+            let rows = input.replies.isEmpty ? 2 : 1
+            let pad: CGFloat = 12
+            let boxTop = y
+            y += 12
+            for i in 0..<rows {
+                let ax = textX + pad
+                l.fills.append(FillItem(rect: CGRect(x: ax, y: y, width: replyAvatarSize, height: replyAvatarSize),
+                                        radius: replyAvatarSize / 2, color: .skeleton))
+                let bx = ax + replyAvatarSize + 8
+                let bw = textW - pad * 2 - replyAvatarSize - 8
+                l.fills.append(FillItem(rect: CGRect(x: bx, y: y + 2, width: min(90, bw), height: 8), radius: 4, color: .skeleton))
+                l.fills.append(FillItem(rect: CGRect(x: bx, y: y + 16, width: bw * (i == 0 ? 0.8 : 0.55), height: 8), radius: 4, color: .skeleton))
+                y += replyAvatarSize
+                if i < rows - 1 { y += 14 }
+            }
+            y += 12
+            l.fills.insert(FillItem(rect: CGRect(x: textX, y: boxTop, width: textW, height: y - boxTop), radius: 10, color: .boxFill), at: 0)
+            y += 8
+        } else if let title = input.moreTitle {
+            let text = "\(title)  ›"
             let s = NSAttributedString(string: text, attributes: [
                 .font: NSFont.systemFont(ofSize: 12), .foregroundColor: CommentColor.accent.nsColor])
             let rect = CGRect(x: textX, y: y, width: textW, height: 20)
             l.texts.append(TextItem(string: s, rect: rect))
-            if !input.isLoadingMore { l.hits.append((rect.insetBy(dx: -4, dy: -2), .more(input.root))) }
+            l.hits.append((rect.insetBy(dx: -4, dy: -2), .more(input.root)))
             y += 24
         }
 

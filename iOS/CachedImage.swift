@@ -121,8 +121,10 @@ struct CachedImage: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                placeholder.overlay {
-                    if showsStatus, url != nil { ProgressView().controlSize(.small) }
+                if showsStatus, url != nil {
+                    placeholder.skeleton()
+                } else {
+                    placeholder
                 }
             }
         }

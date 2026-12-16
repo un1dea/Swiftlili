@@ -39,7 +39,7 @@ struct CachedAsyncImage: View {
                 }
                 .buttonStyle(.plain)
             }
-            else if showsStatus, url != nil { ProgressView().controlSize(.small) }
+            else if showsStatus, url != nil { Color.secondary.opacity(0.1).skeletonShimmer() }
             else { Image(systemName: placeholderSymbol).font(.title).foregroundStyle(.tertiary) }
         }
         .clipped()

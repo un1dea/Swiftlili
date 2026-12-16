@@ -229,6 +229,9 @@ struct PadRoot: View {
             .navigationDestination(for: Video.self) { video in
                     Group { if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) } }
                         .environment(\.openVideo) { path.append($0) }
+                        .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                        .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
+                        .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
                 }
             .navigationDestination(for: BangumiRoute.self) { route in
                 BangumiDetailScreen(seasonID: route.seasonID)
@@ -351,6 +354,9 @@ struct SectionScreen: View {
                     .navigationDestination(for: Video.self) { video in
                         Group { if let room = video.liveRoomID { LiveRoomScreen(roomID: room) } else { VideoScreen(video: video) } }
                         .environment(\.openVideo) { path.append($0) }
+                        .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }
+                        .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
+                        .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
                     }
                     .environment(\.openVideo) { path.append($0) }
                     .environment(\.openBangumi) { path.append(BangumiRoute(seasonID: $0)) }

@@ -29,7 +29,8 @@ struct PlayerLoadingOverlay: View {
 
     var body: some View {
         ZStack {
-            if !isSeek { Color.black.opacity(0.22) }
+            // 跳转形态没有压暗层；用透明层撑满，否则在 .bottom 对齐的父 ZStack 里会沉到底部。
+            if isSeek { Color.clear } else { Color.black.opacity(0.22) }
             Group {
                 if isSeek {
                     ProgressView()

@@ -45,6 +45,9 @@ struct PlayerControls: View {
         // 传统的整宽控制栏：贴在画面底边、铺满宽度，背景是自下而上渐深的黑色渐变（不做背景模糊，原因见 `PlayerControlSurface` 的旧注释：
         // 全屏下对视频做实时模糊是整机死机的嫌疑之一）。
         .frame(maxWidth: .infinity)
+        // 控制栏的空白处也要"吃"掉点击：点歪了按钮不能漏到下层，被当成"点击画面 = 暂停/播放"。
+        .contentShape(Rectangle())
+        .onTapGesture {}
         .background(
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45), .black.opacity(0.82)],
                            startPoint: .top, endPoint: .bottom)

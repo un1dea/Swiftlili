@@ -103,7 +103,14 @@ final class MobileUserModel: ObservableObject {
             profile = data
         } catch is CancellationError {
         } catch {
-            if profile == nil { profileError = error.localizedDescription }
+            // acc/info 没登录常被风控拦掉：改用匿名可用的名片接口兜底，至少有昵称 / 头像 / 签名。
+            if profile == nil,
+               let card = try? await APIClient.shared.send(UserCardEndpoint(mid: mid)),
+               card.code == 0, let data = card.data {
+                profile = data.profile(mid: mid)
+            } else if profile == nil {
+                profileError = error.localizedDescription
+            }
         }
         isLoadingProfile = false
         await loadVideos(reset: true)
@@ -190,6 +197,7 @@ struct UserScreen: View {
             videos: model.videos,
             topInset: barHeight,
             header: AnyView(headerCard),
+            headerHeight: headerHeight,
             footer: footer,
             onNearEnd: { video in Task { await model.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
@@ -198,8 +206,11 @@ struct UserScreen: View {
         )
         .ignoresSafeArea()
         .background(Color(.systemBackground))
+        // 其它页面都用 TopScrim 柔和地淡出顶部内容；这里原先是系统导航栏的硬边，头像滑到栏下面会被齐刷刷切掉。
+        .overlay(alignment: .top) { TopScrim(height: SafeInsets.top + 64) }
         .navigationTitle(model.profile?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .task { await model.start() }
         .confirmationDialog("确定不再关注 \(model.profile?.name ?? "TA") 吗？", isPresented: $confirmUnfollow, titleVisibility: .visible) {
             Button("取消关注", role: .destructive) { Task { await model.toggleFollow() } }
@@ -210,10 +221,41 @@ struct UserScreen: View {
         }
     }
 
+    /// 资料卡高度固定（不让列表按"估算高度"自适应）。
+    ///
+    /// 自适应的头部格子在 `reconfigure`（每次模型更新都会触发）和滑出顶栏时会重新测量高度，
+    /// 测量值来回变，整个列表被一上一下地推——和"我的"页以前的毛病一样，头像及描边也跟着错位动画。
+    private var headerHeight: CGFloat {
+        let sign = model.profile?.sign.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var height: CGFloat = 8 + 72 + 12 + (4 + UIFont.preferredFont(forTextStyle: .headline).lineHeight.rounded(.up)) + 4
+        if !sign.isEmpty {
+            let font = UIFont.preferredFont(forTextStyle: .footnote)
+            let lineHeight = font.lineHeight.rounded(.up)
+            let lines: CGFloat
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                lines = 4          // iPad 详情栏宽度不定，按最多 4 行预留
+            } else {
+                let rect = (sign as NSString).boundingRect(
+                    with: CGSize(width: UIScreen.main.bounds.width - 32, height: .greatestFiniteMagnitude),
+                    options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
+                lines = min(4, max(1, (rect.height / lineHeight).rounded(.up)))
+            }
+            height += 12 + lines * lineHeight
+        }
+        return height
+    }
+
+    /// 未登录时取这个页面的数据，经常被 B 站风控拦下（请求过于频繁 / 数据缺失）。
+    /// 错误文案如实说明原因，并保留「重试」；已登录时仍显示原始错误。
+    private func displayError(_ raw: String) -> String {
+        guard session.user == nil else { return raw }
+        return "未登录时 B 站可能触发风控，限制了这个页面的访问（\(raw)）。可以点击重试，或登录后再试。"
+    }
+
     private var footer: VideoCollectionFooter {
-        if let error = model.profileError, model.profile == nil { return .message(error, retryable: true) }
+        if let error = model.profileError, model.profile == nil { return .message(displayError(error), retryable: true) }
         if model.isLoadingProfile || (model.isLoadingVideos && model.videos.isEmpty) { return .loading }
-        if let error = model.videosError { return .message(error, retryable: true) }
+        if let error = model.videosError { return .message(displayError(error), retryable: true) }
         if model.videos.isEmpty { return .message("还没有投稿视频", retryable: false) }
         if model.isLoadingVideos { return .loading }
         return model.hasMoreVideos ? .none : .end("没有更多了")
@@ -263,6 +305,7 @@ struct UserScreen: View {
         .padding(.top, 8)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: headerHeight, alignment: .top)
     }
 
     private var followButton: some View {

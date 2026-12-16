@@ -47,6 +47,37 @@ enum SystemVolume {
     }
 }
 
+/// 拖动进度时的触感：开始一下、每跨过一个刻度「嗒」一下、拖到头 / 尾再重一下、松手一下。
+@MainActor
+private final class ScrubHaptics {
+    private let tick = UISelectionFeedbackGenerator()
+    private let edge = UIImpactFeedbackGenerator(style: .rigid)
+    private let soft = UIImpactFeedbackGenerator(style: .soft)
+    /// 每多少秒一个刻度。
+    private let step = 5.0
+    private var lastBucket = 0
+    private var atEdge = false
+
+    func begin(at time: Double) {
+        lastBucket = Int((time / step).rounded(.down)); atEdge = false
+        tick.prepare(); edge.prepare()
+        soft.impactOccurred(intensity: 0.6)
+    }
+
+    func move(to time: Double, duration: Double) {
+        let hitEdge = time <= 0.01 || (duration > 0 && time >= duration - 0.01)
+        if hitEdge {
+            if !atEdge { atEdge = true; edge.impactOccurred() }
+            return
+        }
+        atEdge = false
+        let bucket = Int((time / step).rounded(.down))
+        if bucket != lastBucket { lastBucket = bucket; tick.selectionChanged(); tick.prepare() }
+    }
+
+    func end() { soft.impactOccurred(intensity: 0.8) }
+}
+
 /// 播放器上的手势层。
 /// - 轻点：显示 / 隐藏控制层
 /// - 横向拖动：跟手调整进度（松手跳转，拖动中进度条和中央提示同步显示目标时间）
@@ -65,6 +96,7 @@ struct PlayerGestureLayer: View {
     @State private var anchor: CGSize = .zero
     /// 亮度 / 音量：状态条出现之前（这个时刻之前）的手指移动一律不算，以状态条出现的那一刻为起点。
     @State private var armAt = Date.distantPast
+    @State private var scrubHaptics = ScrubHaptics()
 
     var body: some View {
         GeometryReader { geo in
@@ -88,13 +120,15 @@ struct PlayerGestureLayer: View {
         let zone = x / max(width, 1)
         if zone < 1.0 / 3, allowsSeek {
             skip(-10)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } else if zone > 2.0 / 3, allowsSeek {
             skip(10)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } else {
             // 中间：直接让中央的播放 / 暂停键反映状态（控制层会显示出来），不再叠第二个图标。
             playback.togglePlay()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         playback.dismissHUD(after: 0.6)
     }
 
@@ -118,6 +152,7 @@ struct PlayerGestureLayer: View {
                 axis = .seek
                 baseTime = playback.currentTime
                 playback.beginScrub()
+                scrubHaptics.begin(at: baseTime)
             } else if abs(dy) > abs(dx) * 1.2 {
                 if value.startLocation.x < size.width / 2 {
                     axis = .brightness
@@ -144,6 +179,7 @@ struct PlayerGestureLayer: View {
             let span = max(60, min(playback.duration, 240))
             let target = min(max(0, baseTime + Double(dx / max(size.width, 1)) * span), max(playback.duration, 0))
             playback.scrub(to: target)
+            scrubHaptics.move(to: target, duration: playback.duration)
             playback.hud = PlayerHUD(kind: .seek(current: target, total: playback.duration, delta: target - baseTime))
         case .brightness:
             let v = min(max(baseValue - Double(dy / max(size.height, 1)) * 1.4, 0), 1)
@@ -158,7 +194,7 @@ struct PlayerGestureLayer: View {
     }
 
     private func end() {
-        if axis == .seek { playback.endScrub() }
+        if axis == .seek { playback.endScrub(); scrubHaptics.end() }
         axis = nil
         playback.dismissHUD(after: 0.7)
     }

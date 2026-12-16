@@ -25,6 +25,17 @@ public final class LocalHLSBridge: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "life.vae.Swiftlili.hls")
+    /// 是否向后预取分片。默认开。需要"起播阶段不预取"的播放器（macOS）在装载时关掉、真正开始播放后再打开：
+    /// 切清晰度会带着播放位置，AVPlayer 会先取第 0 个分片确认轨道、再跳到播放位置所在的分片，
+    /// 这时若按"第 0 个之后"去预取，几十 MB 的无关分片会和真正要播的那一段抢带宽。
+    private var prefetchEnabled = true
+    public func setPrefetchEnabled(_ on: Bool) { queue.async { self.prefetchEnabled = on } }
+    /// 调试日志（带时间戳）。由 App 在需要时设置；没设置就什么都不做。
+    nonisolated(unsafe) public static var logger: (@Sendable (String) -> Void)?
+    private static func log(_ s: @autoclosure () -> String) {
+        guard let logger else { return }
+        logger(String(format: "[hls %.3f] ", CFAbsoluteTimeGetCurrent().truncatingRemainder(dividingBy: 1000)) + s())
+    }
     private var listener: NWListener?
     private var port: UInt16 = 0
     private var sessions: [String: Session] = [:]
@@ -44,9 +55,11 @@ public final class LocalHLSBridge: @unchecked Sendable {
     public func prepare(video: URL, audio: URL, headers: [String: String],
                  resolution: (Int, Int)? = nil, bandwidth: Int = 2_000_000) async throws -> URL {
         let port = try await ensureStarted()
+        Self.log("prepare 开始 流式转发=\(streamToPlayer)")
         async let v = index(of: video, headers: headers)
         async let a = index(of: audio, headers: headers)
         let (vi, ai) = try await (v, a)
+        Self.log("prepare 索引完成 video: init \(vi.initLength)B 分片 \(vi.segments.count) 个 前3个 \(vi.segments.prefix(3).map { "\($0.size / 1024)KB/\(String(format: "%.1f", $0.duration))s" }) | audio: init \(ai.initLength)B 分片 \(ai.segments.count) 个 前3个 \(ai.segments.prefix(3).map { "\($0.size / 1024)KB/\(String(format: "%.1f", $0.duration))s" })")
         let id = UUID().uuidString.prefix(8).lowercased()
         let vCodec = Self.codec(in: vi.initData, isVideo: true)
         let aCodec = Self.codec(in: ai.initData, isVideo: false)
@@ -351,53 +364,210 @@ public final class LocalHLSBridge: @unchecked Sendable {
             range = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
         }
         let key = "\(comps[0])/\(name)/\(range ?? "")"
-        // 倍速（3x）时消耗速度是 3 倍，AVPlayer 一次只取一个分片，延迟会拖垮缓冲 → 服务端向后预取几个分片放进内存。
-        prefetch(after: range, session: session, id: comps[0], name: name)
-        fetchCached(key: key, session: session, name: name, range: range) { [weak self] status, data, contentRange in
-            guard let self else { return }
-            guard let data else { return self.respond(connection, 502, Data()) }
-            self.respond(connection, status, data, type: "video/mp4",
-                         extra: contentRange.map { ["Content-Range: \($0)"] } ?? [])
+        let sink = Sink(connection)
+        fetchCached(key: key, session: session, name: name, range: range, sink: sink)
+        // 盯着播放器这条连接：它先断开（被取消）说明这个请求作废了。
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, isComplete, error in
+            guard isComplete || error != nil else { return }
+            self?.queue.async { self?.abandon(key: key, sink: sink) }
         }
+    }
+
+    /// 一个播放器请求（一条本机连接）。分片边从 CDN 下、边转给它：
+    /// 以前是整段下完才一次性回复，AVPlayer 在这期间收不到任何字节，会把"迟迟没动静"的请求取消重来
+    /// （4K / 杜比的分片十几 MB，在 30Mbps 下要 5 秒左右，正好卡在它的耐心边缘）。
+    private final class Sink: @unchecked Sendable {
+        let id = UUID()
+        let connection: NWConnection
+        var headSent = false
+        init(_ c: NWConnection) { connection = c }
     }
 
     private struct CacheEntry {
-        var result: (Int, Data, String?)?
-        var waiters: [(Int, Data?, String?) -> Void] = []
+        var result: (Int, Data, String?)?          // 下完之后的完整结果
+        var sinks: [Sink] = []                     // 正在等这个分片的播放器请求；空 = 只是预取
         var touched = Date()
+        var task: URLSessionDataTask?
+        var head: (status: Int, contentRange: String?, length: Int)?
+        var partial = Data()                       // 已下载的部分
+        var sessionID = ""
+        var name = ""
+        var range: String?
+        var hadPlayerRequest = false
     }
-    private var cache: [String: CacheEntry] = [:]
 
-    /// 在 `queue` 上调用。命中缓存直接回；正在取就排队；否则发请求。
-    private func fetchCached(key: String, session: Session, name: String, range: String?,
-                             completion: @escaping (Int, Data?, String?) -> Void) {
+    /// 是否边下边转给播放器。默认**关**：实测边下边转后，AVPlayer 要连续下完好几个 4K / 杜比分片才报告就绪，
+    /// 切清晰度和拖进度条反而更慢（见 2025-12 的日志）。留着开关方便对比：`defaults write life.vae.Swiftlili hlsStreaming -bool YES`。
+    private let streamToPlayer = UserDefaults.standard.bool(forKey: "hlsStreaming")
+
+    private var cache: [String: CacheEntry] = [:]
+    private var taskKeys: [Int: String] = [:]     // URLSessionTask.taskIdentifier → cache key
+
+    /// 流式下载的代理：把 URLSession 的回调转到桥的串行队列上。
+    private final class Loader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        weak var bridge: LocalHLSBridge?
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            completionHandler(.allow)
+            let id = dataTask.taskIdentifier
+            bridge?.queue.async { self.bridge?.onHead(id, response) }
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let id = dataTask.taskIdentifier
+            bridge?.queue.async { self.bridge?.onData(id, data) }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let id = task.taskIdentifier
+            bridge?.queue.async { self.bridge?.onComplete(id, error) }
+        }
+    }
+    private let loader = Loader()
+    private lazy var streamSession: URLSession = {
+        loader.bridge = self
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.timeoutIntervalForRequest = 15
+        config.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: config, delegate: loader, delegateQueue: nil)
+    }()
+
+    /// 播放器那一端的连接断了（seek / 换清晰度时 AVPlayer 会取消还没回来的请求）：
+    /// 如果这个分片还没下完、也没有别的请求在等它，就把向 CDN 的下载一并取消，别再白占带宽。
+    private func abandon(key: String, sink: Sink) {
+        guard var entry = cache[key], entry.result == nil else { return }
+        let before = entry.sinks.count
+        entry.sinks.removeAll { $0 === sink }
+        guard entry.sinks.count < before else { return }   // 这个请求不在该条目里（条目已换成别的请求）：不动
+        cache[key] = entry
+        if !entry.sinks.isEmpty { return }
+        // 没人等了，但先别急着断开 CDN 下载：AVPlayer 对"超过约 5 秒还没回来"的请求会取消后立刻重发同一个范围
+        // （4K / 杜比的分片 ≈ 18MB，30Mbps 下要 5 秒左右，正好踩线）。若这里立刻取消，重发就得从头再下，永远赶不上。
+        // 所以留一小段宽限：期间有同一分片的新请求就接上继续下；没有（比如是 seek 走了）才取消。
+        let taskID = entry.task?.taskIdentifier
+        queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, let e = self.cache[key], e.result == nil, e.sinks.isEmpty,
+                  e.task?.taskIdentifier == taskID else { return }
+            self.cancelEntry(key, e)
+            Self.log("取消无人等待的分片 \(key.split(separator: "/").dropFirst().joined(separator: " "))")
+        }
+    }
+
+    private func cancelEntry(_ key: String, _ entry: CacheEntry) {
+        if let task = entry.task { taskKeys[task.taskIdentifier] = nil; task.cancel() }
+        startTimes[key] = nil
+        cache[key] = nil
+    }
+
+    /// 装载新视频 / 切换清晰度时：旧会话还没下完的分片已经没用，立刻全部取消（包括还在宽限期的），
+    /// 免得它们和新流的索引读取、第一个分片抢带宽（实测会让 prepare 多花 1~2 秒）。
+    public func cancelAllPending() {
+        queue.async {
+            for (k, e) in self.cache where e.result == nil { self.cancelEntry(k, e) }
+        }
+    }
+
+    /// 取消所有还在下载、且没有播放器在等的预取请求。跳转（seek）时调用：旧位置之后的分片已经没用了，
+    /// 不取消的话它们会和新位置要播的那段分片抢带宽，表现为拖进度条后卡住。
+    public func cancelPendingPrefetch() {
+        queue.async {
+            for (k, e) in self.cache where e.result == nil && e.sinks.isEmpty { self.cancelEntry(k, e) }
+        }
+    }
+
+    /// 在 `queue` 上调用。命中缓存直接整段回；正在下就接上（先补发已下载的部分）；否则发请求。
+    private func fetchCached(key: String, session: Session, name: String, range: String?, sink: Sink? = nil) {
         if var entry = cache[key] {
             entry.touched = Date()
-            if let r = entry.result { cache[key] = entry; return completion(r.0, r.1, r.2) }
-            entry.waiters.append(completion)
+            if let r = entry.result {
+                cache[key] = entry
+                if let sink { respond(sink.connection, r.0, r.1, type: "video/mp4", extra: r.2.map { ["Content-Range: \($0)"] } ?? []) }
+                return
+            }
+            if let sink {
+                entry.sinks.append(sink)
+                entry.hadPlayerRequest = true
+                if streamToPlayer, let h = entry.head, h.length >= 0 {
+                    sendHead(sink, h)
+                    if !entry.partial.isEmpty { sink.connection.send(content: entry.partial, completion: .contentProcessed { _ in }) }
+                }
+            }
             cache[key] = entry
             return
         }
-        cache[key] = CacheEntry(result: nil, waiters: [completion])
+        var entry = CacheEntry()
+        entry.sessionID = String(key.split(separator: "/").first ?? "")
+        entry.name = name
+        entry.range = range
+        if let sink { entry.sinks = [sink]; entry.hadPlayerRequest = true }
         var request = URLRequest(url: name == "v.m4s" ? session.video : session.audio)
         for (k, v) in session.headers { request.setValue(v, forHTTPHeaderField: k) }
         if let range { request.setValue(range, forHTTPHeaderField: "Range") }
-        urlSession.dataTask(with: request) { [weak self] data, response, _ in
-            guard let self else { return }
-            self.queue.async {
-                let http = response as? HTTPURLResponse
-                let waiters = self.cache[key]?.waiters ?? []
-                if let http, let data {
-                    let cr = http.value(forHTTPHeaderField: "Content-Range")
-                    self.cache[key] = CacheEntry(result: (http.statusCode, data, cr), waiters: [])
-                    waiters.forEach { $0(http.statusCode, data, cr) }
-                } else {
-                    self.cache[key] = nil
-                    waiters.forEach { $0(502, nil, nil) }
-                }
-                self.trimCache()
+        let task = streamSession.dataTask(with: request)
+        entry.task = task
+        cache[key] = entry
+        taskKeys[task.taskIdentifier] = key
+        startTimes[key] = CFAbsoluteTimeGetCurrent()
+        Self.log("取分片开始 \(name) \(range ?? "全部")")
+        task.resume()
+    }
+    private var startTimes: [String: CFAbsoluteTime] = [:]
+
+    private func sendHead(_ sink: Sink, _ h: (status: Int, contentRange: String?, length: Int)) {
+        guard !sink.headSent else { return }
+        sink.headSent = true
+        var head = "HTTP/1.1 \(h.status) \(h.status == 206 ? "Partial Content" : "OK")\r\n"
+        head += "Content-Type: video/mp4\r\nContent-Length: \(h.length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        if let cr = h.contentRange { head += "Content-Range: \(cr)\r\n" }
+        head += "\r\n"
+        sink.connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+    }
+
+    private func onHead(_ id: Int, _ response: URLResponse) {
+        guard let key = taskKeys[id], var entry = cache[key], let http = response as? HTTPURLResponse else { return }
+        let length = http.expectedContentLength >= 0 ? Int(http.expectedContentLength) : -1
+        let h = (status: http.statusCode, contentRange: http.value(forHTTPHeaderField: "Content-Range"), length: length)
+        entry.head = h
+        if streamToPlayer && h.length >= 0 && (h.status == 200 || h.status == 206) { for sink in entry.sinks { sendHead(sink, h) } }
+        cache[key] = entry
+    }
+
+    private func onData(_ id: Int, _ data: Data) {
+        guard let key = taskKeys[id], let sinks = cache[key]?.sinks else { return }
+        cache[key]?.partial.append(data)     // 就地追加：先取出再改会把已下载的部分整块复制一遍（O(n²)）
+        for sink in sinks where sink.headSent { sink.connection.send(content: data, completion: .contentProcessed { _ in }) }
+    }
+
+    private func onComplete(_ id: Int, _ error: Error?) {
+        guard let key = taskKeys[id], var entry = cache[key] else { return }
+        taskKeys[id] = nil
+        let dt = CFAbsoluteTimeGetCurrent() - (startTimes.removeValue(forKey: key) ?? CFAbsoluteTimeGetCurrent())
+        guard error == nil, let h = entry.head, h.status == 200 || h.status == 206 else {
+            // 失败：没发过响应头的回 502；已经发了一半的只能断开，让播放器重试。
+            for sink in entry.sinks { if sink.headSent { sink.connection.cancel() } else { respond(sink.connection, 502, Data()) } }
+            cache[key] = nil
+            return
+        }
+        Self.log("取分片完成 \(entry.name) \(entry.range ?? "全部") \(entry.partial.count / 1024)KB 用时 \(String(format: "%.2f", dt))s ≈ \(String(format: "%.1f", Double(entry.partial.count) * 8 / 1_000_000 / max(dt, 0.001)))Mbps")
+        let body = entry.partial
+        entry.result = (h.status, body, h.contentRange)
+        entry.partial = Data()
+        for sink in entry.sinks {
+            if sink.headSent {
+                sink.connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
+                                     completion: .contentProcessed { _ in sink.connection.cancel() })
+            } else {
+                respond(sink.connection, h.status, body, type: "video/mp4", extra: h.contentRange.map { ["Content-Range: \($0)"] } ?? [])
             }
-        }.resume()
+        }
+        let hadPlayer = entry.hadPlayerRequest
+        entry.sinks = []
+        cache[key] = entry
+        trimCache()
+        // 预取只在播放器允许时做（见 `prefetchEnabled`），并且只在"播放器要的分片"下完之后触发。
+        if hadPlayer, prefetchEnabled, let session = sessions[entry.sessionID] {
+            prefetch(after: entry.range, session: session, id: entry.sessionID, name: entry.name)
+        }
     }
 
     private func trimCache() {
@@ -414,7 +584,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
         for j in (i + 1)..<min(i + 4, table.count) where j > i {
             let seg = table[j]
             let r = "bytes=\(seg.offset)-\(seg.offset + seg.size - 1)"
-            fetchCached(key: "\(id)/\(name)/\(r)", session: session, name: name, range: r) { _, _, _ in }
+            fetchCached(key: "\(id)/\(name)/\(r)", session: session, name: name, range: r)
         }
     }
 

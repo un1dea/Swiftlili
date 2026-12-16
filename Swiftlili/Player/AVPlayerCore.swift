@@ -87,9 +87,21 @@ final class AVPlayerCore {
     private var prerollTask: Task<Void, Never>?
     private var isPrerolling = false
     private var didPrerollThisLoad = false
+    /// 已经把 asset 挂上播放器的那一次装载（用于超时判断：能走到这一步说明节点是通的）。
+    private var attachedGeneration = -1
+    private var stallObserver: NSObjectProtocol?
+    /// 快速起播：点播不让 AVPlayer 自己「为了不卡而多等缓冲」（`automaticallyWaitsToMinimizeStalling`），由我们自己控制：
+    /// 数据一够就播，真卡住了再缓冲几秒接着播。4K / 杜比的码率接近带宽时，AVPlayer 自己的判断会让它在换清晰度、
+    /// 拖进度条后多等好几个大分片才肯播（实测 10–60 秒）。关掉：`defaults write life.vae.Swiftlili fastStart -bool NO`。
+    private var fastStart: Bool { UserDefaults.standard.object(forKey: "fastStart") as? Bool ?? true }
+    /// 平时（不在我们自己缓冲时）该用的 `automaticallyWaitsToMinimizeStalling`：直播永远用系统默认；点播看 `fastStart`。
+    private var systemWaits: Bool { isLiveStream || !fastStart }
+    private var loadStartedAt: CFAbsoluteTime = 0
+    private func logStage(_ s: String) { PlayerLog.write(String(format: "[av +%.2fs] ", CFAbsoluteTimeGetCurrent() - loadStartedAt) + s) }
 
     init() {
         surface.playerLayer.player = player
+        LocalHLSBridge.logger = { PlayerLog.write($0) }
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .pause
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -108,7 +120,11 @@ final class AVPlayerCore {
     func load(url: String, startTime: Double?, autoplay: Bool, httpHeaders: [String: String]) {
         generation += 1
         let gen = generation
+        loadStartedAt = CFAbsoluteTimeGetCurrent()
+        LocalHLSBridge.shared.setPrefetchEnabled(false)   // 起播阶段不预取，开始播放后再开（见 timeControlChanged）
+        PlayerLog.write("[av] load 开始 \(url.prefix(60))")
         teardownItem()
+        LocalHLSBridge.shared.cancelAllPending()   // 旧流没下完的分片作废，别和新流抢带宽
         loadResult = nil
         hasBecomeReady = false
         prerollTask?.cancel(); prerollTask = nil; isPrerolling = false; didPrerollThisLoad = false
@@ -118,6 +134,7 @@ final class AVPlayerCore {
         guard let videoURL = URL(string: url) else { finishLoad(gen, success: false, message: "无效的地址"); return }
         let audioURL = pendingAudioURL
         isLiveStream = audioURL == nil
+        player.automaticallyWaitsToMinimizeStalling = systemWaits
 
         var headers = httpHeaders
         headers["Referer"] = "https://www.bilibili.com/"
@@ -136,8 +153,18 @@ final class AVPlayerCore {
             }
         }
         // 兜底超时：节点没有响应时让调用方换下一个节点。
+        // 10 秒内连分片索引都读不到（还没走到 attach）= 节点不通，直接换。
+        // 点播一旦已经 attach，说明节点是通的、只是在下第一个分片（4K / 杜比的分片可达几十 MB，
+        // 10 秒不够），这时再多给 30 秒，避免把"慢"误判成"失败"而白白换节点重来。
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, gen == self.generation, self.loadResult == nil else { return }
+            if !self.isLiveStream, self.attachedGeneration == gen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+                    guard let self, gen == self.generation, self.loadResult == nil else { return }
+                    self.finishLoad(gen, success: false, message: "加载超时")
+                }
+                return
+            }
             self.finishLoad(gen, success: false, message: "加载超时")
         }
     }
@@ -164,6 +191,8 @@ final class AVPlayerCore {
     }
 
     private func attach(asset: AVAsset, generation gen: Int) {
+        attachedGeneration = gen
+        logStage("asset 已就绪，挂到播放器")
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain         // 倍速 0.5–3x 保持音调
         item.preferredForwardBufferDuration = 30           // 倍速时需要更深的缓冲
@@ -173,9 +202,33 @@ final class AVPlayerCore {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.didPlayToEnd(generation: gen) }
         }
+        // 带着播放位置装载时（换清晰度 / 续播），在 item 就绪之前就先 seek 过去：
+        // 这样 AVPlayer 直接去取目标位置的分片，不会先把开头的分片（4K / 杜比可达十几 MB）下一遍，
+        // 也不会因此和真正要播的那段抢带宽。就绪后若位置没有到位，还有一次兜底 seek（见 itemStatusChanged）。
+        if let start = startTime, start > 1 {
+            item.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            logStage("就绪前预先 seek 到 \(String(format: "%.1f", start))s")
+        }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver); self.stallObserver = nil }
+        stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.playbackStalled(generation: gen) }
+        }
+        if PlayerLog.isEnabled { logLoadDiagnostics(item: item, generation: gen) }
         player.replaceCurrentItem(with: item)
         player.volume = volume
         player.isMuted = muted
+    }
+
+    /// 调试：就绪之前每 0.5 秒记一次 item 状态和已缓冲范围，用来判断"分片已经到了、AVPlayer 却还没报告就绪"。
+    private func logLoadDiagnostics(item: AVPlayerItem, generation gen: Int) {
+        Task { @MainActor [weak self] in
+            for _ in 0..<80 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, gen == self.generation, !self.hasBecomeReady else { return }
+                let ranges = item.loadedTimeRanges.map { String(format: "%.1f-%.1f", $0.timeRangeValue.start.seconds, $0.timeRangeValue.end.seconds) }
+                self.logStage("等待就绪 status=\(item.status.rawValue) 已缓冲=\(ranges) likelyToKeepUp=\(item.isPlaybackLikelyToKeepUp)")
+            }
+        }
     }
 
     private func itemStatusChanged(_ item: AVPlayerItem, generation gen: Int) {
@@ -184,9 +237,11 @@ final class AVPlayerCore {
         case .readyToPlay:
             guard !hasBecomeReady else { return }
             hasBecomeReady = true
+            logStage("item readyToPlay")
             Task { @MainActor [weak self] in
                 guard let self, gen == self.generation else { return }
-                if let start = self.startTime, start > 1 {
+                if let start = self.startTime, start > 1, abs(self.player.currentTime().seconds - start) > 1.5 {
+                    self.logStage("就绪后兜底 seek（当前 \(String(format: "%.1f", self.player.currentTime().seconds))s）")
                     await self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
                 guard gen == self.generation else { return }
@@ -222,7 +277,11 @@ final class AVPlayerCore {
 
     private func applyPlayback() {
         guard player.currentItem != nil else { return }
-        if userPaused { cancelPreroll(); player.pause(); return }
+        if userPaused {
+            cancelPreroll(); player.pause()
+            if state != .ended, state != .idle, state != .loading { state = .paused }   // 缓冲期间用户点了暂停：缓冲好了也保持暂停
+            return
+        }
         let seconds = UserDefaults.standard.object(forKey: "bufferSeconds") as? Double ?? 3
         if !didPrerollThisLoad, !isLiveStream, seconds > 0, let item = player.currentItem {
             didPrerollThisLoad = true
@@ -234,6 +293,7 @@ final class AVPlayerCore {
 
     private func startPreroll(item: AVPlayerItem, seconds: Double, generation gen: Int) {
         isPrerolling = true
+        logStage("起播缓冲开始（目标 \(seconds)s）")
         state = .buffering
         player.automaticallyWaitsToMinimizeStalling = false
         prerollTask = Task { @MainActor [weak self] in
@@ -249,9 +309,10 @@ final class AVPlayerCore {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             guard !Task.isCancelled, let self, gen == self.generation else { return }
+            self.logStage("起播缓冲结束")
             self.isPrerolling = false
             self.prerollTask = nil
-            self.player.automaticallyWaitsToMinimizeStalling = true
+            self.player.automaticallyWaitsToMinimizeStalling = self.systemWaits
             if !self.userPaused { self.player.rate = Float(self.rate) }
         }
     }
@@ -260,7 +321,7 @@ final class AVPlayerCore {
         guard isPrerolling else { return }
         prerollTask?.cancel(); prerollTask = nil
         isPrerolling = false
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = systemWaits
     }
 
     func setPaused(_ paused: Bool) { userPaused = paused; if hasBecomeReady { applyPlayback() } }
@@ -276,7 +337,16 @@ final class AVPlayerCore {
 
     func seek(to seconds: Double) {
         guard player.currentItem != nil else { return }
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        // 跳转：旧位置之后的预取已经没用，先取消并暂停预取，免得和新位置要播的分片抢带宽（拖进度条后卡住的原因）；
+        // 这次 seek 完成后再恢复。连续拖动时，被新 seek 顶掉的旧 seek `finished == false`，只有最后一次会恢复。
+        LocalHLSBridge.shared.setPrefetchEnabled(false)
+        LocalHLSBridge.shared.cancelPendingPrefetch()
+        let t0 = CFAbsoluteTimeGetCurrent()
+        PlayerLog.write(String(format: "[av] seek 到 %.1fs", seconds))
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            PlayerLog.write(String(format: "[av] seek %@ 用时 %.2fs", finished ? "完成" : "被新的 seek 取代", CFAbsoluteTimeGetCurrent() - t0))
+            if finished { LocalHLSBridge.shared.setPrefetchEnabled(true) }
+        }
         if state == .ended { state = userPaused ? .paused : .playing }
     }
 
@@ -301,16 +371,37 @@ final class AVPlayerCore {
     private func teardownItem() {
         itemObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver); self.stallObserver = nil }
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
 
+    /// 播放中真的没数据了（快速起播模式下 AVPlayer 不会自己等）：停下来攒几秒再接着播。
+    /// 拖进度条后也走这里：先立刻开播，没数据就攒一下，所以起播时间 ≈ 目标位置那一个分片下完的时间。
+    private func playbackStalled(generation gen: Int) {
+        guard gen == generation, fastStart, !isLiveStream, !userPaused, !isPrerolling, hasBecomeReady,
+              let item = player.currentItem else { return }
+        let total = item.duration.seconds
+        if total.isFinite, total > 0, item.currentTime().seconds >= total - 1 { return }
+        let configured = UserDefaults.standard.object(forKey: "bufferSeconds") as? Double ?? 3
+        let seconds = max(2, configured)
+        logStage("播放卡住，重新缓冲 \(seconds)s")
+        startPreroll(item: item, seconds: seconds, generation: gen)
+    }
+
     private func timeControlChanged() {
         guard hasBecomeReady, state != .ended else { return }
+        let wasPlaying = state == .playing
         switch player.timeControlStatus {
-        case .playing: state = .playing
+        case .playing: if state != .playing { logStage("开始播放（playing）"); LocalHLSBridge.shared.setPrefetchEnabled(true) }; state = .playing
         case .waitingToPlayAtSpecifiedRate: state = userPaused ? .paused : .buffering
-        case .paused: state = isPrerolling ? .buffering : .paused
+        case .paused:
+            // 用户没点暂停时，AVPlayer 停下只可能是"没数据了"（快速起播下它不会自己等）：对外一直是"缓冲中"，
+            // 绝不能报成 `.paused`，否则播放键会变成暂停图标，看起来像是误触了暂停。只有用户自己暂停才是 `.paused`。
+            let stalledNotPaused = fastStart && !isLiveStream && !userPaused && (isPrerolling || wasPlaying || state == .buffering)
+            state = (isPrerolling || stalledNotPaused) ? .buffering : .paused
+            // 快速起播下卡住时 AVPlayer 可能直接停下（rate = 0）而不是进入 waiting，这里补一道兜底。
+            if wasPlaying, fastStart, !isLiveStream, !userPaused, !isPrerolling { playbackStalled(generation: generation) }
         @unknown default: break
         }
     }

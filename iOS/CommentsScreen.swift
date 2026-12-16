@@ -350,7 +350,13 @@ struct CommentRowView: View {
                 }
             }
             if model.isLoadingReplies(comment) {
-                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 8) {
+                    SkeletonBar(width: 150, height: 10)
+                    SkeletonBar(height: 10)
+                    if shown.isEmpty { SkeletonBar(width: 110, height: 10) }
+                }
+                .padding(.vertical, 2)
+                .skeleton()
             } else if !showAllReplies && comment.replyCount > 3 && comment.replyCount > shown.count
                         || showAllReplies && model.canLoadMoreReplies(comment) {
                 Button(showAllReplies ? "查看更多回复" : "共 \(comment.replyCount) 条回复 ›") {
