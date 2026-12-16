@@ -11,3 +11,6 @@ dist/
 
 # Legacy local user data; current versions store this under ~/.swiftlili/.local.
 .local/
+
+# 本机签名设置（开发者团队 ID）
+Config/Local.xcconfig

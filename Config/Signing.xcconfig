@@ -1,0 +1,3 @@
+// 签名相关的本机设置不进仓库：开发者团队 ID 写在 Local.xcconfig（已被 .gitignore 忽略）里。
+// 复制 Local.xcconfig.example 为 Local.xcconfig，填上自己的 DEVELOPMENT_TEAM。
+#include? "Local.xcconfig"
