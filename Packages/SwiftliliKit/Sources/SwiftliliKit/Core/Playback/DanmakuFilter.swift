@@ -23,10 +23,13 @@ public struct DanmakuMessage: Identifiable, Sendable, Equatable {
     /// 字段 13：属性位。bit0 = 保护（永不屏蔽），bit1 = 直播，bit2 = 高赞。
     public let attr: Int
 
+    /// 字段 4：字号（像素），常用 18 / 25 / 36，高级弹幕可以任意大。
+    public let fontSize: Int
+
     public var isProtected: Bool { attr & 1 != 0 }
     public var isHighLiked: Bool { attr & 4 != 0 }
     public var isAdvanced: Bool { mode == 7 || mode == 8 || mode == 9 }
-    public init(id: UInt64, time: TimeInterval, text: String, color: UInt32, mode: Int, pool: Int, weight: Int, attr: Int) { self.id = id; self.time = time; self.text = text; self.color = color; self.mode = mode; self.pool = pool; self.weight = weight; self.attr = attr }
+    public init(id: UInt64, time: TimeInterval, text: String, color: UInt32, mode: Int, pool: Int, weight: Int, attr: Int, fontSize: Int = 25) { self.id = id; self.time = time; self.text = text; self.color = color; self.mode = mode; self.pool = pool; self.weight = weight; self.attr = attr; self.fontSize = fontSize }
 }
 
 /// B 站的弹幕类型判定。

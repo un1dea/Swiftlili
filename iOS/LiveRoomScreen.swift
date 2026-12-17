@@ -412,10 +412,10 @@ struct LiveChatList: View {
                     ForEach(chat.items) { item in
                         LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).id(item.id)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    // 锚点连同给标签栏让位的留白：滚到底时最后一条停在标签栏上方。
+                    Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 80 : 12).id("bottom")
                         .onAppear { stickToBottom = true }
                         .onDisappear { stickToBottom = false }
-                    Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 80 : 12)
                 }
                 .padding(.horizontal, 14).padding(.top, 8)
             }

@@ -13,15 +13,19 @@ private enum SkeletonStyle {
 private struct ShimmerModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var colorScheme
+
     func body(content: Content) -> some View {
-        content.overlay {
+        // 灰块本身很淡、又用它自己做蒙版：高光要用白色才看得出来（深色下黑色高光等于没有）。
+        let shine = Color.white.opacity(colorScheme == .dark ? 0.8 : 1)
+        return content.overlay {
             if !reduceMotion {
                 TimelineView(.animation) { context in
                     GeometryReader { proxy in
                         let t = context.date.timeIntervalSinceReferenceDate
                             .truncatingRemainder(dividingBy: SkeletonStyle.period) / SkeletonStyle.period
                         let w = proxy.size.width
-                        LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground).opacity(0.6), Color(.systemBackground).opacity(0)],
+                        LinearGradient(colors: [shine.opacity(0), shine, shine.opacity(0)],
                                        startPoint: .leading, endPoint: .trailing)
                             .frame(width: w * 0.6)
                             .offset(x: (t * 1.8 - 0.6) * w)
@@ -109,31 +113,56 @@ struct CommentsSkeleton: View {
 
 /// 动态卡片：头像 + 昵称 + 正文 + 大图 + 底部操作栏。
 struct DynamicSkeleton: View {
+    var videosOnly = false
     var count = 3
+    // 尺寸与 `DynamicCardView` / `DynamicVideoRow` 一一对应。
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
     var body: some View {
-        VStack(spacing: 12) {
-            ForEach(0..<count, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        SkeletonCircle(size: 40)
-                        VStack(alignment: .leading, spacing: 7) {
-                            SkeletonBar(width: 100, height: 12)
-                            SkeletonBar(width: 60, height: 10)
-                        }
-                    }
-                    SkeletonBar(height: 13)
-                    SkeletonBar(width: 220, height: 13)
-                    SkeletonBar(height: 170, radius: 12)
-                    HStack {
-                        ForEach(0..<3, id: \.self) { _ in SkeletonBar(width: 56, height: 12); Spacer() }
-                    }
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+        VStack(spacing: 0) {
+            ForEach(0..<(videosOnly && count > 1 ? count * 2 : count), id: \.self) { _ in
+                if videosOnly { videoRow } else { post }
+                Divider().padding(.leading, 16)
             }
         }
-        .padding(.horizontal, 14)
         .skeleton()
+    }
+
+    private var videoRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SkeletonBar(width: isPad ? 224 : 148, height: isPad ? 126 : 83, radius: 8)
+            VStack(alignment: .leading, spacing: 8) {
+                SkeletonBar(height: 13)
+                SkeletonBar(width: 130, height: 13)
+                SkeletonBar(width: 100, height: 10)
+                SkeletonBar(width: 80, height: 10)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var post: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                SkeletonCircle(size: isPad ? 44 : 38)
+                VStack(alignment: .leading, spacing: 7) {
+                    SkeletonBar(width: 100, height: 12)
+                    SkeletonBar(width: 60, height: 10)
+                }
+                Spacer()
+            }
+            SkeletonBar(height: 13)
+            SkeletonBar(width: 220, height: 13)
+            SkeletonBar(height: 170, radius: 10)
+            HStack(spacing: 24) {
+                ForEach(0..<3, id: \.self) { _ in SkeletonBar(width: 48, height: 12).frame(height: 28) }
+                Spacer()
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 }
 

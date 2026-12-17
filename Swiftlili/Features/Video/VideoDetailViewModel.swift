@@ -60,8 +60,10 @@ final class VideoDetailViewModel: ObservableObject {
     var isPageVisible = true
 
     /// 番剧分集：非 nil 时，播放队列取番剧的全部分集（普通稿件的 `ugc_season` / 分P 不适用）。
-    let seasonID: Int64?
+    private(set) var seasonID: Int64?
     private var bangumiPlaylist: PlaybackPlaylist?
+    /// 番剧分集的显示标题；普通稿件为 nil。
+    private(set) var bangumiTitle: String?
 
     init(bvid: String, seasonID: Int64? = nil) {
         self.bvid = bvid
@@ -114,6 +116,15 @@ final class VideoDetailViewModel: ObservableObject {
 
     /// 用户主动点队列里的某一集。与自动连播走同一个注入点，但历史行为由
     /// 视频页决定（手动点击记一笔导航历史，自动连播不记）。
+    /// 换集会新建 view model。详情回来之前先沿用上一页的队列，
+    /// 否则"选集"标签会消失一下，右侧栏跳到别的标签。
+    func adoptPlaylist(from previous: PlaybackPlaylist?, cid: Int64?) {
+        guard playlist == nil, let previous, let cid,
+              previous.position(ofBVID: bvid, cid: cid) != nil else { return }
+        playlist = previous
+        currentPartCID = cid
+    }
+
     func play(_ entry: PlaylistEntry) {
         PlaybackTrace.log("手动选集 -> \(entry.bvid) cid=\(entry.cid)")
         onRequestPlay?(entry)
@@ -138,10 +149,12 @@ final class VideoDetailViewModel: ObservableObject {
         Task { [weak self] in
             await self?.loadRelatedVideos()
         }
+        // 分P 共用一个 bvid：是不是"正在播的就是它"必须连 cid 一起看。
         let needsPlayerLoadingOverlay = vlcController.bvid != bvid || !vlcController.hasMedia
+            || (preferredCID != nil && preferredCID != vlcController.cid)
         if needsPlayerLoadingOverlay { vlcController.setVideoLoading(true) }
         isLoading = true; errorMessage = nil
-        selectedQuality = quality == 0 ? 80 : quality
+        selectedQuality = quality
         // 番剧：并行拉分集列表，建好再 applyPlaylist。
         let seasonTask: Task<BangumiSeason?, Never>? = seasonID.map { id in
             Task { try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: id)).result }
@@ -151,22 +164,46 @@ final class VideoDetailViewModel: ObservableObject {
             guard envelope.code == 0, let detail = envelope.data, let page = detail.pages.first else {
                 throw APIError.server(code: envelope.code, message: envelope.message)
             }
+            // 历史等入口只给了 bvid：稿件是番剧分集时按番剧打开。
+            var redirected: BangumiSeason?
+            if seasonID == nil, let episode = detail.bangumiEpisodeID {
+                redirected = try? await APIClient.shared.send(BangumiSeasonEndpoint(episodeID: episode)).result
+                seasonID = redirected?.seasonID
+            }
+            // 番剧要在发布 detail 之前拿到：标题一次就是对的。
+            var loadedSeason = redirected
+            if loadedSeason == nil { loadedSeason = await seasonTask?.value }
+            bangumiTitle = loadedSeason?.playbackTitle(bvid: bvid)
             self.detail = detail
             likeCount = detail.stat.like
             coinCount = detail.stat.coin
             favoriteCount = detail.stat.favorite
+            if let notice = detail.chargeNotice {
+                // 上一个视频别在提示后面接着播。
+                vlcController.stop()
+                errorMessage = notice
+                isLoading = false
+                return
+            }
             // 队列必须在换播放项之前建好：`nextEpisode` 是"这一集播完要不要
             // 往下走"的唯一依据，晚一拍就等于第一集播完时还不知道有下一集。
-            if let season = await seasonTask?.value, !season.episodes.isEmpty {
+            if let season = loadedSeason, !season.episodes.isEmpty {
                 bangumiPlaylist = Self.makePlaylist(from: season)
                 AppState.shared.rememberBangumiEpisodes(season.episodes.map(\.bvid), seasonID: season.seasonID)
             }
             applyPlaylist(detail)
             // 多分P：用户点的是"第 3 个分P"就得播第 3 个，不能一律回落到
             // `pages.first`（那正是"分P 点不动"的成因）。
-            let target = detail.pages.first { $0.cid == preferredCID } ?? page
+            // 没指定分P（如从小窗返回）时，沿用正在播的那一P。
+            var point: (cid: Int64, seconds: Double)?
+            if settings?.rememberProgress != false {
+                point = await HistoryReports.resumePoint(aid: detail.aid, bvid: bvid, cid: page.cid)
+            }
+            // 没指定分 P 时回到上次看的那一 P。
+            let wantedCID = preferredCID ?? (vlcController.bvid == bvid ? vlcController.cid : point?.cid)
+            let target = detail.pages.first { $0.cid == wantedCID } ?? page
             currentPartCID = target.cid
-            if vlcController.bvid == bvid, vlcController.hasMedia {
+            if vlcController.bvid == bvid, vlcController.cid == target.cid, vlcController.hasMedia {
                 // Returning from the mini player recreates this view model, but
                 // playback belongs to the shared session and must not reload.
                 selectedQuality = vlcController.selectedQuality
@@ -175,7 +212,9 @@ final class VideoDetailViewModel: ObservableObject {
             } else {
                 try await replacePlayerItem(cid: target.cid, quality: selectedQuality,
                                             preservingTime: false, autoplay: autoplay,
-                                            resumeTime: resumeTime)
+                                            resumeTime: point.flatMap { saved in
+                                                saved.cid == target.cid && saved.seconds < Double(target.duration) - 5 ? saved.seconds : nil
+                                            } ?? resumeTime)
             }
             configureDanmakuLoading(cid: target.cid, duration: target.duration)
         } catch {
@@ -301,13 +340,16 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     func changeQuality(_ quality: Int) async {
-        guard let cid = detail?.pages.first?.cid,
+        guard let cid = currentPartCID ?? detail?.pages.first?.cid,
               quality != vlcController.selectedQuality else { return }
         guard vlcController.hasVIPAccess || !vlcController.vipRequiredQualities.contains(quality) else {
             return
         }
         qualityRequestGeneration += 1
         let requestGeneration = qualityRequestGeneration
+        // 记下操作这一刻的进度并定格，新清晰度从同一位置接上。
+        let frozen = (time: vlcController.timeSeconds, playing: vlcController.isPlaying)
+        if frozen.playing { vlcController.togglePlayback() }
         vlcController.setVideoLoading(true, message: "正在切换清晰度…")
         do {
             // Keep the current media and player view completely untouched while
@@ -320,24 +362,27 @@ final class VideoDetailViewModel: ObservableObject {
                 preservingTime: true,
                 autoplay: true,
                 showsLoadingIndicator: false,
-                qualityRequestGeneration: requestGeneration
+                qualityRequestGeneration: requestGeneration,
+                frozen: frozen
             )
         } catch {
             guard requestGeneration == qualityRequestGeneration else { return }
             vlcController.setVideoLoading(false)
             errorMessage = error.localizedDescription
+            // 没换成：旧流还在，接着放。
+            if frozen.playing, !vlcController.isPlaying { vlcController.togglePlayback() }
         }
     }
 
     private func replacePlayerItem(cid: Int64, quality: Int, preservingTime: Bool,
                                    autoplay: Bool, resumeTime: Double? = nil,
                                    showsLoadingIndicator: Bool = true,
-                                   qualityRequestGeneration: Int? = nil) async throws {
+                                   qualityRequestGeneration: Int? = nil,
+                                   frozen: (time: Double, playing: Bool)? = nil) async throws {
         if showsLoadingIndicator { isLoading = true }
-        let requestedQuality = quality == 0 ? 80 : quality
         // 取流时保留**全部候选节点**：B 站 CDN 会间歇性拒服务，失败要能换节点。
         let candidates = try await PlaybackService.shared.streamCandidates(
-            bvid: bvid, cid: cid, quality: requestedQuality
+            bvid: bvid, cid: cid, quality: quality
         )
         let payload = candidates.payload
         if let qualityRequestGeneration,
@@ -346,7 +391,7 @@ final class VideoDetailViewModel: ObservableObject {
         // Capture its latest state immediately before swapping media so the
         // quality change does not jump back by the request duration.
         let oldTime = vlcController.timeSeconds
-        let wasPlaying = vlcController.isPlaying
+        let wasPlaying = frozen?.playing ?? vlcController.isPlaying
         let currentRate = vlcController.speed
         let acceptedNames = Dictionary(
             uniqueKeysWithValues: zip(payload.acceptQuality, payload.acceptDescription)
@@ -364,16 +409,16 @@ final class VideoDetailViewModel: ObservableObject {
         // Some playurl responses omit need_vip for 4K even though the account
         // is not entitled to request it. Keep the known 4K tier protected too.
         vlcController.vipRequiredQualities = Set(serverVIPQualities).union([120])
-        selectedQuality = payload.quality
+        selectedQuality = candidates.videoStream.id
         vlcController.qualityOptions = availableQualities
         vlcController.selectedQuality = selectedQuality
-        let startTime = preservingTime && oldTime > 0 ? oldTime : resumeTime
+        let startTime = frozen?.time ?? (preservingTime && oldTime > 0 ? oldTime : resumeTime)
         // 逐个节点尝试；全部失败时控制器会给出错误提示。
         let loaded = await vlcController.load(
             videoURLs: candidates.video, audioURLs: candidates.audio, bvid: bvid,
-            title: detail?.title ?? "", aid: detail?.aid ?? 0, cid: cid,
-            duration: detail?.pages.first?.duration ?? 0,
-            autoplay: wasPlaying || (!preservingTime && autoplay), startTime: startTime
+            title: bangumiTitle ?? detail?.title ?? "", aid: detail?.aid ?? 0, cid: cid,
+            duration: (detail?.pages.first { $0.cid == cid } ?? detail?.pages.first)?.duration ?? 0,
+            autoplay: frozen?.playing ?? (wasPlaying || (!preservingTime && autoplay)), startTime: startTime
         )
         if loaded { vlcController.setRate(currentRate) }
         if showsLoadingIndicator { isLoading = false }

@@ -1,13 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// 听视频（纯音频）模式的播放界面：一个方形舞台，中间是一张会转的黑胶唱片，唱片中心贴着视频封面。
+/// 听视频（纯音频）模式的播放界面：整块播放区就是一台石墨色金属唱机的面板。黑胶唱片放在上面，唱臂随播放进度从外圈走向内圈，
+/// 暂停时抬回臂架；下面是金属推子和琴键式按键。拟物只用在外观上，手势、热区、旁白仍按系统习惯。
 ///
 /// 和看视频的区别（都是有意的）：
 /// - 没有清晰度 / 弹幕 / 倍速 / 画中画 / 全屏：音频里这些没有意义。
-/// - 没有任何画面手势（横滑调进度、竖滑调亮度 / 音量、点按显隐控制层）：进度只能拖进度条本身，
-///   控制层常驻，不自动隐藏。
-/// - 进度条换成适合音频的样式：左右各一个时间（已播 / 剩余），拖动时圆点放大、已播时间变粉。
+/// - 没有任何画面手势，控制层常驻。
 struct AudioStage: View {
     @ObservedObject var playback: PlaybackState
     let coverURL: URL?
@@ -17,41 +16,34 @@ struct AudioStage: View {
     let onLeading: () -> Void
     let onToggleAudio: () -> Void
 
-    @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let topBarHeight: CGFloat = 44
-    private static let controlsHeight: CGFloat = 124
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height - topInset
             let safe = isFullscreen ? Self.safeInsets : .zero
-            let availH = h - Self.topBarHeight - Self.controlsHeight - 8 - safe.top - safe.bottom
-            let diameter = max(120, min(w * 0.8, availH))
-            // 用「叠放 + 对齐」而不是 VStack：唱片居中，顶栏贴上、控制区贴下（唱片只按两者之间的空间取直径）。
-            ZStack(alignment: .bottom) {
+            ZStack {
                 background.frame(width: geo.size.width, height: geo.size.height)
-                ZStack {
-                    Vinyl(coverURL: coverURL, diameter: diameter, isSpinning: playback.isPlaying && !playback.isScrubbing)
-                        .scaleEffect(appeared || reduceMotion ? 1 : 0.72)
-                        .opacity(appeared || reduceMotion ? 1 : 0)
-                        .offset(y: (Self.topBarHeight - Self.controlsHeight) / 2)
+                VStack(spacing: 0) {
+                    topBar.frame(height: 44)
+                    Turntable(playback: playback, coverURL: coverURL)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                    VStack(spacing: 6) {
+                        AudioScrubber(playback: playback)
+                            .padding(.horizontal, 24)
+                        transport
+                    }
+                    .frame(maxWidth: 560)
+                    .padding(.bottom, 10)
                 }
-                .frame(width: w, height: h)
-                .overlay(alignment: .top) { topBar.frame(height: Self.topBarHeight) }
-                .overlay(alignment: .bottom) { controls.frame(height: Self.controlsHeight) }
-                .padding(.top, safe.top)
+                .padding(.top, topInset + safe.top)
                 .padding(.bottom, safe.bottom)
                 .padding(.leading, safe.left)
                 .padding(.trailing, safe.right)
             }
         }
         .foregroundStyle(.white)
-        .onAppear {
-            guard !appeared else { return }
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.82).delay(0.08)) { appeared = true }
-        }
     }
 
     private static var safeInsets: UIEdgeInsets {
@@ -60,81 +52,220 @@ struct AudioStage: View {
 
     // MARK: 背景
 
-    /// 封面放大后重度模糊 + 压暗，给唱片一个有颜色的舞台；亮封面也不会让白色控件失去对比度。
+    /// 唱机面板铺满整个播放区：转盘、推子、按键都长在这一块金属上，只用一种材质、一个光源（左上）。
     private var background: some View {
         ZStack {
-            Color.black
-            CachedImage(url: coverURL, placeholder: .black)
-                .scaleEffect(1.4)
-                .blur(radius: 46)
-                .opacity(0.6)
-            LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.1), .black.opacity(0.55)],
-                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color(white: 0.17), Color(white: 0.10), Color(white: 0.07)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            // 拉丝纹
+            Canvas { context, size in
+                var y: CGFloat = 0
+                var i = 0
+                while y < size.height {
+                    context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.5)),
+                                 with: .color(.white.opacity((i * 29) % 7 < 3 ? 0.025 : 0.01)))
+                    y += 2
+                    i += 1
+                }
+            }
         }
-        .clipped()
+        .accessibilityHidden(true)
     }
 
     // MARK: 顶栏
 
     private var topBar: some View {
-        HStack(spacing: 4) {
-            iconButton(system: isFullscreen ? "chevron.down" : "chevron.left", label: isFullscreen ? "退出全屏" : "返回", action: onLeading)
+        HStack(spacing: 8) {
+            Button(action: onLeading) {
+                Image(systemName: isFullscreen ? "chevron.down" : "chevron.left")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 40, height: 34)
+            }
+            .buttonStyle(MetalKeyStyle())
+            .accessibilityLabel(isFullscreen ? "退出全屏" : "返回")
             Spacer(minLength: 0)
+            // 写明去向：单一个耳机图标看不出「点了会回到看视频」。
             Button(action: onToggleAudio) {
-                Image("IconHeadphonesFill").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                Label("看视频", systemImage: "play.rectangle")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
             }
+            .buttonStyle(MetalKeyStyle())
             .accessibilityLabel("切回看视频")
-            AirPlayButton().frame(width: 44, height: 44)
+            AirPlayButton()
+                .frame(width: 40, height: 34)
+                .background(MetalKey(down: false))
+                .padding(.bottom, 4)
+                .frame(minHeight: 44)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 12)
     }
 
-    private func iconButton(system: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+    // MARK: 传输按钮
+
+    private var transport: some View {
+        HStack(spacing: 12) {
+            transportKey("gobackward.15", label: "后退 15 秒", width: 76, haptic: .medium) { playback.skip(-15) }
+            // 播放键像卡座琴键：播放中保持按下。缓冲时键帽上换成转圈，键本身不消失。
+            transportKey(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放",
+                         width: 112, latched: playback.isPlaying, busy: playback.isBuffering, haptic: .rigid) { playback.togglePlay() }
+            transportKey("goforward.15", label: "快进 15 秒", width: 76, haptic: .medium) { playback.skip(15) }
         }
-        .accessibilityLabel(label)
     }
 
-    // MARK: 控制区：进度条 + 传输按钮
-
-    private var controls: some View {
-        VStack(spacing: 6) {
-            AudioScrubber(playback: playback)
-                .padding(.horizontal, 24)
-            HStack(spacing: 36) {
-                transportButton("gobackward.15", label: "后退 15 秒", size: 24, diameter: 52) { playback.skip(-15) }
-                ZStack {
-                    if playback.isBuffering {
-                        PlayerSpinner(size: 34).transition(.identity)
-                    } else {
-                        transportButton(playback.isPlaying ? "pause.fill" : "play.fill",
-                                        label: playback.isPlaying ? "暂停" : "播放", size: 30, diameter: 64) { playback.togglePlay() }
-                            .transition(.identity)
-                    }
+    private func transportKey(_ symbol: String, label: String, width: CGFloat, latched: Bool = false, busy: Bool = false,
+                              haptic: UIImpactFeedbackGenerator.FeedbackStyle, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: haptic).impactOccurred()
+            action()
+        } label: {
+            ZStack {
+                if busy {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 24, weight: .semibold))
                 }
-                .frame(width: 64, height: 64)
-                transportButton("goforward.15", label: "快进 15 秒", size: 24, diameter: 52) { playback.skip(15) }
             }
+            .frame(width: width, height: 52)
         }
-        .padding(.bottom, 6)
+        .buttonStyle(MetalKeyStyle(latched: latched))
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - 材质
+
+private enum Metal {
+    /// 键帽、推子帽：和面板同色系的阳极氧化铝。
+    static let cap = LinearGradient(colors: [Color(white: 0.31), Color(white: 0.19)], startPoint: .top, endPoint: .bottom)
+    /// 唱臂、转盘边：同一块铝的抛光面，亮度压低，不从面板上跳出来。
+    static let polished = LinearGradient(colors: [Color(white: 0.72), Color(white: 0.34), Color(white: 0.56)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+/// 键帽本体：顶面高光 + 下方一圈凹槽阴影。
+private struct MetalKey: View {
+    let down: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        shape.fill(Metal.cap)
+            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(down ? 0.08 : 0.24), .white.opacity(0.04)],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .brightness(down ? -0.05 : 0)
+            .shadow(color: .black.opacity(0.7), radius: down ? 1 : 3, y: down ? 1 : 3)
+    }
+}
+
+/// 金属键：按下（或锁定）时下沉。
+private struct MetalKeyStyle: ButtonStyle {
+    var latched = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let down = configuration.isPressed || latched
+        configuration.label
+            .foregroundStyle(.white.opacity(0.92))
+            .background(MetalKey(down: down))
+            .offset(y: configuration.isPressed ? 2 : (latched ? 1 : 0))
+            .padding(.bottom, 4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.09), value: down)
+    }
+}
+
+// MARK: - 唱机
+
+/// 铝质转盘 + 黑胶 + 唱臂，直接装在面板上。所有尺寸都按唱片直径推算，整机随可用空间缩放。
+private struct Turntable: View {
+    @ObservedObject var playback: PlaybackState
+    let coverURL: URL?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            // 横向要放下唱片 + 右侧唱臂（约 1.2 个直径），纵向是唱片 + 边距。
+            let d = max(100, min((geo.size.width - 28) / 1.22, geo.size.height - 22))
+            let deck = CGSize(width: min(geo.size.width, d * 1.38), height: d + 22)
+            let center = CGPoint(x: deck.width / 2 - d * 0.09, y: deck.height / 2)
+            let pivot = CGPoint(x: center.x + d * 0.62, y: center.y - d * 0.36)
+            ZStack {
+                platter(d).position(center)
+                Vinyl(coverURL: coverURL, diameter: d * 0.96,
+                      isSpinning: playback.isPlaying && !playback.isScrubbing && !reduceMotion)
+                    .position(center)
+                Tonearm(length: d * 0.70, diameter: d, angle: armAngle(d: d, center: center, pivot: pivot), pivot: pivot)
+                    .animation(reduceMotion ? nil : .spring(response: 0.7, dampingFraction: 0.86), value: onRecord)
+                // 电源指示灯
+                Circle()
+                    .fill(playback.isPlaying ? Color("AccentColor") : Color(white: 0.25))
+                    .frame(width: 8, height: 8)
+                    .shadow(color: playback.isPlaying ? Color("AccentColor") : .clear, radius: 5)
+                    .position(x: deck.width - 16, y: deck.height - 16)
+            }
+            .frame(width: deck.width, height: deck.height)
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .accessibilityHidden(true)
     }
 
-    private func transportButton(_ symbol: String, label: String, size: CGFloat, diameter: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
-                .frame(width: diameter, height: diameter)
-                .contentShape(Circle())
+    private var onRecord: Bool { playback.isPlaying || playback.isScrubbing || playback.isBuffering }
+
+    /// 唱臂角度（0° 朝右，顺时针）。停放时竖直向下；播放时针尖落在纹路上，半径随进度从外圈收到内圈。
+    private func armAngle(d: CGFloat, center: CGPoint, pivot: CGPoint) -> Double {
+        guard onRecord else { return 90 }
+        let time = playback.isScrubbing ? playback.scrubTime : playback.currentTime
+        let progress = min(max(time / max(playback.duration, 0.001), 0), 1)
+        let radius = d * (0.455 - 0.135 * CGFloat(progress))
+        let length = d * 0.70
+        let dx = center.x - pivot.x, dy = center.y - pivot.y
+        let dist = (dx * dx + dy * dy).squareRoot()
+        let cosine = (length * length + dist * dist - radius * radius) / (2 * length * dist)
+        return Double(atan2(dy, dx) - acos(min(max(cosine, -1), 1))) * 180 / .pi
+    }
+
+    private func platter(_ d: CGFloat) -> some View {
+        Circle()
+            .fill(Metal.polished)
+            .frame(width: d * 1.02, height: d * 1.02)
+            .shadow(color: .black.opacity(0.6), radius: 7, y: 4)
+    }
+}
+
+/// 唱臂：底座固定，臂杆、唱头、配重绕支点一起转。
+private struct Tonearm: View {
+    let length: CGFloat
+    let diameter: CGFloat
+    let angle: Double
+    let pivot: CGPoint
+
+    var body: some View {
+        let base = diameter * 0.17
+        ZStack {
+            Circle().fill(Metal.polished).frame(width: base, height: base)
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 3)
+                .position(pivot)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Metal.polished).frame(width: length, height: diameter * 0.022)
+                // 配重（支点后方）
+                RoundedRectangle(cornerRadius: 3).fill(Metal.polished)
+                    .frame(width: diameter * 0.09, height: diameter * 0.085)
+                    .offset(x: -diameter * 0.12)
+                // 唱头
+                RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.12))
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
+                    .frame(width: diameter * 0.11, height: diameter * 0.062)
+                    .offset(x: length - diameter * 0.085)
+            }
+            .frame(width: length, height: diameter * 0.09, alignment: .leading)
+            .shadow(color: .black.opacity(0.45), radius: 3, x: 2, y: 4)
+            .rotationEffect(.degrees(angle), anchor: .leading)
+            .position(x: pivot.x + length / 2, y: pivot.y)
+            Circle().fill(Color(white: 0.2)).frame(width: base * 0.38, height: base * 0.38)
+                .overlay(Circle().strokeBorder(Metal.polished, lineWidth: 1.5))
+                .position(pivot)
         }
-        .buttonStyle(PlayerPressStyle())
-        .accessibilityLabel(label)
     }
 }
 
@@ -154,7 +285,7 @@ private struct Vinyl: View {
     @State private var spinStart: Date?
 
     var body: some View {
-        let label = diameter * 0.62
+        let label = diameter * 0.52
         ZStack {
             TimelineView(.animation(paused: spinStart == nil)) { context in
                 let extra = spinStart.map { context.date.timeIntervalSince($0) * Self.degreesPerSecond } ?? 0
@@ -218,47 +349,59 @@ private struct Vinyl: View {
 
 // MARK: - 音频进度条
 
-/// 音频进度条：整条 32pt 高的热区；轨道 4pt，拖动时加粗到 8pt、圆点放大；
-/// 下面左边是已播时间、右边是剩余时间（"-3:12"），拖动时已播时间变粉，剩余时间按目标位置实时变化。
+/// 音频进度条：整条 44pt 高的热区；凹槽里走一个金属推子，拖动时推子略微放大；
+/// 下面左边是已播时间、右边是剩余时间（"-3:12"），拖动时已播时间提亮，剩余时间按目标位置实时变化。
 private struct AudioScrubber: View {
     @ObservedObject var playback: PlaybackState
+    @State private var haptics = ScrubHaptics()
 
     var body: some View {
         let duration = max(playback.duration, 0.001)
         let value = playback.isScrubbing ? playback.scrubTime : playback.currentTime
         let fraction = CGFloat(min(max(value / duration, 0), 1))
         let dragging = playback.isScrubbing
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             GeometryReader { geo in
-                let trackH: CGFloat = dragging ? 8 : 4
-                let knob: CGFloat = dragging ? 20 : 12
+                let knobW: CGFloat = 26
+                let travel = max(geo.size.width - knobW, 1)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(PlayerTheme.track).frame(height: trackH)
-                    Capsule().fill(Color.white.opacity(0.35))
-                        .frame(width: max(trackH, geo.size.width * CGFloat(min(max(playback.bufferedTime / duration, 0), 1))), height: trackH)
-                    Capsule().fill(Color("AccentColor"))
-                        .frame(width: max(trackH, geo.size.width * fraction), height: trackH)
-                    Circle().fill(.white)
-                        .frame(width: knob, height: knob)
-                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                        .offset(x: min(max(geo.size.width * fraction - knob / 2, 0), geo.size.width - knob))
+                    // 凹槽
+                    ZStack(alignment: .leading) {
+                        Color.black.opacity(0.7)
+                        Color.white.opacity(0.22)
+                            .frame(width: geo.size.width * CGFloat(min(max(playback.bufferedTime / duration, 0), 1)))
+                        Color("AccentColor").frame(width: knobW / 2 + travel * fraction)
+                    }
+                    .frame(height: 8)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
+                    // 推子帽：中间一道指示线
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Metal.cap)
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+                        .overlay(Capsule().fill(Color.white.opacity(0.9)).frame(width: 2.5, height: 14))
+                        .frame(width: knobW, height: 26)
+                        .shadow(color: .black.opacity(0.5), radius: 3, y: 3)
+                        .scaleEffect(dragging ? 1.15 : 1)
+                        .offset(x: travel * fraction)
                 }
-                .frame(height: 32)
+                .frame(height: 44)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
-                            if !playback.isScrubbing { playback.beginScrub() }
-                            playback.scrub(to: Double(drag.location.x / max(geo.size.width, 1)) * duration)
+                            if !playback.isScrubbing { playback.beginScrub(); haptics.begin(at: playback.currentTime) }
+                            playback.scrub(to: Double((drag.location.x - knobW / 2) / travel) * duration)
+                            haptics.move(to: playback.scrubTime, duration: playback.duration)
                         }
-                        .onEnded { _ in playback.endScrub() }
+                        .onEnded { _ in playback.endScrub(); haptics.end() }
                 )
                 .animation(.spring(response: 0.25, dampingFraction: 0.8), value: dragging)
             }
-            .frame(height: 32)
+            .frame(height: 44)
             HStack {
                 Text(Self.timeText(value))
-                    .foregroundStyle(dragging ? Color("AccentColor") : PlayerTheme.secondary)
+                    .foregroundStyle(dragging ? Color.white : PlayerTheme.secondary)
                     .fontWeight(dragging ? .semibold : .regular)
                 Spacer()
                 Text("-" + Self.timeText(max(0, playback.duration - value)))

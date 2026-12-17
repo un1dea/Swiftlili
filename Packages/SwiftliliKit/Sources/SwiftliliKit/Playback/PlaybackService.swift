@@ -9,6 +9,8 @@ public final class PlaybackService {
     public struct StreamCandidates {
         public let video: [URL]
         public let audio: [URL]
+        /// 实际选中的视频流（档位以它为准）。
+        public let videoStream: DASHStream
         public let payload: PlayURLPayload
 
         public var first: (URL, URL)? {
@@ -23,9 +25,11 @@ public final class PlaybackService {
     /// 同一套请求头，curl 与独立播放器都正常，App 内约一半概率 400）。
     /// 把候选留全，加载失败才能换节点重试。
     public func streamCandidates(bvid: String, cid: Int64, quality: Int) async throws -> StreamCandidates {
-        let envelope = try await APIClient.shared.send(PlayURLEndpoint(bvid: bvid, cid: cid, quality: quality))
+        let best = quality == CodecSelector.bestQuality
+        // qn=0 在 B 站等于没指定（只给默认低档），取最高档要按 127 请求。
+        let envelope = try await APIClient.shared.send(PlayURLEndpoint(bvid: bvid, cid: cid, quality: best ? 127 : quality))
         guard envelope.code == 0, let payload = envelope.data,
-              let video = CodecSelector.video(from: payload.dash.video, quality: payload.quality),
+              let video = CodecSelector.video(from: payload.dash.video, quality: best ? quality : payload.quality),
               let audio = CodecSelector.audio(from: payload.dash.audio) else {
             throw APIError.server(code: envelope.code, message: envelope.message)
         }
@@ -34,7 +38,7 @@ public final class PlaybackService {
         guard !videoURLs.isEmpty, !audioURLs.isEmpty else {
             throw APIError.server(code: envelope.code, message: envelope.message)
         }
-        return StreamCandidates(video: videoURLs, audio: audioURLs, payload: payload)
+        return StreamCandidates(video: videoURLs, audio: audioURLs, videoStream: video, payload: payload)
     }
 
     /// 兼容用的便捷入口：只要每个流的首选地址。

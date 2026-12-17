@@ -81,6 +81,8 @@ final class MobileUserModel: ObservableObject {
     @Published var notice: String?
     private var page = 0
     private var started = false
+    /// 只拉投稿、不拉资料时（「关注」页），卡片上的 UP 主名用它。
+    var knownName = ""
 
     init(mid: Int64) { self.mid = mid }
 
@@ -141,7 +143,7 @@ final class MobileUserModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let name = profile?.name ?? ""
+            let name = profile?.name ?? knownName
             let mapped = data.list.vlist.map {
                 Video(id: $0.bvid, title: $0.title, creator: name,
                       views: "\(Formatters.count($0.play))播放",

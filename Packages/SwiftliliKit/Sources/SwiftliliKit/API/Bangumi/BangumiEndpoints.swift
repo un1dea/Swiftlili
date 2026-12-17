@@ -248,9 +248,10 @@ public struct BangumiSeasonEndpoint: BiliEndpoint {
     public typealias Response = PGCEnvelope<BangumiSeason>
     public let host = "api.bilibili.com"
     public let path = "/pgc/view/web/season"
-    public let seasonID: Int64
-    public var queryItems: [URLQueryItem] { [.init(name: "season_id", value: String(seasonID))] }
-    public init(seasonID: Int64) { self.seasonID = seasonID }
+    private let query: URLQueryItem
+    public var queryItems: [URLQueryItem] { [query] }
+    public init(seasonID: Int64) { query = .init(name: "season_id", value: String(seasonID)) }
+    public init(episodeID: Int64) { query = .init(name: "ep_id", value: String(episodeID)) }
 }
 
 public struct BangumiEpisode: Identifiable, Hashable, Sendable {
@@ -267,6 +268,25 @@ public struct BangumiEpisode: Identifiable, Hashable, Sendable {
     public let cover: URL?
     public let durationSeconds: Int
     public var id: Int64 { epID }
+}
+
+public extension BangumiEpisode {
+    /// 分集名："第2话 吃七草粥"。
+    var displayName: String {
+        if !showTitle.isEmpty { return showTitle }
+        return longTitle.isEmpty ? "第\(number)话" : "第\(number)话 \(longTitle)"
+    }
+}
+
+public extension BangumiSeason {
+    /// 播放页标题："番剧名 分集名"。分集稿件自己的标题只是"【合集】番剧名 2"这类编号，不拿来显示。
+    func playbackTitle(bvid: String) -> String? {
+        guard let episode = episodes.first(where: { $0.bvid == bvid }) else { return nil }
+        let name = episode.displayName
+        if name.contains(title) { return name }
+        // 电影等只有一集的，分集名常是"正片"。
+        return name == "正片" ? title : "\(title) \(name)"
+    }
 }
 
 public struct BangumiSeasonRef: Identifiable, Hashable, Sendable {
@@ -296,6 +316,18 @@ public struct BangumiSeason: Decodable, Sendable {
     public let pubTimeShow: String
     public let episodes: [BangumiEpisode]
     public let seasons: [BangumiSeasonRef]
+    /// 1 番剧 / 2 电影 / 3 纪录片 / 4 国创 / 5 电视剧，上报观看进度时要带。
+    public let type: Int
+    /// 账号记录的观看进度（登录后才有）。`seconds == -1` 表示这一集已看完。
+    public let accountProgress: (epID: Int64, seconds: Int)?
+
+    private struct UserStatus: Decodable {
+        struct Progress: Decodable {
+            let lastEpID: Int64?; let lastTime: Int?
+            enum CodingKeys: String, CodingKey { case lastEpID = "last_ep_id", lastTime = "last_time" }
+        }
+        let progress: Progress?
+    }
 
     private struct Ep: Decodable {
         let id: Int64; let aid: Int64; let cid: Int64; let bvid: String
@@ -319,7 +351,7 @@ public struct BangumiSeason: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case seasonID = "season_id", title, cover, evaluate, actors, staff, styles, areas, rating, stat
-        case newEp = "new_ep", publish, episodes, seasons
+        case newEp = "new_ep", publish, episodes, seasons, type, userStatus = "user_status"
     }
 
     public init(from decoder: Decoder) throws {
@@ -340,6 +372,9 @@ public struct BangumiSeason: Decodable, Sendable {
         let publish = try? c.decode(Publish.self, forKey: .publish)
         isFinish = (publish?.isFinish ?? 0) == 1
         pubTimeShow = publish?.pubTimeShow ?? ""
+        type = (try? c.decode(Int.self, forKey: .type)) ?? 1
+        let progress = (try? c.decode(UserStatus.self, forKey: .userStatus))?.progress
+        accountProgress = progress?.lastEpID.flatMap { $0 > 0 ? (epID: $0, seconds: progress?.lastTime ?? 0) : nil }
         episodes = ((try? c.decode([Lossy<Ep>].self, forKey: .episodes)) ?? []).compactMap(\.value).map {
             BangumiEpisode(epID: $0.id, aid: $0.aid, cid: $0.cid, bvid: $0.bvid, number: $0.title ?? "",
                            longTitle: $0.longTitle ?? "", showTitle: $0.showTitle ?? "", badge: $0.badge ?? "",

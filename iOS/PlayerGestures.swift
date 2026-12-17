@@ -47,16 +47,18 @@ enum SystemVolume {
     }
 }
 
-/// 拖动进度时的触感：开始一下、每跨过一个刻度「嗒」一下、拖到头 / 尾再重一下、松手一下。
+/// 拖动进度 / 音量 / 亮度时的触感：开始一下、每跨过一个刻度「嗒」一下、拖到头 / 尾再重一下、松手一下。
 @MainActor
-private final class ScrubHaptics {
+final class ScrubHaptics {
     private let tick = UISelectionFeedbackGenerator()
     private let edge = UIImpactFeedbackGenerator(style: .rigid)
     private let soft = UIImpactFeedbackGenerator(style: .soft)
-    /// 每多少秒一个刻度。
-    private let step = 5.0
+    /// 每多少秒（音量 / 亮度：多少比例）一个刻度。
+    private let step: Double
     private var lastBucket = 0
     private var atEdge = false
+
+    init(step: Double = 5) { self.step = step }
 
     func begin(at time: Double) {
         lastBucket = Int((time / step).rounded(.down)); atEdge = false
@@ -92,11 +94,12 @@ struct PlayerGestureLayer: View {
     @State private var axis: Axis?
     @State private var baseValue: Double = 0
     @State private var baseTime: Double = 0
-    /// 方向锁定那一刻的位移：之后的调节量从这里起算。否则起手的 14pt 判定距离会被一次性算进去，第一下就跳一大截。
+    /// 方向锁定那一刻的位移：之后的调节量从这里起算。否则起手的 2pt 判定距离会被一次性算进去，第一下就跳一大截。
     @State private var anchor: CGSize = .zero
     /// 亮度 / 音量：状态条出现之前（这个时刻之前）的手指移动一律不算，以状态条出现的那一刻为起点。
     @State private var armAt = Date.distantPast
     @State private var scrubHaptics = ScrubHaptics()
+    @State private var levelHaptics = ScrubHaptics(step: 1.0 / 16)
 
     var body: some View {
         GeometryReader { geo in
@@ -109,7 +112,7 @@ struct PlayerGestureLayer: View {
                     onBoost: { if allowsSeek { playback.setBoost($0) } },
                     onPinch: { playback.isFullscreen = $0 }))
                 .gesture(
-                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .local)
                         .onChanged { value in change(value, in: geo.size) }
                         .onEnded { _ in end() }
                 )
@@ -158,10 +161,12 @@ struct PlayerGestureLayer: View {
                     axis = .brightness
                     baseValue = Double(UIScreen.main.brightness)
                     armAt = Date().addingTimeInterval(Self.hudLeadIn)
+                    levelHaptics.begin(at: baseValue)
                 } else {
                     axis = .volume
                     baseValue = SystemVolume.current
                     armAt = Date().addingTimeInterval(Self.hudLeadIn)
+                    levelHaptics.begin(at: baseValue)
                 }
             } else { return }
             anchor = CGSize(width: rawDX, height: rawDY)
@@ -184,10 +189,12 @@ struct PlayerGestureLayer: View {
         case .brightness:
             let v = min(max(baseValue - Double(dy / max(size.height, 1)) * 1.4, 0), 1)
             UIScreen.main.brightness = CGFloat(v)
+            levelHaptics.move(to: v, duration: 1)
             playback.hud = PlayerHUD(kind: .brightness(v))
         case .volume:
             let v = min(max(baseValue - Double(dy / max(size.height, 1)) * 1.4, 0), 1)
             SystemVolume.set(v)
+            levelHaptics.move(to: v, duration: 1)
             playback.hud = PlayerHUD(kind: .volume(v))
         case nil: break
         }

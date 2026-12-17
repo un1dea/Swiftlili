@@ -403,7 +403,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     private let fixedHead: [NSToolbarItem.Identifier] = [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator]
 
     /// 有「刷新」的页面（工具栏按钮与 ⌘R）。
-    private static let refreshablePages: Set<AppDestination> = [.home, .popular, .dynamic, .live, .history, .watchLater, .favorites]
+    private static let refreshablePages: Set<AppDestination> = [.home, .popular, .dynamic, .live, .history, .watchLater, .favorites, .following]
 
     private func desiredIdentifiers() -> [NSToolbarItem.Identifier] {
         var ids = fixedHead

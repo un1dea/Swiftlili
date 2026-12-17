@@ -123,7 +123,6 @@ final class DynamicViewModel: ObservableObject {
             localLikeOverrides.removeValue(forKey: item.id)
             let legacyCode = legacy.map { "\($0.code)" } ?? "网络失败"
             actionMessage = "点赞失败：新端点 \(response.code)（\(response.message)），旧端点 \(legacyCode)"
-            actionMessage = target ? "已点赞" : "已取消点赞"
         } catch {
             localLikeOverrides.removeValue(forKey: item.id)
             actionMessage = "点赞失败：\(error.localizedDescription)"

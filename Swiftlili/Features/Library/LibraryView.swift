@@ -45,6 +45,8 @@ struct LibraryView: View {
             if model.loadedUserID != uid || model.videos.isEmpty {
                 await model.load(user: appState.user)
                 model.loadedUserID = uid
+            } else {
+                await model.silentRefresh(user: appState.user)
             }
         }
         .onChange(of: appState.refreshTick) { _ in Task { await model.load(user: appState.user) } }

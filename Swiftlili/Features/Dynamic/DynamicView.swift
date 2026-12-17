@@ -10,6 +10,8 @@ struct DynamicView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model = DynamicViewModel.shared
     @State private var commentTarget: DynamicItem?
+    @State private var repostTarget: DynamicItem?
+    @ObservedObject private var reposts = DynamicReposts.shared
 
     private let columnWidth: CGFloat = 680
 
@@ -31,6 +33,7 @@ struct DynamicView: View {
         .sheet(item: $commentTarget) { item in
             DynamicCommentsSheet(item: item)
         }
+        .sheet(item: $repostTarget) { item in DynamicRepostSheet(item: item) }
         .alert("提示", isPresented: Binding(
             get: { model.actionMessage != nil },
             set: { if !$0 { model.actionMessage = nil } }
@@ -48,20 +51,22 @@ struct DynamicView: View {
             TimelineList(
                 items: model.items,
                 columnWidth: columnWidth,
-                signature: { [model] item in
+                signature: { [model, reposts] item in
                     var h = Hasher()
                     h.combine(model.isLiked(item)); h.combine(model.likeCount(item))
-                    h.combine(model.workingIDs.contains(item.id))
+                    h.combine(model.workingIDs.contains(item.id)); h.combine(reposts.count(item))
                     return h.finalize()
                 },
-                content: { [model] item in
+                content: { [model, reposts] item in
                     AnyView(DynamicCard(
                         item: item,
                         isLiked: model.isLiked(item),
                         likeCount: model.likeCount(item),
                         isWorking: model.workingIDs.contains(item.id),
                         onLike: { Task { await model.toggleLike(item) } },
-                        onComment: { commentTarget = item }
+                        onComment: { commentTarget = item },
+                        onForward: { repostTarget = item },
+                        forwardCount: reposts.count(item)
                     ))
                 },
                 onNearEnd: { Task { await model.loadMore() } },

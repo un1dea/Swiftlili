@@ -86,6 +86,31 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    /// 切回页面时静默刷新：只取第一页并到前面，不清空、不转圈，失败就保持原样。
+    func silentRefresh(user: AuthenticatedUser?) async {
+        guard !isLoading, !videos.isEmpty else { return }
+        generation += 1
+        let gen = generation
+        let old = videos
+        let saved = (historyMax, historyViewAt, historyBusiness, page, hasMore)
+        func restorePaging() { (historyMax, historyViewAt, historyBusiness, page, hasMore) = saved }
+        isLoading = true
+        defer { if gen == generation { isLoading = false } }
+        resetPagination()
+        replaceOnNextPage = true
+        do {
+            try await fetchNextPage(user: user, generation: gen)
+            guard gen == generation else { return }
+            // 已经翻出了后续页：旧条目接在后面，翻页位置回到刷新前。稍后再看是整表，直接替换。
+            if mode != .watchLater, old.count > videos.count {
+                appendUnique(old)
+                restorePaging()
+            }
+        } catch {
+            if gen == generation { replaceOnNextPage = false; restorePaging() }
+        }
+    }
+
     func loadMoreIfNeeded(current: Video? = nil, user: AuthenticatedUser?) async {
         if let current, current.id != videos.last?.id { return }
         guard !isLoading, hasMore else { return }
@@ -116,6 +141,7 @@ final class LibraryViewModel: ObservableObject {
             let oldMax = historyMax
             let oldViewAt = historyViewAt
             let oldBusiness = historyBusiness
+            await HistoryReports.settle()
             let response = try await APIClient.shared.send(HistoryEndpoint(
                 max: historyMax,
                 viewAt: historyViewAt,
@@ -201,20 +227,21 @@ final class LibraryViewModel: ObservableObject {
             live.liveOffline = item.liveStatus != 1
             return live
         }
-        guard item.history.business == "archive", let bvid = item.history.bvid else { return nil }
+        guard ["archive", "pgc"].contains(item.history.business), let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
+        let progress = HistoryReports.progress(bvid: item.history.bvid, server: item.progress, duration: item.duration, viewAt: item.viewAt)
         var video = Video(
             id: bvid,
             title: item.title,
             creator: item.authorName,
-            views: item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : (item.progress < 0 ? "已看完" : ""),
+            views: progress > 0 ? "看到 \(Formatters.duration(progress))" : (progress < 0 ? "已看完" : ""),
             published: Formatters.relativeDate(item.viewAt),
             duration: Formatters.duration(item.duration),
             thumbnailURL: secureURL(item.cover),
             ownerID: item.authorMid
         )
-        if item.progress > 0 { video.resumeSeconds = item.progress }
-        if item.progress < 0 { video.watchedFraction = 1 }
-        else if item.progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(item.progress) / Double(item.duration)) }
+        if progress > 0 { video.resumeSeconds = progress }
+        if progress < 0 { video.watchedFraction = 1 }
+        else if progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(progress) / Double(item.duration)) }
         return video
     }
 

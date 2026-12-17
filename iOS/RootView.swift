@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftliliKit
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case home, popular, bangumi, dynamic, me
+    case home, popular, bangumi, dynamic, following, me
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .popular: "热门"
         case .bangumi: "番剧"
         case .dynamic: "动态"
+        case .following: "关注"
         case .me: "我的"
         }
     }
@@ -20,6 +21,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .popular: "SidebarPopular"
         case .bangumi: "SidebarBangumi"
         case .dynamic: "SidebarDynamic"
+        case .following: "SidebarFollowing"
         case .me: "SidebarProfile"
         }
     }
@@ -66,7 +68,8 @@ struct RootView: View {
         // 整棵视图树会重建，页面回到初始状态并重新加载。
         if UIDevice.current.userInterfaceIdiom == .phone {
             TabView(selection: $selection) {
-                ForEach(AppSection.allCases) { section in
+                // 「关注」分栏页只给 iPad；iPhone 从「我的」里进关注列表。
+                ForEach(AppSection.allCases.filter { $0 != .following }) { section in
                     SectionScreen(section: section)
                         .tabItem { Label(section.title, image: section.icon) }
                         .tag(section)
@@ -422,6 +425,7 @@ struct SectionScreen: View {
         case .popular: PopularLiveScreen(popular: DiscoveryViewModel.popularStore)
         case .bangumi: BangumiScreen()
         case .dynamic: DynamicScreen()
+        case .following: FollowingScreen()
         case .me: MeScreen()
         }
     }

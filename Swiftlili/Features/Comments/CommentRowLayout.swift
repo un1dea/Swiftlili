@@ -114,7 +114,8 @@ final class CommentRowLayout {
                 let location = manager.location(forGlyphAt: glyph)          // 相对行片段左上角，y 是基线
                 let size = attachment.bounds.size
                 let rect = CGRect(x: origin.x + line.minX + location.x,
-                                  y: origin.y + line.minY + location.y - size.height - attachment.bounds.minY,
+                                  // 附件字形的 `location.y` 已经含了 `bounds` 的下沉量，这里只减高度，再减一次表情就偏低。
+                                  y: origin.y + line.minY + location.y - size.height,
                                   width: size.width, height: size.height)
                 image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
@@ -377,8 +378,8 @@ final class CommentRowLayout {
             }
             let points = font.pointSize * (emote.size >= 2 ? 2.4 : 1.45)
             let attachment = EmoteAttachment(url: url)
-            // 垂直居中于文字的视觉中心（上升线与下降线的中点），而不是贴着基线。
-            attachment.bounds = CGRect(x: 0, y: (font.ascender + font.descender) / 2 - points / 2 + font.pointSize * 0.21, width: points, height: points)
+            // 垂直居中于中文字形的视觉中心（基线以上约 0.36 个字号），而不是贴着基线。
+            attachment.bounds = CGRect(x: 0, y: font.pointSize * 0.36 - points / 2, width: points, height: points)
             // 先放一张同样大小的透明占位图：没有 image 的附件在新系统的 TextKit 1 里只占 1pt 宽，
             // 图片取回前后排版不一致，表情位置会被挤没。
             let placeholder = NSImage(size: NSSize(width: points, height: points))

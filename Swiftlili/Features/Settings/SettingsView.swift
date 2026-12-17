@@ -83,7 +83,7 @@ struct SettingsView: View {
         SettingsForm {
             SettingsGroup {
                 Picker("默认清晰度", selection: $settings.defaultQuality) {
-                    Text("自动").tag(0); Text("4K").tag(120)
+                    Text("最佳画质").tag(0); Text("4K").tag(120)
                     Text("1080P+ / 60帧").tag(116); Text("1080P").tag(80)
                     Text("720P").tag(64); Text("480P").tag(32)
                 }
@@ -103,7 +103,7 @@ struct SettingsView: View {
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
             } footer: {
-                Text("“记住播放进度”：从历史记录进入的视频接着上次位置播放，并持续上报进度；关闭后只在开始播放时上报一次，之后不再上报。“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
+                Text("“记住播放进度”：看过的视频接着上次位置播放，并持续上报进度；关闭后只在开始播放时上报一次，之后不再上报。“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
             }
         }
     }

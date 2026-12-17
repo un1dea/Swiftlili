@@ -42,6 +42,10 @@ struct MobileSettingsScreen: View {
                 } footer: { Text("开启后，从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
 
                 Section {
+                    Toggle("微光效果", isOn: $settings.ambientGlow)
+                } footer: { Text("让画面的光色晕染到视频上下方。关闭后不再取色，更省电。HDR 和杜比视界视频本身不显示微光。") }
+
+                Section {
                     Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)
                     Toggle("简洁模式", isOn: $settings.danmakuSimpleMode)
                 } header: { Text("弹幕") } footer: { Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时开关。") }

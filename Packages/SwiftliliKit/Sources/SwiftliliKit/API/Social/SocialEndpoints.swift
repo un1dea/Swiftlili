@@ -4,11 +4,13 @@ public struct DynamicFeedEndpoint: BiliEndpoint {
     public typealias Response = BiliEnvelope<DynamicPayload>
     public let offset: String?
     public let page: Int
+    /// "all" 全部 / "video" 只要视频投稿。
+    public let type: String
     public let host = "api.bilibili.com"
     public let path = "/x/polymer/web-dynamic/v1/feed/all"
     public var queryItems: [URLQueryItem] {
         var items = [
-            URLQueryItem(name: "type", value: "all"),
+            URLQueryItem(name: "type", value: type),
             URLQueryItem(name: "page", value: String(page)),
             // B 站的新图文/纯文字动态使用 Opus 数据结构。没有这个特性标记时，
             // 部分 DYNAMIC_TYPE_DRAW 只会返回空的 draw.items，页面只能显示作者信息。
@@ -19,7 +21,7 @@ public struct DynamicFeedEndpoint: BiliEndpoint {
         }
         return items
     }
-    public init(offset: String?, page: Int) { self.offset = offset; self.page = page }
+    public init(offset: String?, page: Int, type: String = "all") { self.offset = offset; self.page = page; self.type = type }
 }
 
 /// 评论对象：决定 `type` 与 `oid`。
@@ -390,8 +392,51 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
                 public let draw: Draw?
                 public let opus: Opus?
             }
+            /// 正文下面的附加卡片。目前只解 UP 主推荐的商品（`ADDITIONAL_TYPE_GOODS`）；
+            /// 其它类型或字段对不上时 `goods` 为 nil，不影响整条动态解码。
+            public struct Additional: Decodable, Sendable {
+                public struct Goods: Sendable, Identifiable {
+                    public let id: Int
+                    public let name: String
+                    public let cover: String
+                    /// 带 ¥ 的展示价，拿不到为空串。
+                    public let price: String
+                    public let jumpURL: String
+                }
+                public let headText: String
+                public let goods: [Goods]
+
+                private enum CodingKeys: String, CodingKey { case goods }
+                private enum GoodsKeys: String, CodingKey { case items; case headText = "head_text" }
+                private struct Raw: Decodable {
+                    let name: String?; let cover: String?; let jumpURL: String?; let price: String?
+                    private enum CodingKeys: String, CodingKey { case name, cover, price; case jumpURL = "jump_url" }
+                    init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        name = try? c.decode(String.self, forKey: .name)
+                        cover = try? c.decode(String.self, forKey: .cover)
+                        jumpURL = try? c.decode(String.self, forKey: .jumpURL)
+                        price = (try? c.decode(String.self, forKey: .price))
+                            ?? (try? c.decode(Double.self, forKey: .price)).map { String(format: "%.2f", $0) }
+                    }
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    let box = try? container.nestedContainer(keyedBy: GoodsKeys.self, forKey: .goods)
+                    headText = (try? box?.decode(String.self, forKey: .headText)) ?? ""
+                    let raw = (try? box?.decode([Raw].self, forKey: .items)) ?? []
+                    goods = raw.enumerated().compactMap { index, item in
+                        guard let name = item.name, let url = item.jumpURL, !url.isEmpty else { return nil }
+                        let price = item.price ?? ""
+                        return Goods(id: index, name: name, cover: item.cover ?? "",
+                                     price: price.isEmpty || price.hasPrefix("¥") ? price : "¥\(price)", jumpURL: url)
+                    }
+                }
+            }
             public let desc: Description?
             public let major: Major?
+            public let additional: Additional?
         }
         public let moduleAuthor: Author; public let moduleDynamic: Body
         public let moduleStat: Stat?

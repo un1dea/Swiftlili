@@ -115,11 +115,17 @@ public final class CommentsViewModel: ObservableObject {
                 isPageLimitReached = false
             } else {
                 pageOffsets.removeValue(forKey: page + 1)
-                isPageLimitReached = data.cursor.isEnd
+                // 正常翻到最后一页同样是 is_end=true。只有第一页就结束、且拿到的条数（含楼中楼）
+                // 少于总数时才像是被截断；是否提示登录还要由界面结合登录状态决定。
+                let received = (pageComments + [data.pinnedReply].compactMap { $0 })
+                    .reduce(0) { $0 + 1 + $1.replyCount }
+                isPageLimitReached = data.cursor.isEnd && page == 1 && totalCount > received
             }
             showPage(page, comments: pageComments)
             errorMessage = nil
         } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
             return
         } catch {
             guard generation == loadGeneration else { return }

@@ -98,7 +98,16 @@ final class AppState: ObservableObject {
     /// 视频页右侧栏当前的标签。放在这里是因为栏宽取决于它（相关推荐窄、评论宽），
     /// 而播放器宽度由 `RootView` 按栏宽算出来。
     enum VideoSidePaneTab: Hashable { case comments, related, episodes }
-    @Published var videoSidePaneTab: VideoSidePaneTab = .related
+    /// 评论 / 相关推荐的选择长期记住（重启后仍在）；「选集」不记，有选集的视频默认就显示它。
+    @Published var videoSidePaneTab: VideoSidePaneTab = UserDefaults.standard.string(forKey: "videoSidePaneTab") == "comments" ? .comments : .related {
+        didSet {
+            if videoSidePaneTab != .episodes {
+                UserDefaults.standard.set(videoSidePaneTab == .comments ? "comments" : "related", forKey: "videoSidePaneTab")
+            }
+        }
+    }
+    /// 看某个合集 / 分 P 时手动切走了选集：同一套选集内切集保持所选，换别的视频又优先显示选集。
+    @Published var episodePaneChoice: (key: String, tab: VideoSidePaneTab)?
     @Published var searchText = ""
     /// 评论配图等的窗口内浏览层（`ImageLightbox`）。非 nil 时显示。
     @Published var lightbox: LightboxState?
@@ -251,7 +260,7 @@ final class AppState: ObservableObject {
 
     /// 打开列表里的一项：直播记录进直播间，其余进视频页。
     func open(_ video: Video) {
-        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid, resumeSeconds: video.resumeSeconds) }
+        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID) }
     }
 
     func openLiveRoom(_ roomID: Int64) {

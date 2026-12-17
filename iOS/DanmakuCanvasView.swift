@@ -110,7 +110,7 @@ final class DanmakuCanvasView: UIView {
         place(at: now)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        special.update(at: now, bounds: bounds, fontScale: fontScale)
+        special.update(at: now, bounds: bounds)
         CATransaction.commit()
     }
 

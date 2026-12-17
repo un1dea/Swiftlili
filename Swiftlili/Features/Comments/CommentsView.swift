@@ -27,6 +27,8 @@ struct CommentsView: View {
     @State private var mediaPreview: CommentMediaPreview?
     @State private var isLoadingNote = false
     /// 评论对象：视频（type=1）或动态（type=17）。
+    /// 已经自动拉过回复的根评论（失败了不反复重试，留着按钮给用户点）。
+    @State private var autoLoadedReplies: Set<Int64> = []
     let subject: CommentSubject
     let paneWidth: CGFloat
     /// 兼容旧调用；右侧栏里不再是卡片。
@@ -81,14 +83,15 @@ struct CommentsView: View {
                 }
             }
 
-            if model.isPageLimitReached { signInForMoreCommentsHint }
+            if model.isPageLimitReached, appState.user == nil { signInForMoreCommentsHint }
 
             Divider()
             pagination
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
         }
-        .task(id: subject) { await model.reload(subject: subject) }
+        .task(id: subject) { autoLoadedReplies = []; await model.reload(subject: subject) }
+        .onChange(of: model.displayComments.map(\.rpid)) { _ in expandShortThreads() }
         .sheet(item: $mediaPreview) { preview in CommentMediaPreviewView(preview: preview) }
         .confirmationDialog(
             "确定删除这条评论？",
@@ -111,6 +114,16 @@ struct CommentsView: View {
     }
 
     // MARK: 行数据与动作
+
+    /// 回复不超过 3 条不折叠（与 iOS 一致）：列表接口没带全预览回复时，自动拉下来直接显示。
+    private func expandShortThreads() {
+        for comment in model.displayComments
+        where (1...3).contains(comment.replyCount) && model.replies(for: comment).count < comment.replyCount
+            && !autoLoadedReplies.contains(comment.rpid) {
+            autoLoadedReplies.insert(comment.rpid)
+            Task { await model.loadMoreReplies(subject: subject, root: comment) }
+        }
+    }
 
     private func rowInput(for comment: Comment) -> CommentRowInput {
         let replies = model.replies(for: comment)
@@ -188,18 +201,14 @@ struct CommentsView: View {
     /// 未登录时 B 站只下发第一页评论，且不再给翻页游标（网页端同样如此，也会提示登录）。
     private var signInForMoreCommentsHint: some View {
         HStack(spacing: 9) {
-            Image(systemName: appState.user == nil ? "person.crop.circle.badge.exclamationmark" : "info.circle")
-                .foregroundStyle(appState.user == nil ? Color.accentColor : .secondary)
-            Text(appState.user == nil
-                 ? "登录后可查看全部 \(Formatters.count(model.totalCount)) 条评论"
-                 : "当前只加载了部分评论（共 \(Formatters.count(model.totalCount)) 条）")
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .foregroundStyle(Color.accentColor)
+            Text("登录后可查看全部 \(Formatters.count(model.totalCount)) 条评论")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            if appState.user == nil {
-                Button("登录") { appState.isShowingLogin = true }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor)
-            }
+            Button("登录") { appState.isShowingLogin = true }
+                .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor)
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))

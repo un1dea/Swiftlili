@@ -130,7 +130,13 @@ struct VideoGrid: NSViewRepresentable {
             updateHeader(new.header)
             var seen = Set<String>()
             let unique = new.videos.filter { seen.insert($0.id).inserted }
+            let previous = videosByID
             videosByID = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0) })
+            // 同一个视频的内容变了（历史进度）：屏幕上的卡片原地更新。
+            for path in collectionView.indexPathsForVisibleItems() {
+                guard let id = dataSource.itemIdentifier(for: path), let video = videosByID[id], previous[id] != video else { continue }
+                (collectionView.item(at: path) as? VideoCellItem)?.configureCell(video)
+            }
             let newIDs = unique.map(\.id)
             // 翻页中：末尾补一排骨架卡片（列数与布局一致），不计入 `ids`，所以不影响"是否整体替换"的判断。
             var newSkeleton = 0
@@ -144,6 +150,8 @@ struct VideoGrid: NSViewRepresentable {
             skeletonCount = newSkeleton
             let displayIDs = newIDs + (0..<newSkeleton).map { "\(VideoGrid.skeletonPrefix)\($0)" }
             let replaced = (pendingRestore != nil && !newIDs.isEmpty) || !newIDs.starts(with: ids)      // 刷新 / 切换数据源：回到顶部
+            // 静默刷新只是把看过的挪到前面、旧条目一个不少：停在原来的位置。
+            let merged = pendingRestore == nil && !ids.isEmpty && Set(newIDs).isSuperset(of: ids)
             ids = newIDs
             var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
@@ -155,7 +163,7 @@ struct VideoGrid: NSViewRepresentable {
                     pendingRestore = nil
                     collectionView.layoutSubtreeIfNeeded()
                     scrollView.restore(offset: y)
-                } else {
+                } else if !merged {
                     scrollView.scrollToTop()
                 }
             } else {

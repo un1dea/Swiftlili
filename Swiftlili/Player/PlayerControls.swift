@@ -19,6 +19,8 @@ struct PlayerControls: View {
     @EnvironmentObject private var appState: AppState
     @State private var isShowingDanmakuSettings = false
     @State private var draft = ""
+    /// 窄窗口里点了「发弹幕」，输入框盖住整行。
+    @State private var composing = false
     @State private var isSending = false
     @State private var sendError: String?
     @FocusState private var fieldFocused: Bool
@@ -53,6 +55,10 @@ struct PlayerControls: View {
                            startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
         )
+        .onAppear { openComposerIfRequested() }
+        .onReceive(controller.$wantsDanmakuComposer) { wants in
+            if wants { openComposerIfRequested() }
+        }
         .onChange(of: isShowingDanmakuSettings) { onInteractionChanged($0 || fieldFocused) }
         .onChange(of: fieldFocused) { focused in
             appState.isTextInputFocused = focused
@@ -66,40 +72,68 @@ struct PlayerControls: View {
 
     // MARK: 按钮行
 
+    /// 三组：播放（左）· 弹幕（中左，输入框吃掉余下宽度）· 画面（右）。组内 4pt，组间至少 20pt。
+    /// 变窄时依次让位：输入框收成图标（点开盖住整行）→ 清晰度 / 倍速 / 画中画收进「⋯」。
     private var buttonRow: some View {
         GeometryReader { geo in
-            // 宽度够：弹幕组居中于整条控制栏；不够：改为夹在左右按钮之间，输入框随剩余空间收缩，避免与右侧按钮重叠。
-            let roomy = geo.size.width >= 780
+            let compact = geo.size.width < 480
+            let tight = geo.size.width < 380
             ZStack {
-                HStack(spacing: 12) {
-                    iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
-                               help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
-                    VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
-                    if roomy {
+                if composing && compact && controller.danmakuEnabled && !controller.isLive {
+                    HStack(spacing: 4) {
+                        sendField(maxWidth: .infinity)
+                        iconButton("xmark", help: "收起") { composing = false; fieldFocused = false }
+                    }
+                    .onAppear { fieldFocused = true }
+                } else {
+                    HStack(spacing: 20) {
+                        HStack(spacing: 4) {
+                            iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
+                                       help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
+                            VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
+                        }
+                        HStack(spacing: 4) { danmakuGroup(compact: compact) }
                         Spacer(minLength: 0)
-                    } else {
-                        HStack(spacing: 8) { danmakuGroup(compact: true) }
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 4) {
+                            if tight {
+                                moreMenu
+                            } else {
+                                qualityMenu
+                                if !controller.isLive { speedMenu }
+                                if controller.isPiPAvailable {
+                                    iconButton(controller.isPiPActive ? "pip.exit" : "pip.enter",
+                                               help: controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
+                                }
+                            }
+                            iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                       help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
+                        }
                     }
-                    qualityMenu
-                    if !controller.isLive { speedMenu }
-                    if controller.isPiPAvailable {
-                        iconButton(controller.isPiPActive ? "pip.exit" : "pip.enter",
-                                   help: controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
-                    }
-                    iconButton(controller.isVideoFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                               help: controller.isVideoFullscreen ? "退出全屏（F）" : "全屏（F）") { controller.toggleFullScreen() }
-                }
-                if roomy {
-                    HStack(spacing: 12) { danmakuGroup(compact: false) }
                 }
             }
-            .frame(height: geo.size.height)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
         // 固定行高：开 / 关弹幕时多出的发送框（28pt）不能让整条控制栏变高变矮。
         .frame(height: 28)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Menu("清晰度") { qualityItems }
+            if !controller.isLive { Menu("播放速度") { speedItems } }
+            if controller.isPiPAvailable {
+                Button(controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .modifier(MontereyCompactPlayerMenu())
+        .fixedSize()
+        .help("更多")
+        .accessibilityLabel("更多")
     }
 
     // MARK: 弹幕：开关 · 发送框 · 设置
@@ -115,20 +149,39 @@ struct PlayerControls: View {
                     Capsule().frame(width: 1.5, height: 19).rotationEffect(.degrees(45))
                 }
             }
-            .frame(width: 26, height: 26).contentShape(Rectangle())
+            .frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .help(controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
         .accessibilityLabel(controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕")
 
         if controller.danmakuEnabled {
-            if !controller.isLive { sendField(compact: compact) }
-            iconButton("slider.horizontal.3", help: "弹幕设置") { isShowingDanmakuSettings.toggle() }
-                .popover(isPresented: $isShowingDanmakuSettings, arrowEdge: .top) { DanmakuSettingsPopover(controller: controller) }
+            danmakuSettingsButton
+            if !controller.isLive {
+                if compact {
+                    iconButton("square.and.pencil", help: "发弹幕") { composing = true }
+                } else {
+                    sendField(maxWidth: 260).padding(.leading, 4)
+                }
+            }
         }
     }
 
+    /// 「弹」字加小齿轮：一眼看出是弹幕的设置，不是通用调节。
+    private var danmakuSettingsButton: some View {
+        Button { isShowingDanmakuSettings.toggle() } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Text("弹").font(.system(size: 14, weight: .semibold)).padding(.trailing, 4).padding(.bottom, 2)
+                Image(systemName: "gearshape.fill").font(.system(size: 8, weight: .bold))
+            }
+            .frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .help("弹幕设置")
+        .accessibilityLabel("弹幕设置")
+        .popover(isPresented: $isShowingDanmakuSettings, arrowEdge: .top) { DanmakuSettingsPopover(controller: controller) }
+    }
+
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
-    private func sendField(compact: Bool) -> some View {
+    private func sendField(maxWidth: CGFloat) -> some View {
         HStack(spacing: 6) {
             TextField(controller.canSendDanmaku ? (appState.user == nil ? "登录后发弹幕" : "发个弹幕…") : "暂不可发送",
                       text: $draft)
@@ -137,16 +190,14 @@ struct PlayerControls: View {
                 .focused($fieldFocused)
                 .disabled(!controller.canSendDanmaku || appState.user == nil || isSending)
                 .onSubmit { send() }
-                .onExitCommand { fieldFocused = false; draft = "" }
+                .onExitCommand { draft = ""; closeComposer() }
             if isSending {
                 ProgressView().controlSize(.small)
             } else if !draft.isEmpty {
-                if !compact || draft.count > 100 {
-                    Text("\(draft.count)/100")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(draft.count > 100 ? .red : .secondary)
-                        .lineLimit(1).fixedSize()
-                }
+                Text("\(draft.count)/100")
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(draft.count > 100 ? .red : .secondary)
+                    .lineLimit(1).fixedSize()
                 Button { send() } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 16))
                 }
@@ -155,22 +206,41 @@ struct PlayerControls: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(minWidth: compact ? 56 : 120, idealWidth: 220, maxWidth: compact ? .infinity : 260, minHeight: 28, maxHeight: 28)
+        .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth, minHeight: 28, maxHeight: 28)
         .background(Color.white.opacity(fieldFocused ? 0.16 : 0.10), in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(sendError == nil ? 0.0 : 0.6), lineWidth: 1))
         .help(sendError ?? "")
         .onChange(of: draft) { _ in sendError = nil }
     }
 
+    /// 回车唤起：展开（窄窗口）并聚焦输入框。控制栏刚出现时要等一拍，焦点才接得住。
+    private func openComposerIfRequested() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard controller.wantsDanmakuComposer else { return }
+            controller.wantsDanmakuComposer = false
+            composing = true
+            fieldFocused = true
+        }
+    }
+
+    /// 退出输入：交还焦点，控制栏恢复定时收起，方向键 / 空格也回到播放器。
+    private func closeComposer() {
+        fieldFocused = false
+        composing = false
+        NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= 100, !isSending else { return }
+        // 没打字直接回车 = 不发了。
+        if text.isEmpty { draft = ""; closeComposer(); return }
+        guard text.count <= 100, !isSending else { return }
         isSending = true
         Task {
             do {
                 try await controller.sendDanmaku(text)
                 draft = ""
-                fieldFocused = false
+                closeComposer()
             } catch {
                 sendError = error.localizedDescription
                 draft = text
@@ -182,47 +252,58 @@ struct PlayerControls: View {
     // MARK: 菜单
 
     private var qualityMenu: some View {
-        Menu {
-            ForEach(controller.qualityOptions, id: \.0) { quality in
-                Button {
-                    controller.requestQuality(quality.0)
-                } label: {
-                    if quality.0 == controller.selectedQuality {
-                        Label(quality.1, systemImage: "checkmark")
-                    } else if controller.vipRequiredQualities.contains(quality.0), !controller.hasVIPAccess {
-                        Label("\(quality.1) · 大会员", systemImage: "lock.fill")
-                    } else { Text(quality.1) }
-                }
-                .disabled(controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess)
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "tv")
-                Text(selectedQualityName).lineLimit(1)
-            }
+        Menu { qualityItems } label: {
+            Text(shortQualityName).lineLimit(1).padding(.horizontal, 6).frame(height: 28)
         }
+        .menuIndicator(.hidden)
         .modifier(MontereyCompactPlayerMenu())
         .fixedSize()
-        .help("清晰度")
+        .help("清晰度：\(selectedQualityName)")
+    }
+
+    @ViewBuilder private var qualityItems: some View {
+        ForEach(controller.qualityOptions, id: \.0) { quality in
+            Button {
+                controller.requestQuality(quality.0)
+            } label: {
+                if quality.0 == controller.selectedQuality {
+                    Label(quality.1, systemImage: "checkmark")
+                } else if controller.vipRequiredQualities.contains(quality.0), !controller.hasVIPAccess {
+                    Label("\(quality.1) · 大会员", systemImage: "lock.fill")
+                } else { Text(quality.1) }
+            }
+            .disabled(controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess)
+        }
     }
 
     private var speedMenu: some View {
-        Menu {
-            ForEach(PlaybackController.speedChoices, id: \.self) { rate in
-                Button { controller.setRate(rate) } label: {
-                    if rate == controller.speed { Label(PlaybackController.rateLabel(rate), systemImage: "checkmark") }
-                    else { Text(PlaybackController.rateLabel(rate)) }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "speedometer")
-                Text(PlaybackController.rateLabel(controller.speed)).monospacedDigit()
-            }
+        Menu { speedItems } label: {
+            Text(controller.speed == 1 ? "倍速" : PlaybackController.rateLabel(controller.speed))
+                .monospacedDigit().padding(.horizontal, 6).frame(height: 28)
         }
+        .menuIndicator(.hidden)
         .modifier(MontereyCompactPlayerMenu())
         .fixedSize()
         .help("播放速度（[ 减速 / ] 加速）")
+    }
+
+    @ViewBuilder private var speedItems: some View {
+        ForEach(PlaybackController.speedChoices, id: \.self) { rate in
+            Button { controller.setRate(rate) } label: {
+                if rate == controller.speed { Label(PlaybackController.rateLabel(rate), systemImage: "checkmark") }
+                else { Text(PlaybackController.rateLabel(rate)) }
+            }
+        }
+    }
+
+    /// 栏上用短名，完整名称在菜单和悬停提示里。
+    private var shortQualityName: String {
+        let name = selectedQualityName
+        if name.contains("杜比") { return "杜比" }
+        // "1080P 高码率" → "1080P+"，"1080P 60帧" 保留帧率，其余只取分辨率（"4K 超高清" → "4K"）。
+        if name.contains("帧") { return name }
+        let head = name.split(separator: " ").first.map(String.init) ?? name
+        return name.contains("高码率") ? head + "+" : head
     }
 
     private var selectedQualityName: String {
@@ -231,7 +312,7 @@ struct PlayerControls: View {
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 26, height: 26).contentShape(Rectangle())
+            Image(systemName: symbol).frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .help(help)
         .accessibilityLabel(help)
@@ -240,15 +321,44 @@ struct PlayerControls: View {
 
 // MARK: - 进度条
 
+/// 拖动进度条时的触控板震动（鼠标拖动时系统自动忽略）：每跨 5 秒一下，到头尾加重一下。
+private final class ScrubHaptics {
+    private var lastBucket = 0
+    private var lastTick = Date.distantPast
+    private var atEdge = false
+
+    func begin(at time: Double) { lastBucket = Int(time / 5); atEdge = false }
+
+    func move(to time: Double, duration: Double) {
+        if time <= 0.01 || time >= duration - 0.01 {
+            if !atEdge { atEdge = true; perform(.levelChange) }
+            return
+        }
+        atEdge = false
+        let bucket = Int(time / 5)
+        // 长视频拖得快时一下跨很多格：限到每秒最多 20 下，免得变成持续嗡鸣。
+        guard bucket != lastBucket, Date().timeIntervalSince(lastTick) >= 0.05 else { return }
+        lastBucket = bucket
+        lastTick = Date()
+        perform(.alignment)
+    }
+
+    private func perform(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+}
+
 /// 进度条：4pt 细条，悬停变 6pt 并显示拖动手柄；拖动时头顶显示目标时间。
 /// 点击任意位置直接跳转；拖动期间画面不 seek，松手时才跳（和旧行为一致）。
 struct PlayerScrubber: View {
     @ObservedObject var controller: PlaybackController
     @ObservedObject private var clock: PlaybackClock
     var onInteractionChanged: (Bool) -> Void
-    @State private var isHovering = false
+    @ObservedObject private var preview = SeekPreviewStore.shared
+    @State private var hoverX: CGFloat?
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
+    @State private var haptics = ScrubHaptics()
 
     init(controller: PlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
         self.controller = controller
@@ -256,15 +366,18 @@ struct PlayerScrubber: View {
         self.onInteractionChanged = onInteractionChanged
     }
 
+    private var isHovering: Bool { hoverX != nil }
     private var duration: Double { max(1, controller.durationSeconds) }
     private var fraction: Double { isScrubbing ? scrubFraction : min(1, max(0, clock.timeSeconds / duration)) }
 
     var body: some View {
         HStack(spacing: 10) {
             Text(format(isScrubbing ? scrubFraction * duration : clock.timeSeconds))
-                .frame(minWidth: 40, alignment: .trailing)
+                .frame(minWidth: 36, alignment: .leading)
+                // 左右两个时间的外缘对齐下面首尾按钮的图标边缘（按钮热区 28pt，图标两侧各留约 9pt）。
+                .padding(.leading, 10)
             track
-            Text(format(controller.durationSeconds)).frame(minWidth: 40, alignment: .leading)
+            Text(format(controller.durationSeconds)).frame(minWidth: 36, alignment: .trailing).padding(.trailing, 8)
         }
         .font(.system(size: 11, weight: .medium).monospacedDigit())
         .onDisappear { if isScrubbing { onInteractionChanged(false) } }
@@ -277,34 +390,41 @@ struct PlayerScrubber: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.2)).frame(height: h)
                 Capsule().fill(Color.white.opacity(0.28)).frame(width: max(0, w * min(1, max(0, clock.bufferedSeconds / duration))), height: h)
-                Capsule().fill(Color.white).frame(width: max(0, w * fraction), height: h)
+                Capsule().fill(AppTheme.accent).frame(width: max(0, w * fraction), height: h)
                 if isHovering || isScrubbing {
                     Circle().fill(Color.white).frame(width: 13, height: 13)
                         .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .offset(x: min(max(w * fraction - 6.5, 0), w - 13))
                 }
-                if isScrubbing {
-                    Text(format(scrubFraction * duration))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Capsule().fill(Color.black.opacity(0.7)))
-                        .offset(x: min(max(w * scrubFraction - 22, 0), max(w - 46, 0)), y: -24)
-                }
             }
             .frame(height: 24)
+            .overlay(alignment: .topLeading) {
+                // 拖动时跟手柄，否则跟鼠标。
+                if let f = isScrubbing ? scrubFraction : hoverX.map({ min(1, max(0, Double($0 / max(w, 1)))) }) {
+                    previewBubble(at: f * duration, x: w * f, trackWidth: w)
+                }
+            }
+            .overlay(HoverTracker { x in
+                if x != nil { preview.prepare(bvid: controller.bvid, cid: controller.cid) }
+                hoverX = x
+            })
             .contentShape(Rectangle())
-            .onHover { isHovering = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        if !isScrubbing { isScrubbing = true; onInteractionChanged(true) }
-                        scrubFraction = min(1, max(0, value.location.x / max(w, 1)))
+                        let f = min(1, max(0, value.location.x / max(w, 1)))
+                        if !isScrubbing { isScrubbing = true; onInteractionChanged(true); haptics.begin(at: f * duration) }
+                        scrubFraction = f
+                        haptics.move(to: f * duration, duration: duration)
                     }
                     .onEnded { value in
                         let f = min(1, max(0, value.location.x / max(w, 1)))
                         controller.seek(to: f * duration)      // 先发布目标，再切回实时值，手柄不会闪回旧位置
                         isScrubbing = false
                         onInteractionChanged(false)
+                        // 按住拖动时收不到鼠标移动事件，`hoverX` 还停在按下的位置：按松手点重置，松在进度条外就收起预览。
+                        let inside = (0...w).contains(value.location.x) && (0...24).contains(value.location.y)
+                        hoverX = inside ? value.location.x : nil
                     }
             )
             .animation(.easeOut(duration: 0.12), value: isHovering)
@@ -316,6 +436,32 @@ struct PlayerScrubber: View {
             }
         }
         .frame(height: 24)
+    }
+
+    /// 轨道上方的预览：有缩略图时画面 + 时间，没有时只有时间。
+    @ViewBuilder private func previewBubble(at time: Double, x: CGFloat, trackWidth: CGFloat) -> some View {
+        let image = preview.image(at: time)
+        let width: CGFloat = image == nil ? 56 : 168
+        let height: CGFloat = image.map { width * CGFloat($0.height) / CGFloat(max($0.width, 1)) } ?? 20
+        let label = Text(format(time))
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill(Color.black.opacity(0.7)))
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .frame(width: width, height: height)
+                    .overlay(alignment: .bottom) { label.padding(.bottom, 4) }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
+            } else {
+                label.frame(width: width, height: height)
+            }
+        }
+        .offset(x: min(max(x - width / 2, 0), max(trackWidth - width, 0)), y: -height - 2)
+        .allowsHitTesting(false)
     }
 
     private func format(_ seconds: Double) -> String {

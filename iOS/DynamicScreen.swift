@@ -181,7 +181,7 @@ struct DynamicScreen: View {
                 feedView
             }
         }
-        .background(Color(.systemGroupedBackground))
+        .background(Color(.systemBackground))
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: session.user?.id) { newID in
             if newID == nil {
@@ -230,15 +230,15 @@ struct DynamicScreen: View {
         return ZStack(alignment: .top) {
             PagerRepresentable(
                 pages: [
-                    AnyView(dynamicList(items: model.items, emptyText: "暂无动态")),
-                    AnyView(dynamicList(items: videoItems, emptyText: "暂无视频动态"))
+                    AnyView(dynamicList(items: model.items, videosOnly: false, emptyText: "暂无动态")),
+                    AnyView(dynamicList(items: videoItems, videosOnly: true, emptyText: "暂无视频动态"))
                 ],
                 selection: $tabIndex,
                 progress: tabProgress
             )
             .ignoresSafeArea(edges: .vertical)
 
-            TopScrim(height: SafeInsets.top + 64, color: Color(.systemGroupedBackground))
+            TopScrim(height: SafeInsets.top + 64, color: Color(.systemBackground))
 
             if UIDevice.current.userInterfaceIdiom == .pad {
                 // iPad（HIG `toolbars.md` / `designing-for-ipados.md`）：与侧栏按钮同一水平中线的工具栏式一行——
@@ -274,12 +274,13 @@ struct DynamicScreen: View {
         if session.user == nil { model.toastMessage = "请先登录" } else { action() }
     }
 
-    private func dynamicList(items: [DynamicItem], emptyText: String) -> some View {
+    private func dynamicList(items: [DynamicItem], videosOnly: Bool, emptyText: String) -> some View {
         ScrollView {
-            LazyVStack(spacing: isPad ? 16 : 12) {
+            // 无卡片的连续列表（`lists-and-tables.md`）：行自带边距，之间用分隔线。
+            LazyVStack(spacing: 0) {
                 Color.clear.frame(height: 42 + SafeInsets.top)
                 if model.isLoading && model.items.isEmpty {
-                    DynamicSkeleton()
+                    DynamicSkeleton(videosOnly: videosOnly)
                 } else if let error = model.errorMessage, model.items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -293,25 +294,39 @@ struct DynamicScreen: View {
                         .padding(.top, 70)
                 } else {
                     ForEach(items) { item in
-                        DynamicCardView(
-                            item: item,
-                            isLiked: model.isLiked(item),
-                            likeCount: model.likeCount(item),
-                            isWorking: model.workingIDs.contains(item.id),
-                            forwardCount: model.forwardCount(item),
-                            onLike: { Task { await model.toggleLike(item) } },
-                            onComment: { requireLogin { commentItem = item } },
-                            onForward: { requireLogin { repostItem = item } },
-                            onOpenVideo: openVideo
-                        )
+                        Group {
+                            if videosOnly {
+                                DynamicVideoRow(
+                                    item: item,
+                                    isLiked: model.isLiked(item),
+                                    onLike: { Task { await model.toggleLike(item) } },
+                                    onComment: { requireLogin { commentItem = item } },
+                                    onForward: { requireLogin { repostItem = item } },
+                                    onOpenVideo: openVideo
+                                )
+                            } else {
+                                DynamicCardView(
+                                    item: item,
+                                    isLiked: model.isLiked(item),
+                                    likeCount: model.likeCount(item),
+                                    isWorking: model.workingIDs.contains(item.id),
+                                    forwardCount: model.forwardCount(item),
+                                    onLike: { Task { await model.toggleLike(item) } },
+                                    onComment: { requireLogin { commentItem = item } },
+                                    onForward: { requireLogin { repostItem = item } },
+                                    onOpenVideo: openVideo
+                                )
+                            }
+                        }
                         .onAppear {
                             if item.id == items.last?.id {
                                 Task { await model.loadMoreIfNeeded(current: item) }
                             }
                         }
+                        Divider().padding(.leading, 16)
                     }
                     if model.isLoadingMore {
-                        DynamicSkeleton(count: 1)
+                        DynamicSkeleton(videosOnly: videosOnly, count: 1)
                     } else if !model.hasMore {
                         Text("没有更多动态了")
                             .font(.footnote)
@@ -320,7 +335,6 @@ struct DynamicScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, isPad ? 24 : 14)
             .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24)
             .frame(maxWidth: isPad ? 760 : 680)
             .frame(maxWidth: .infinity)
@@ -390,7 +404,11 @@ private struct DynamicCardView: View {
             }
 
             if !imageURLs.isEmpty {
-                imageGrid(imageURLs)
+                imageGrid(imageURLs, sourceID: "dynamic-\(item.id)")
+            }
+
+            if let additional = bodyModule.additional, !additional.goods.isEmpty {
+                goodsCard(additional)
             }
 
             if let orig = item.orig {
@@ -440,8 +458,8 @@ private struct DynamicCardView: View {
             }
             .padding(.top, 2)
         }
-        .padding(isPad ? 18 : 14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: isPad ? 18 : 14, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 
     private func archiveEmbed(_ archive: DynamicItem.Modules.Body.Major.Archive, ownerName: String, ownerID: Int64) -> some View {
@@ -498,7 +516,7 @@ private struct DynamicCardView: View {
         .buttonStyle(.plain)
     }
 
-    private func imageGrid(_ urls: [URL]) -> some View {
+    private func imageGrid(_ urls: [URL], sourceID: String) -> some View {
         let cols = urls.count == 1
             ? [GridItem(.flexible())]
             : Array(repeating: GridItem(.flexible(), spacing: 6), count: urls.count == 2 || urls.count == 4 ? 2 : 3)
@@ -506,11 +524,12 @@ private struct DynamicCardView: View {
             ForEach(Array(urls.prefix(9).enumerated()), id: \.offset) { offset, url in
                 Color.secondary.opacity(0.12)
                     .aspectRatio(urls.count == 1 ? 16 / 9 : 1, contentMode: .fit)
-                    .overlay { CachedImage(url: url, showsStatus: true) }
+                    .overlay { CachedImage(url: ImageLightbox.thumbnail(url, width: urls.count == 1 ? 1080 : 720), showsStatus: true) }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
-                    .onTapGesture { ImageLightbox.present(urls: Array(urls.prefix(9)), index: offset) }
+                    .lightboxSource(sourceID, index: offset)
+                    .onTapGesture { ImageLightbox.present(urls: Array(urls.prefix(9)), index: offset, sourceID: sourceID) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("查看大图")
             }
@@ -537,12 +556,57 @@ private struct DynamicCardView: View {
             if let archive = origBody.major?.archive {
                 archiveEmbed(archive, ownerName: origAuthor.name, ownerID: origAuthor.mid)
             } else if !origPics.isEmpty {
-                imageGrid(origPics)
+                imageGrid(origPics, sourceID: "dynamic-\(item.id)-orig")
+            }
+            if let additional = origBody.additional, !additional.goods.isEmpty {
+                goodsCard(additional)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// UP 主推荐的商品：点整行用系统打开链接（装了对应 App 会直接跳过去，否则走浏览器）。
+    private func goodsCard(_ additional: DynamicItem.Modules.Body.Additional) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(additional.headText.isEmpty ? "UP主的推荐" : additional.headText, systemImage: "bag")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(additional.goods) { goods in
+                if let url = secureURL(goods.jumpURL), url.scheme == "https" {
+                    Link(destination: url) {
+                        HStack(spacing: 12) {
+                            Color.secondary.opacity(0.12)
+                                .frame(width: 64, height: 64)
+                                .overlay { CachedImage(url: secureURL(goods.cover).map { ImageLightbox.thumbnail($0, width: 240) }) }
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(goods.name)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                if !goods.price.isEmpty {
+                                    Text("\(goods.price) 起")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Color("AccentColor"))
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.up.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("打开商品页面")
+                }
+            }
+        }
     }
 
     private func secureURL(_ raw: String) -> URL? {
@@ -553,6 +617,80 @@ private struct DynamicCardView: View {
     }
 }
 
+
+/// 「视频」标签的一行：缩略图 + 标题 + UP 主与时间 + 数据。整行点开播放；点赞 / 评论 / 转发长按呼出。
+private struct DynamicVideoRow: View {
+    let item: DynamicItem
+    let isLiked: Bool
+    let onLike: () -> Void
+    let onComment: () -> Void
+    let onForward: () -> Void
+    let onOpenVideo: (Video) -> Void
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    var body: some View {
+        let own = item.modules.moduleDynamic.major?.archive
+        if let archive = own ?? item.orig?.modules.moduleDynamic.major?.archive {
+            let author = item.modules.moduleAuthor
+            // 转发的视频：UP 主是原作者，另起一行标出谁转发的。
+            let owner = own != nil ? author : (item.orig?.modules.moduleAuthor ?? author)
+            let cover = secureURL(archive.cover)
+            let video = Video(id: archive.bvid, title: archive.title, creator: owner.name, views: "\(archive.stat.play)播放",
+                              published: "", duration: archive.durationText, thumbnailURL: cover, ownerID: owner.mid)
+            Button { onOpenVideo(video) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Color.secondary.opacity(0.12)
+                        .frame(width: isPad ? 224 : 148, height: isPad ? 126 : 83)
+                        .overlay { CachedImage(url: cover.map { ImageLightbox.thumbnail($0, width: 480) }) }
+                        .overlay(alignment: .bottomTrailing) {
+                            if !archive.durationText.isEmpty {
+                                Text(archive.durationText)
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .padding(4)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 4) {
+                        if own == nil {
+                            Label("\(author.name) 转发", systemImage: "arrowshape.turn.up.right")
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Text(archive.title)
+                            .font(isPad ? .headline : .subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text([owner.name, author.pubTime].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text("\(archive.stat.play)播放 · \(archive.stat.danmaku)弹幕")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(action: onLike) { Label(isLiked ? "取消点赞" : "点赞", systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup") }
+                Button(action: onComment) { Label("评论", systemImage: "bubble.right") }
+                Button(action: onForward) { Label("转发", systemImage: "arrowshape.turn.up.right") }
+            }
+        }
+    }
+
+    private func secureURL(_ raw: String) -> URL? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if s.hasPrefix("//") { return URL(string: "https:\(s)") }
+        return URL(string: s.replacingOccurrences(of: "http://", with: "https://"))
+    }
+}
 
 /// 动态评论面板：复用视频评论列表（`CommentsList`），评论对象换成动态。
 private struct DynamicCommentsSheet: View {

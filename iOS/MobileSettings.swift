@@ -56,6 +56,8 @@ final class MobileSettings: ObservableObject {
     @Published var defaultSpeed: Double { didSet { defaults.set(defaultSpeed, forKey: "defaultSpeed") } }
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
     @Published var rememberProgress: Bool { didSet { defaults.set(rememberProgress, forKey: "rememberProgress") } }
+    /// 竖屏视频页的微光（画面光色晕到状态栏和标题区）。
+    @Published var ambientGlow: Bool { didSet { defaults.set(ambientGlow, forKey: "ambientGlow") } }
     // 弹幕
     @Published var defaultDanmakuEnabled: Bool { didSet { defaults.set(defaultDanmakuEnabled, forKey: "defaultDanmakuEnabled") } }
     @Published var danmakuSimpleMode: Bool { didSet { defaults.set(danmakuSimpleMode, forKey: "danmakuSimpleMode") } }
@@ -77,13 +79,13 @@ final class MobileSettings: ObservableObject {
 
     static let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     static let qualities: [(title: String, value: Int)] = [
-        ("自动", 0), ("4K", 120), ("1080P+ / 60帧", 116), ("1080P", 80), ("720P", 64), ("480P", 32)
+        ("最佳画质", 0), ("4K", 120), ("1080P+ / 60帧", 116), ("1080P", 80), ("720P", 64), ("480P", 32)
     ]
 
     init() {
         defaults.register(defaults: [
             "appearance": MobileAppearance.system.rawValue, "defaultQuality": 80, "defaultSpeed": 1.0,
-            "autoplay": true, "rememberProgress": true, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
+            "autoplay": true, "ambientGlow": true, "rememberProgress": true, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
             "danmakuArea": 0.75, "danmakuAllowsTop": true, "danmakuAllowsBottom": true, "danmakuAllowsAdvanced": true,
             "danmakuHighLikedOnly": false, "danmakuSmartLevel": 0, "danmakuProtectsShielded": true,
             ImageCache.limitKey: 250, "bufferSeconds": 3.0,
@@ -95,6 +97,7 @@ final class MobileSettings: ObservableObject {
         defaultSpeed = Self.speeds.contains(defaults.double(forKey: "defaultSpeed")) ? defaults.double(forKey: "defaultSpeed") : 1.0
         autoplay = defaults.bool(forKey: "autoplay")
         rememberProgress = defaults.bool(forKey: "rememberProgress")
+        ambientGlow = defaults.bool(forKey: "ambientGlow")
         defaultDanmakuEnabled = defaults.bool(forKey: "defaultDanmakuEnabled")
         danmakuSimpleMode = defaults.bool(forKey: "danmakuSimpleMode")
         let area = defaults.double(forKey: "danmakuArea")

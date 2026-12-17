@@ -48,6 +48,7 @@ private enum ProtobufDanmakuParser {
         var id: UInt64 = 0
         var progress: UInt64 = 0
         var color: UInt64 = 0xFFFFFF
+        var fontSize: UInt64 = 25
         var text = ""
         // 这三个字段以前被直接 skip 掉，导致客户端没有任何可过滤维度。
         var mode: UInt64 = 1      // 字段 3：类型（1/2/3 滚动，4 底部，5 顶部，6 逆向）
@@ -60,6 +61,7 @@ private enum ProtobufDanmakuParser {
             case (1, 0): id = reader.varint() ?? 0
             case (2, 0): progress = reader.varint() ?? 0
             case (3, 0): mode = reader.varint() ?? mode
+            case (4, 0): fontSize = reader.varint() ?? fontSize
             case (5, 0): color = reader.varint() ?? color
             case (6, 0): pool = reader.varint() ?? pool
             case (7, 2): if let bytes = reader.bytes() { text = String(data: bytes, encoding: .utf8) ?? "" }
@@ -77,7 +79,8 @@ private enum ProtobufDanmakuParser {
             mode: Int(mode),
             pool: Int(pool),
             weight: Int(weight),
-            attr: Int(attr)
+            attr: Int(attr),
+            fontSize: Int(truncatingIfNeeded: fontSize)
         )
     }
 }

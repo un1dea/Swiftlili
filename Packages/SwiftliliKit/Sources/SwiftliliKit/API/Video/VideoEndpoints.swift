@@ -129,24 +129,34 @@ public struct HistoryHeartbeatEndpoint: BiliEndpoint {
     public let realTime: Int
     public let startTimestamp: Int
     public let csrf: String
+    /// 番剧分集：带上后账号里的追番进度才会更新。
+    public let episode: (epID: Int64, seasonID: Int64, seasonType: Int)?
     public let host = "api.bilibili.com"
     public let path = "/x/click-interface/web/heartbeat"
     public let method: HTTPMethod = .post
     public var bodyItems: [URLQueryItem] {
-        [
+        var items: [URLQueryItem] = [
             .init(name: "aid", value: String(aid)),
             .init(name: "bvid", value: bvid),
             .init(name: "cid", value: String(cid)),
             .init(name: "played_time", value: String(playedTime)),
             .init(name: "realtime", value: String(realTime)),
             .init(name: "start_ts", value: String(startTimestamp)),
-            .init(name: "type", value: "3"),
+            .init(name: "type", value: episode == nil ? "3" : "4"),
             .init(name: "dt", value: "2"),
             .init(name: "play_type", value: "0"),
             .init(name: "csrf", value: csrf)
         ]
+        if let episode {
+            items += [
+                .init(name: "epid", value: String(episode.epID)),
+                .init(name: "sid", value: String(episode.seasonID)),
+                .init(name: "sub_type", value: String(episode.seasonType))
+            ]
+        }
+        return items
     }
-    public init(aid: Int64, bvid: String, cid: Int64, playedTime: Int, realTime: Int, startTimestamp: Int, csrf: String) { self.aid = aid; self.bvid = bvid; self.cid = cid; self.playedTime = playedTime; self.realTime = realTime; self.startTimestamp = startTimestamp; self.csrf = csrf }
+    public init(aid: Int64, bvid: String, cid: Int64, playedTime: Int, realTime: Int, startTimestamp: Int, csrf: String, episode: (epID: Int64, seasonID: Int64, seasonType: Int)? = nil) { self.aid = aid; self.bvid = bvid; self.cid = cid; self.playedTime = playedTime; self.realTime = realTime; self.startTimestamp = startTimestamp; self.csrf = csrf; self.episode = episode }
 }
 
 public struct HeartbeatResponse: Decodable, Sendable {
@@ -192,16 +202,38 @@ public struct VideoDetailPayload: Decodable, Sendable {
     public let owner: Owner
     public let pages: [Page]
     public let stat: Stat
+    /// 发布时间（Unix 秒）。
+    public let pubdate: Int?
     /// 视频合集（B 站叫 `ugc_season`）。**不在任何合集里的稿件没有这个字段**，
     /// 所以必须可选；缺失不是错误。
     ///
     /// 实测：这个字段一次带回**整个合集**的全部剧集（例：61 集全在里面），
     /// 所以连续播放不需要再打 `seasons_archives_list` 那个分页接口。
     public let season: VideoSeason?
+    /// 充电专属稿件，以及当前账号能不能看完整版（给 UP 主充过电才能）。
+    public let isUpowerExclusive: Bool?
+    public let isUpowerPlay: Bool?
+    /// 番剧分集稿件会带跳转地址（`…/bangumi/play/ep123`）。
+    public let redirectURL: String?
+
+    /// 是番剧分集时给出 ep_id：视频页据此按番剧打开（历史、搜索等任何入口都一样）。
+    public var bangumiEpisodeID: Int64? {
+        guard let redirectURL, let range = redirectURL.range(of: "/bangumi/play/ep") else { return nil }
+        return Int64(redirectURL[range.upperBound...].prefix { $0.isNumber })
+    }
+
+    /// 当前账号看不了的充电专属视频给出提示文案；能正常播放时为 nil。不支持试看。
+    public var chargeNotice: String? {
+        guard isUpowerExclusive == true, isUpowerPlay != true else { return nil }
+        return "这是「\(owner.name)」的充电专属视频。请到哔哩哔哩官方 App 或网页为 UP 主开通包月充电后观看。"
+    }
 
     public enum CodingKeys: String, CodingKey {
-        case bvid, aid, title, desc, pic, owner, pages, stat
+        case bvid, aid, title, desc, pic, owner, pages, stat, pubdate
         case season = "ugc_season"
+        case isUpowerExclusive = "is_upower_exclusive"
+        case isUpowerPlay = "is_upower_play"
+        case redirectURL = "redirect_url"
     }
 }
 
@@ -332,9 +364,51 @@ public struct DASHStream: Decodable, Sendable {
     public let codecs: String
     public let width: Int?
     public let height: Int?
+    /// 接口给的是字符串，如 "30.000"。
+    public let frameRate: String?
     public enum CodingKeys: String, CodingKey {
-        case id, bandwidth, codecid, codecs, width, height
+        case id, bandwidth, codecid, codecs, width, height, frameRate
         case baseURL = "baseUrl"
         case backupURL = "backupUrl"
     }
+}
+
+/// 进度条缩略图：若干张拼图 + 每格对应的秒数。
+public struct VideoShot: Decodable, Sendable {
+    public let columns: Int
+    public let rows: Int
+    public let cellWidth: Int
+    public let cellHeight: Int
+    public let images: [String]
+    public let index: [Int]
+
+    private enum CodingKeys: String, CodingKey {
+        case columns = "img_x_len", rows = "img_y_len", cellWidth = "img_x_size", cellHeight = "img_y_size", images = "image", index
+    }
+
+    /// `time` 秒处用哪一格（跨拼图连续编号）。`index` 开头多一个占位的 0，所以要减一。
+    public func frame(at time: Double) -> Int? {
+        guard columns > 0, rows > 0, !images.isEmpty, !index.isEmpty else { return nil }
+        var low = 0, high = index.count
+        while low < high {
+            let mid = (low + high) / 2
+            if Double(index[mid]) <= time { low = mid + 1 } else { high = mid }
+        }
+        return min(max(low - 2, 0), images.count * columns * rows - 1)
+    }
+}
+
+public struct VideoShotEndpoint: BiliEndpoint {
+    public struct Response: Decodable, Sendable {
+        public let code: Int
+        public let data: VideoShot?
+    }
+    public let bvid: String
+    public let cid: Int64
+    public let host = "api.bilibili.com"
+    public let path = "/x/player/videoshot"
+    public var queryItems: [URLQueryItem] {
+        [.init(name: "bvid", value: bvid), .init(name: "cid", value: String(cid)), .init(name: "index", value: "1")]
+    }
+    public init(bvid: String, cid: Int64) { self.bvid = bvid; self.cid = cid }
 }

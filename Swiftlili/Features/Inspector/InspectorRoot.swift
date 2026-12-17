@@ -32,7 +32,11 @@ struct InspectorRoot: View {
 @MainActor
 final class VideoSidePaneCenter: ObservableObject {
     static let shared = VideoSidePaneCenter()
-    @Published var model: VideoDetailViewModel?
+    @Published var model: VideoDetailViewModel? {
+        didSet { if let playlist = model?.playlist { lastPlaylist = playlist } }
+    }
+    /// 旧页面先消失、新页面后出现时 `model` 会短暂为 nil，队列单独留一份。
+    var lastPlaylist: PlaybackPlaylist?
     private init() {}
 }
 
@@ -47,12 +51,25 @@ private struct VideoInspector: View {
     private var isBangumi: Bool { model.seasonID != nil }
     private var hasEpisodes: Bool { model.playlist?.isPresentable == true }
 
-    /// 当前要显示的标签。没有选集时，停留在"选集"上的状态要回到评论。
+    /// 当前要显示的标签。有选集时优先选集（除非在这套选集里手动切走过）；否则用记住的评论 / 相关推荐。
     private var tab: Tab {
-        let current = appState.videoSidePaneTab
-        if current == .episodes && !hasEpisodes { return .comments }
-        if current == .related && isBangumi { return .comments }
-        return current
+        if let key = episodesKey {
+            if let choice = appState.episodePaneChoice, choice.key == key { return available(choice.tab) }
+            return .episodes
+        }
+        return available(appState.videoSidePaneTab == .episodes ? .comments : appState.videoSidePaneTab)
+    }
+
+    private var episodesKey: String? {
+        guard hasEpisodes, let playlist = model.playlist else { return nil }
+        return "\(playlist.panelTitle)|\(playlist.entries.first?.bvid ?? "")"
+    }
+
+    private func available(_ tab: Tab) -> Tab { tab == .related && isBangumi ? .comments : tab }
+
+    private func select(_ tab: Tab) {
+        if let key = episodesKey { appState.episodePaneChoice = (key, tab) }
+        if tab != .episodes { appState.videoSidePaneTab = tab }
     }
 
     var body: some View {
@@ -77,7 +94,7 @@ private struct VideoInspector: View {
         if hasEpisodes { options.append(("选集", .episodes)) }
         // 撑满宽度，左右边距与下面的内容（评论 14pt）对齐。
         return FullWidthSegmented(options: options, selection: Binding(
-            get: { tab }, set: { appState.videoSidePaneTab = $0 }
+            get: { tab }, set: { select($0) }
         ))
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
@@ -120,6 +137,8 @@ private extension View {
     /// 切换标签时只改显隐与可交互性，视图本身保留。
     func paneVisibility(_ visible: Bool) -> some View {
         opacity(visible ? 1 : 0)
+            // 只变透明的话，评论里可选中文字的"工"字光标仍会盖在选集列表上；移出可见区域。
+            .offset(x: visible ? 0 : 10_000)
             .allowsHitTesting(visible)
             .accessibilityHidden(!visible)
     }

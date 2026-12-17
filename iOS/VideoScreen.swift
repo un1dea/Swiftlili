@@ -10,8 +10,11 @@ final class VideoPageModel: ObservableObject {
     /// 从历史记录进入时的上次位置（秒）。
     private var resumeSeconds: Int?
     /// 番剧分集：非 nil 时页面显示番剧的「选集」，一集播完自动接下一集。
-    let seasonID: Int64?
+    @Published private(set) var seasonID: Int64?
     @Published var episodes: [BangumiEpisode] = []
+    @Published private var season: BangumiSeason?
+    /// 番剧分集的显示标题；普通稿件为 nil。
+    var bangumiTitle: String? { season?.playbackTitle(bvid: bvid) }
     private var endObserver: NSObjectProtocol?
     @Published var detail: VideoDetailPayload?
     @Published var playback: PlaybackState?
@@ -71,6 +74,20 @@ final class VideoPageModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
+            // 历史等入口只给了 bvid：稿件是番剧分集时按番剧打开。
+            if seasonID == nil, let episode = data.bangumiEpisodeID,
+               let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(episodeID: episode)).result {
+                self.season = season
+                episodes = season.episodes
+                seasonID = season.seasonID
+            }
+            // 从番剧页进来的：同样在页面成型前拿到番剧名和选集，标题不会先显示稿件编号。
+            if let seasonID, season == nil,
+               let found = try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: seasonID)).result {
+                season = found
+                episodes = found.episodes
+            }
+            // 放在番剧判断之后：页面一次成型，评论区不会被重建、请求不会中途取消。
             detail = data
             likeCount = data.stat.like
             coinCount = data.stat.coin
@@ -78,14 +95,16 @@ final class VideoPageModel: ObservableObject {
             shareCount = data.stat.share
             Task { await loadInteractionState() }
             if seasonID == nil { Task { await loadRelated() } }
-            if let seasonID, episodes.isEmpty {
-                Task { [weak self] in
-                    if let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(seasonID: seasonID)).result {
-                        self?.episodes = season.episodes
-                    }
-                }
+            // 分 P 视频回到上次看的那一 P。
+            var start: Double?
+            if MobileSettings.shared.rememberProgress, let first = data.pages.first,
+               let point = await HistoryReports.resumePoint(aid: data.aid, bvid: bvid, cid: first.cid),
+               let index = data.pages.firstIndex(where: { $0.cid == point.cid }),
+               point.seconds < Double(data.pages[index].duration) - 5 {
+                pageIndex = index
+                start = point.seconds
             }
-            await play(pageIndex: 0)
+            await play(pageIndex: pageIndex, resumeAt: start)
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
@@ -110,7 +129,7 @@ final class VideoPageModel: ObservableObject {
     func changeQuality(_ qn: Int) async {
         guard qn != currentQuality, !isPreparing, let playback else { return }
         qualityOverride = qn
-        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: playback.rate)
+        await switchStream(from: playback, rate: playback.rate)
     }
 
     /// 听视频 ⇄ 看视频：重新取流（听视频只拉音频），位置、播放状态、倍速不变。
@@ -121,12 +140,27 @@ final class VideoPageModel: ObservableObject {
         if on { rateBeforeAudio = playback.rate; rate = 1 } else { rate = rateBeforeAudio ?? playback.rate; rateBeforeAudio = nil }
         if on { playback.isFullscreen = false }       // 听视频没有全屏
         isAudioOnly = on
-        await play(pageIndex: pageIndex, resumeAt: playback.currentTime, keepPlaying: playback.isPlaying, rate: rate)
+        await switchStream(from: playback, rate: rate)
+    }
+
+    /// 记下操作那一刻的进度并定格旧画面，新流就绪后从同一位置接上。
+    private func switchStream(from old: PlaybackState, rate: Float) async {
+        let time = old.position, wasPlaying = old.isPlaying
+        old.pause()
+        await play(pageIndex: pageIndex, resumeAt: time, keepPlaying: wasPlaying, rate: rate)
+        // 没换成：旧画面还在，接着放。
+        if playback === old, wasPlaying, !old.isPlaying { old.togglePlay() }
+    }
+
+    private static func size(of stream: DASHStream) -> (Int, Int)? {
+        guard let width = stream.width, let height = stream.height, width > 0, height > 0 else { return nil }
+        return (width, height)
     }
 
     func play(pageIndex index: Int, resumeAt: Double? = nil, keepPlaying: Bool? = nil, rate keepRate: Float? = nil) async {
         guard let detail, detail.pages.indices.contains(index) else { return }
         pageIndex = index
+        if let notice = detail.chargeNotice { errorMessage = notice; return }
         isPreparing = true; errorMessage = nil
         defer { isPreparing = false }
         do {
@@ -135,13 +169,20 @@ final class VideoPageModel: ObservableObject {
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
             }
+            // 手动换集 / 换 P：看过一部分的接着看。
+            var start = resumeAt
+            if start == nil, MobileSettings.shared.rememberProgress,
+               let point = await HistoryReports.resumePoint(aid: detail.aid, bvid: bvid, cid: cid),
+               point.cid == cid, point.seconds < Double(detail.pages[index].duration) - 5 {
+                start = point.seconds
+            }
             // 换清晰度 / 换集：旧流没下完的分片作废，起播阶段不预取（开始播放后由播放器打开），别和新流抢带宽。
             LocalHLSBridge.shared.setPrefetchEnabled(false)
             LocalHLSBridge.shared.cancelAllPending()
             qualities = Self.qualityOptions(from: streams.payload)
-            let chosen = CodecSelector.video(from: streams.payload.dash.video, quality: streams.payload.quality)
+            let chosen: DASHStream? = streams.videoStream
             // 实际播放的档位以选中的视频流为准：接口回报的 quality 可能不在可选列表里（如请求 4K 却只有 1080P），底栏会因此找不到名称。
-            currentQuality = chosen?.id ?? streams.payload.quality
+            currentQuality = streams.videoStream.id
             if let stream = chosen,
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
                 aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
@@ -159,7 +200,9 @@ final class VideoPageModel: ObservableObject {
                 do {
                     master = isAudioOnly
                         ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: a, headers: Self.streamHeaders())
-                        : try await LocalHLSBridge.shared.prepare(video: v, audio: a, headers: Self.streamHeaders())
+                        : try await LocalHLSBridge.shared.prepare(video: v, audio: a, headers: Self.streamHeaders(),
+                                                                 resolution: Self.size(of: streams.videoStream),
+                                                                 frameRate: streams.videoStream.frameRate.flatMap(Double.init))
                     break
                 } catch is CancellationError { throw CancellationError() }
                 catch let e as URLError where e.code == .cancelled { throw e }
@@ -183,19 +226,21 @@ final class VideoPageModel: ObservableObject {
                 }
             }
             let next = AVPlayer(playerItem: item)
-            let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration))
+            let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration),
+                                      samplesFrames: ![125, 126, 129].contains(currentQuality))
             playback = state
+            state.previewSource = (bvid, cid)
             state.fastStart = true          // 点播：快速起播（见 PlaybackState.fastStart）
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
             if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
             reporter?.stop()
             reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state, reportsProgress: MobileSettings.shared.rememberProgress)
-            // 从历史记录进入：按接口给的上次位置续播（不到开头 / 结尾 5 秒才续播；-1 表示已看完）。
+            // 账号里查不到时，用入口带来的位置（不到开头 / 结尾 5 秒才续播）。
             let saved = TimeInterval(resumeSeconds ?? 0)
-            if let resumeAt { state.seek(to: resumeAt) }
+            if let start { state.seek(to: start, precise: true) }
             else if MobileSettings.shared.rememberProgress, index == 0, saved > 5, saved < TimeInterval(detail.pages[index].duration) - 5 { state.seek(to: saved) }
             danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
-            state.configureNowPlaying(title: detail.title, artist: detail.owner.name, artworkURL: URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")))
+            state.configureNowPlaying(title: bangumiTitle ?? detail.title, artist: detail.owner.name, artworkURL: URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")))
             state.applyInitialRate(keepRate ?? Float(MobileSettings.shared.defaultSpeed))
             if keepPlaying ?? MobileSettings.shared.autoplay { state.playAfterBuffering(seconds: MobileSettings.shared.bufferSeconds) }
         } catch is CancellationError {
@@ -284,12 +329,16 @@ final class VideoPageModel: ObservableObject {
     private func applyDeviceOrientation() {
         switch UIDevice.current.orientation {
         case .landscapeLeft, .landscapeRight: setAutoFullscreen(true)
-        case .portrait: setAutoFullscreen(false)
+        // 只撤销"横握"带来的全屏：手动全屏时手机本来就是竖着的，晃一下不该退出。
+        case .portrait: if heldLandscape { setAutoFullscreen(false) }
         default: break      // 倒置 / 平放 / 未知：保持现状
         }
     }
 
+    private var heldLandscape = false
+
     private func setAutoFullscreen(_ value: Bool) {
+        heldLandscape = value
         wantsFullscreen = value
         // 竖屏视频：横握手机也不自动全屏（画面本来就是竖的，转过去只会缩成一条）。
         if isPortraitVideo, value { return }
@@ -510,6 +559,8 @@ struct VideoScreen: View {
     @State private var showsAllEpisodes = false
     /// 长按三连的蓄力进度（0…1）：点赞 / 投币 / 收藏三个按钮外的虚线圆环共用。
     @State private var tripleProgress: CGFloat = 0
+    /// 蓄满闭合后的扩散淡出。
+    @State private var tripleDone = false
     @State private var toastText: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -524,8 +575,8 @@ struct VideoScreen: View {
             let paneW = side ? min(420, max(340, W * 0.32)) : 0
             let top = full ? 0 : safeTop
             let pw = full ? W : W - paneW
-            // 听视频：播放器区域是方形（iPad 限制一个上限，免得把下面的内容挤没）。
-            let audioSide = UIDevice.current.userInterfaceIdiom == .pad ? min(pw, 560) : pw
+            // 听视频：唱机要放下机身和按键，手机上比方形略高（iPad 限制一个上限，免得把下面的内容挤没）。
+            let audioSide = UIDevice.current.userInterfaceIdiom == .pad ? min(pw, 600) : min(pw * 1.14, H * 0.56)
             let ph = full ? H : (model.isAudioOnly ? audioSide : pw / max(model.aspectRatio, 0.1))
             let phoneTabBar: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0
             let belowH = max(0, H - top - ph)
@@ -535,11 +586,6 @@ struct VideoScreen: View {
 
                 // 状态栏（刘海 / 灵动岛）那一条也涂黑：播放器顶在它的下沿。
                 Color.black.frame(width: pw, height: top + ph)
-
-                // 微光（参考 YouTube）：画面平均色，每 2 秒取一次，渐变过渡；顶部状态栏一条染色，并向下溢出到播放器下方。
-                if let playback = model.playback, !full, !model.isAudioOnly {
-                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph)
-                }
 
                 // 详情 / 评论：全屏时淡出。
                 Group {
@@ -572,6 +618,11 @@ struct VideoScreen: View {
                 }
                 .opacity(full ? 0 : 1)
                 .allowsHitTesting(!full)
+
+                // 微光：画面像光源一样向上（状态栏）和向下（标题区）晕开、逐渐消失。盖在详情上、压在播放器下。
+                if let playback = model.playback, !full, !model.isAudioOnly {
+                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph)
+                }
 
                 // 播放器：位置和大小随全屏变化（动画）。
                 // 听视频：背景向上顶满到屏幕顶部（盖住状态栏那条黑），内容仍在状态栏下面。
@@ -671,6 +722,7 @@ struct VideoScreen: View {
                 countText: model.likeCount > 0 ? Formatters.count(model.likeCount) : "点赞",
                 isDisabled: model.isPerformingAction || model.detail == nil,
                 progress: $tripleProgress,
+                done: $tripleDone,
                 onTap: {
                     performAction { _ in
                         let liked = try await model.toggleLike()
@@ -689,6 +741,7 @@ struct VideoScreen: View {
                 icon: "",
                 asset: model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
                 ring: tripleProgress,
+                ringDone: tripleDone,
                 label: model.coinCount > 0 ? Formatters.count(model.coinCount) : "投币",
                 active: model.userCoinCount > 0
             ) {
@@ -702,6 +755,7 @@ struct VideoScreen: View {
             actionItem(
                 icon: model.isFavorited ? "star.fill" : "star",
                 ring: tripleProgress,
+                ringDone: tripleDone,
                 label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
                 active: model.isFavorited
             ) {
@@ -713,13 +767,13 @@ struct VideoScreen: View {
 
             ShareLink(
                 item: shareURL,
-                subject: Text(model.detail?.title ?? video.title),
-                message: Text(model.detail?.title ?? video.title)
+                subject: Text(model.bangumiTitle ?? model.detail?.title ?? video.title),
+                message: Text(model.bangumiTitle ?? model.detail?.title ?? video.title)
             ) {
-                VStack(spacing: 4) {
+                VStack(spacing: 2) {
                     Image(systemName: "arrowshape.turn.up.right")
                         .font(.system(size: 19, weight: .medium))
-                        .frame(height: 24)
+                        .frame(height: TripleRing.size)
                     Text(model.shareCount > 0 ? Formatters.count(model.shareCount) : "转发")
                         .font(.caption2.monospacedDigit())
                         .lineLimit(1)
@@ -744,10 +798,10 @@ struct VideoScreen: View {
         .disabled(model.detail == nil)
     }
 
-    private func actionItem(icon: String, asset: String? = nil, ring: CGFloat = 0, label: String, active: Bool,
+    private func actionItem(icon: String, asset: String? = nil, ring: CGFloat = 0, ringDone: Bool = false, label: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 Group {
                     if let asset {
                         Image(asset).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
@@ -755,8 +809,9 @@ struct VideoScreen: View {
                         Image(systemName: icon).font(.system(size: 19, weight: .medium))
                     }
                 }
-                .frame(height: 24)
-                .overlay { TripleRing(progress: ring) }
+                // 图标区和圆环一样高：圆环不会压到下面的数字。
+                .frame(height: TripleRing.size)
+                .overlay { TripleRing(progress: ring, done: ringDone) }
                 Text(label)
                     .font(.caption2.monospacedDigit())
                     .lineLimit(1)
@@ -898,20 +953,30 @@ struct VideoScreen: View {
         safeBottom = window.safeAreaInsets.bottom
     }
 
+    private static func shortQualityName(_ name: String) -> String {
+        if name.contains("杜比") { return "杜比" }
+        if name.contains("HDR") { return "HDR" }
+        let words = name.split(separator: " ").map(String.init)
+        // 带帧率的保留帧率（"1080P 60帧" → "1080P60"），"高码率"记作加号。
+        guard let head = words.first(where: { $0.uppercased().contains("P") || $0.uppercased().contains("K") }) else { return name }
+        if let fps = words.first(where: { $0.hasSuffix("帧") }) { return head + fps.dropLast() }
+        return name.contains("高码率") ? head + "+" : head
+    }
+
     /// 点播清晰度菜单（只列这个视频真正有的档位）。
     private var qualityMenu: AnyView? {
         guard model.qualities.count > 1 else { return nil }
         let current = model.qualities.first { $0.qn == model.currentQuality }?.title ?? "清晰度"
-        // 底栏上只放档位关键字（如「1080P」），完整名称在菜单里。
-        let short = current.split(separator: " ").first { $0.uppercased().contains("P") || $0.uppercased().contains("K") }.map(String.init) ?? current
+        // 底栏上只放短名（"杜比" / "HDR" / "4K" / "1080P+"），完整名称在菜单里。
+        let short = Self.shortQualityName(current)
         return AnyView(
             Menu {
                 Picker("清晰度", selection: Binding(get: { model.currentQuality }, set: { qn in Task { await model.changeQuality(qn) } })) {
                     ForEach(model.qualities) { Text($0.title).tag($0.qn) }
                 }
             } label: {
-                Text(short).font(.footnote.weight(.semibold)).lineLimit(1)
-                    .frame(minWidth: 44, minHeight: 36).contentShape(Rectangle())
+                Text(short).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 6).frame(minWidth: 42, minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("清晰度")
         )
@@ -931,15 +996,23 @@ struct VideoScreen: View {
                 PlayerStatusView(kind: .loading(model.isPreparing ? "正在准备播放…" : "正在加载…"))
             }
             if let message = model.errorMessage {
-                PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: message,
-                                                action: (title: "重试", run: { Task { await model.play(pageIndex: model.pageIndex) } })))
+                failureView(message)
             }
         }
     }
 
+    /// 充电专属视频重试也没用，只说明原因；其它失败给重试。
+    private func failureView(_ message: String) -> PlayerStatusView {
+        let retry: (title: String, run: () -> Void) = ("重试", { Task { await model.play(pageIndex: model.pageIndex) } })
+        if model.detail?.chargeNotice != nil {
+            return PlayerStatusView(kind: .message(symbol: "bolt.fill", text: message, action: nil))
+        }
+        return PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: message, action: retry))
+    }
+
     private var info: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(model.detail?.title ?? video.title).font(.title3.weight(.semibold))
+            Text(model.bangumiTitle ?? model.detail?.title ?? video.title).font(.title3.weight(.semibold))
             // 简介：标题下面只占一行，放不下才出现折叠箭头；没有简介就不显示。
             if let desc = model.detail?.desc.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty, desc != "-" {
                 ExpandableText(text: desc)
@@ -1024,32 +1097,57 @@ struct VideoScreen: View {
 }
 
 /// 弹幕开关与外观。系统播放器（iOS）的控制栏没有可挂自定义按钮的位置，所以放在画面右上角。
-struct DanmakuMenu: View {
+/// 弹幕控制（与 Mac 端同一套图标和顺序）：开关 · 设置 · 发送。关掉弹幕时只剩开关。
+struct DanmakuControls: View {
     @ObservedObject var danmaku: DanmakuSession
+    /// nil = 这里不能发（直播间）。
+    var onCompose: (() -> Void)?
 
     var body: some View {
-        Menu {
-            Toggle("显示弹幕", isOn: $danmaku.isEnabled)
-            Picker("不透明度", selection: $danmaku.opacity) {
-                Text("50%").tag(0.5); Text("75%").tag(0.75); Text("90%").tag(0.9); Text("100%").tag(1.0)
-            }
-            Picker("字号", selection: $danmaku.fontScale) {
-                Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
-            }
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            danmaku.isEnabled.toggle()
         } label: {
-            // 弹幕图标（自定义矢量）；关闭时变淡并加一道斜杠。
+            // 关闭时变淡并加一道斜杠。
             ZStack {
                 Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 23, height: 23)
+                    .frame(width: 19, height: 19)
                     .opacity(danmaku.isEnabled ? 1 : 0.55)
                 if !danmaku.isEnabled {
-                    Capsule().frame(width: 2, height: 26).rotationEffect(.degrees(45))
+                    Capsule().frame(width: 2, height: 21).rotationEffect(.degrees(45))
                 }
             }
-            .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            .frame(width: 40, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("弹幕设置")
+        .accessibilityLabel(danmaku.isEnabled ? "关闭弹幕" : "开启弹幕")
+
+        if danmaku.isEnabled {
+            Menu {
+                Picker("不透明度", selection: $danmaku.opacity) {
+                    Text("50%").tag(0.5); Text("75%").tag(0.75); Text("90%").tag(0.9); Text("100%").tag(1.0)
+                }
+                Picker("字号", selection: $danmaku.fontScale) {
+                    Text("小").tag(0.8); Text("标准").tag(1.0); Text("大").tag(1.25)
+                }
+            } label: {
+                // 「弹」字加小齿轮：弹幕的设置，不是通用设置。
+                ZStack(alignment: .bottomTrailing) {
+                    Text("弹").font(.system(size: 16, weight: .semibold)).padding(.trailing, 4).padding(.bottom, 2)
+                    Image(systemName: "gearshape.fill").font(.system(size: 9, weight: .bold))
+                }
+                .frame(width: 40, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("弹幕设置")
+
+            if let onCompose {
+                Button(action: onCompose) {
+                    Image(systemName: "square.and.pencil").font(.system(size: 16, weight: .semibold))
+                        .offset(y: -1)
+                        .frame(width: 40, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("发弹幕")
+            }
+        }
     }
 }
 
@@ -1319,21 +1417,27 @@ struct ExpandableText: View {
     }
 }
 
-/// 长按三连时点赞 / 投币 / 收藏三个按钮外的虚线圆环：随按住的时间无级变满。
+/// 长按三连时点赞 / 投币 / 收藏三个按钮外的圆环：随按住的时间匀速画满，闭合后向外扩散淡出。
 /// 画在按钮图标的 overlay 里，不参与布局，图标本身不会有任何位移或缩放。
 private struct TripleRing: View {
+    static let size: CGFloat = 36
     let progress: CGFloat
-    private let style = StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.5, 5.2])
+    var done = false
+    private let style = StrokeStyle(lineWidth: 2.5, lineCap: .round)
 
     var body: some View {
         // 圆环必须一直在视图树里：若用 `if progress > 0` 现建，它出现时 `trim` 已经是终值，就不会从 0 增长。
         ZStack {
-            Circle().stroke(Color("AccentColor").opacity(progress > 0 ? 0.22 : 0), style: style)
+            Circle().stroke(Color("AccentColor").opacity(progress > 0 ? 0.18 : 0), style: style)
             Circle().trim(from: 0, to: progress)
                 .stroke(Color("AccentColor"), style: style)
                 .rotationEffect(.degrees(-90))
+                .opacity(progress > 0 ? 1 : 0)
         }
-        .frame(width: 38, height: 38)
+        .padding(1.25)
+        .frame(width: Self.size, height: Self.size)
+        .scaleEffect(done ? 1.35 : 1)
+        .opacity(done ? 0 : 1)
         .allowsHitTesting(false)
     }
 }
@@ -1377,27 +1481,25 @@ private struct ConfettiBurst: View {
     }
 }
 
-/// 点赞按钮：短按点赞/取消点赞；长按 1 秒触发一键三连。
-/// 按住期间三个按钮外的虚线圆环随时间变满（`progress` 由外层共享），满时点赞上喷彩带并强烈震动。图标本身不动。
+/// 点赞按钮：短按点赞/取消点赞；长按触发一键三连。
+/// 按住期间三个按钮外的圆环匀速画满并分档震动（越来越强），满时点赞上喷彩带。手指滑动或页面在动（返回、滚动）立即作废。
 private struct LikeTripleButton: View {
     let isLiked: Bool
     let countText: String
     let isDisabled: Bool
     @Binding var progress: CGFloat
+    @Binding var done: Bool
     let onTap: () -> Void
     let onTriple: () -> Void
 
-    @State private var triggeredTriple = false
     @State private var burst = 0
 
-    private let holdDuration: Double = 1.0
-
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
                 .font(.system(size: 19, weight: .medium))
-                .frame(height: 24)
-                .overlay { TripleRing(progress: progress) }
+                .frame(height: TripleRing.size)
+                .overlay { TripleRing(progress: progress, done: done) }
                 .overlay {
                     if burst > 0 { ConfettiBurst().id(burst) }
                 }
@@ -1406,56 +1508,207 @@ private struct LikeTripleButton: View {
                 .lineLimit(1)
         }
         .foregroundStyle(isLiked ? Color("AccentColor") : .secondary)
-        .contentShape(Rectangle())
         .opacity(isDisabled ? 0.5 : 1)
-        .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 30, pressing: { pressing in
-            guard !isDisabled else { return }
-            if pressing {
-                triggeredTriple = false
-                withAnimation(.linear(duration: holdDuration)) { progress = 1 }
-            } else {
-                // 松手：没蓄满就退回去；蓄满触发的那次由 `perform` 收尾。
-                withAnimation(.easeOut(duration: 0.18)) { progress = 0 }
-            }
-        }, perform: {
-            guard !isDisabled else { return }
-            triggeredTriple = true
-            burst += 1
-            let haptic = UIImpactFeedbackGenerator(style: .heavy)
-            haptic.prepare()
-            haptic.impactOccurred(intensity: 1.0)
-            withAnimation(.easeOut(duration: 0.25)) { progress = 0 }
-            onTriple()
-        })
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                guard !isDisabled, !triggeredTriple else { return }
-                onTap()
-            }
-        )
-        .accessibilityLabel(isLiked ? "取消点赞，长按一键三连" : "点赞，长按一键三连")
+        .overlay {
+            HoldArea(isEnabled: !isDisabled, onTap: onTap,
+                     onBegin: { duration in
+                         done = false
+                         withAnimation(.linear(duration: duration)) { progress = 1 }
+                     },
+                     onCancel: { withAnimation(.easeOut(duration: 0.2)) { progress = 0 } },
+                     onFire: fire)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isLiked ? "取消点赞" : "点赞")
+        .accessibilityAction { onTap() }
+        .accessibilityAction(named: "一键三连") { onTriple() }
+    }
+
+    private func fire() {
+        burst += 1
+        withAnimation(.easeOut(duration: 0.4)) { done = true }
+        onTriple()
+        Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            progress = 0
+            done = false
+        }
     }
 }
 
+/// 长按识别。用窗口坐标判断移动：返回手势拖着整页走时，手指相对按钮几乎不动，SwiftUI 的长按照样会触发。
+private struct HoldArea: UIViewRepresentable {
+    let isEnabled: Bool
+    let onTap: () -> Void
+    let onBegin: (Double) -> Void
+    let onCancel: () -> Void
+    let onFire: () -> Void
 
-/// 微光：只观察 `ambientColors`，不让整页跟着刷新。
-/// 状态栏那一条直接延续视频顶部一行的颜色（取自视频像素本身）；控制层出现时视频顶部被压暗，这一条同步压暗同样的程度，接缝不会露出来。
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handle))
+        press.minimumPressDuration = 0
+        press.allowableMovement = .greatestFiniteMagnitude
+        press.cancelsTouchesInView = false
+        press.delegate = context.coordinator
+        view.addGestureRecognizer(press)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.parent = self }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: HoldArea
+        private var task: Task<Void, Never>?
+        private var touch = CGPoint.zero
+        private var origin = CGPoint.zero
+        private var startedAt = Date()
+        private var isActive = false
+        private var hasBegun = false
+
+        init(_ parent: HoldArea) { self.parent = parent }
+
+        func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { true }
+
+        @objc func handle(_ press: UILongPressGestureRecognizer) {
+            guard let view = press.view else { return }
+            switch press.state {
+            case .began:
+                guard parent.isEnabled else { return }
+                touch = press.location(in: nil)
+                origin = view.convert(CGPoint.zero, to: nil)
+                startedAt = Date()
+                isActive = true; hasBegun = false
+                start(on: view)
+            case .changed:
+                if isActive, moved(press.location(in: nil), view) { abort() }
+            case .ended:
+                guard isActive else { return }
+                let tapped = !moved(press.location(in: nil), view) && Date().timeIntervalSince(startedAt) < 0.35
+                abort()
+                if tapped { parent.onTap() }
+            default:
+                abort()
+            }
+        }
+
+        private func moved(_ point: CGPoint, _ view: UIView) -> Bool {
+            let now = view.convert(CGPoint.zero, to: nil)
+            return hypot(point.x - touch.x, point.y - touch.y) > 10 || hypot(now.x - origin.x, now.y - origin.y) > 3
+        }
+
+        private func start(on view: UIView) {
+            task?.cancel()
+            task = Task { [weak self, weak view] in
+                // 先按住一小会儿才开始蓄力：轻点和滑动不会闪出圆环。
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                let stages: [(UIImpactFeedbackGenerator.FeedbackStyle, CGFloat)] = [(.light, 0.6), (.medium, 0.7), (.rigid, 0.85), (.heavy, 1)]
+                let step = 0.25
+                for (index, stage) in stages.enumerated() {
+                    guard !Task.isCancelled, let self, let view, self.isActive else { return }
+                    if self.hasStalled(view) { return self.abort() }
+                    if index == 0 { self.hasBegun = true; self.parent.onBegin(step * Double(stages.count)) }
+                    UIImpactFeedbackGenerator(style: stage.0).impactOccurred(intensity: stage.1 * 0.8)
+                    try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                }
+                guard !Task.isCancelled, let self, let view, self.isActive else { return }
+                if self.hasStalled(view) { return self.abort() }
+                self.isActive = false; self.hasBegun = false
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1)
+                self.parent.onFire()
+            }
+        }
+
+        /// 手指没动但页面在移动（返回手势、滚动）。
+        private func hasStalled(_ view: UIView) -> Bool {
+            let now = view.convert(CGPoint.zero, to: nil)
+            return view.window == nil || hypot(now.x - origin.x, now.y - origin.y) > 3
+        }
+
+        private func abort() {
+            task?.cancel(); task = nil
+            isActive = false
+            if hasBegun { hasBegun = false; parent.onCancel() }
+        }
+    }
+}
+
+/// 换图时由系统在两张图之间连续插值（和取样间隔一样长），颜色一直在流动，不会一格一格地跳。
+private struct CrossfadingImage: UIViewRepresentable {
+    let image: CGImage
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.layer.contents = image
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let layer = view.layer
+        guard let old = layer.contents, (old as! CGImage) !== image else { return }
+        let fade = CABasicAnimation(keyPath: "contents")
+        // 上一段还没走完时从屏幕上的样子接着走。
+        fade.fromValue = layer.presentation()?.contents ?? old
+        fade.toValue = image
+        fade.duration = 0.55
+        fade.timingFunction = CAMediaTimingFunction(name: .linear)
+        layer.contents = image
+        layer.add(fade, forKey: "contents")
+    }
+}
+
+/// 微光：只观察 `ambientStrip`，不让整页跟着刷新。
+/// 把整帧画面大范围虚化当作光源：上下各露出紧挨画面的那一段，越远越淡，没有硬边。
 private struct AmbientGlow: View {
     @ObservedObject var playback: PlaybackState
     let width: CGFloat, top: CGFloat, playerHeight: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    /// 向下照进详情区的距离。
+    private let spill: CGFloat = 150
 
     var body: some View {
-        let colors = playback.ambientColors
+        let frame = playback.ambientStrip
         let dimmed = playback.controlsVisible || playback.isScrubbing
-        ZStack {
-            LinearGradient(colors: colors ?? [.black, .black, .black], startPoint: .leading, endPoint: .trailing)
-            PlayerTheme.scrimTop.opacity(dimmed ? 1 : 0)
+        // 竖屏视频两侧是黑边，光只从画面实际宽度发出来（虚化后自然向两边散开）。
+        let videoWidth = min(width, playerHeight * playback.ambientAspect)
+        ZStack(alignment: .top) {
+            if let frame {
+                // 上：状态栏那一条，靠画面处最亮。
+                light(frame, videoWidth: videoWidth, height: top, edge: .bottom)
+                    .mask(LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
+                    .overlay(PlayerTheme.scrimTop.opacity(dimmed ? 1 : 0))
+                // 下：深色下更明显，浅色下只留一层淡淡的光，不影响标题阅读。
+                light(frame, videoWidth: videoWidth, height: spill, edge: .top)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                 .init(color: .black.opacity(0.45), location: 0.35),
+                                                 .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .opacity(scheme == .dark ? 0.55 : 0.32)
+                    .offset(y: top + playerHeight)
+            }
         }
-        .frame(width: width, height: top)
-        // 第一帧出来时淡入；之后每次取样的颜色变化也是渐变。
-        .opacity(colors == nil ? 0 : 1)
-        .animation(.easeInOut(duration: 0.8), value: colors)
+        .frame(width: width, alignment: .top)
+        .transition(.opacity)
+        .animation(.easeInOut(duration: 0.8), value: frame == nil)
         .animation(.easeInOut(duration: 0.25), value: dimmed)
         .allowsHitTesting(false)
+    }
+
+    /// 以画面的上 / 下沿为轴镜像出去，接缝处颜色连续（图已虚化过）。
+    private func light(_ image: CGImage, videoWidth: CGFloat, height: CGFloat, edge: Alignment) -> some View {
+        Color.clear
+            .frame(width: width, height: height)
+            .overlay(alignment: edge) {
+                CrossfadingImage(image: image)
+                    .frame(width: videoWidth * 1.15, height: playerHeight)
+                    .scaleEffect(x: 1, y: -1)
+            }
+            .clipped()
     }
 }

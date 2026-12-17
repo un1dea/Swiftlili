@@ -29,6 +29,15 @@ final class ImageCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+    /// 服务端明确回 404 的图（原图已删除或失效），重试也没用。只记在内存里，重启后会再试一次。
+    private var gone: Set<URL> = []
+
+    func isGone(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return lock.withLock { gone.contains(url) }
+    }
+
+    private func markGone(_ url: URL) { lock.withLock { _ = gone.insert(url) } }
 
     // MARK: 缓存管理（设置页用）
 
@@ -61,14 +70,25 @@ final class ImageCache: @unchecked Sendable {
 
     func load(_ url: URL) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
+        if isGone(url) { return nil }
 
         let task: Task<UIImage?, Never> = lock.withLock {
             if let existing = inFlight[url] { return existing }
-            let created = Task.detached(priority: .userInitiated) { [session, memory] () -> UIImage? in
+            let created = Task.detached(priority: .userInitiated) { [self, session, memory] () -> UIImage? in
                 do {
-                    var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-                    req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-                    let (data, _) = try await session.data(for: req)
+                    func fetch(_ target: URL) async throws -> (Data, Int) {
+                        var req = URLRequest(url: target, cachePolicy: .returnCacheDataElseLoad)
+                        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+                        let (data, response) = try await session.data(for: req)
+                        return (data, (response as? HTTPURLResponse)?.statusCode ?? 200)
+                    }
+                    var (data, status) = try await fetch(url)
+                    // 缩略图 404 不代表原图没了：退回原图，原图也 404 才算失效。
+                    if status == 404, let at = url.absoluteString.lastIndex(of: "@"),
+                       let original = URL(string: String(url.absoluteString[..<at])) {
+                        (data, status) = try await fetch(original)
+                    }
+                    if status == 404 { markGone(url); return nil }
                     guard let raw = UIImage(data: data) else { return nil }
                     let decoded = raw.preparingForDisplay() ?? raw
                     let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
@@ -89,7 +109,7 @@ final class ImageCache: @unchecked Sendable {
 }
 
 /// 替代 `AsyncImage`：内存命中时首帧同步绘制，滑出再滑回完全不闪烁。
-/// `showsStatus`：加载中显示转圈，失败显示「点按重试」（评论图、动态图这类用户点开才看得到的图用）。
+/// `showsStatus`：加载中显示骨架，失败显示「点按重试」，图片已删除（404）显示「图片已失效」（评论图、动态图这类用户点开才看得到的图用）。
 struct CachedImage: View {
     let url: URL?
     var placeholder: Color = Color.secondary.opacity(0.14)
@@ -108,6 +128,14 @@ struct CachedImage: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+            } else if showsStatus, ImageCache.shared.isGone(url) {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo").font(.system(size: 18, weight: .semibold))
+                    Text("图片已失效").font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(placeholder)
             } else if showsStatus, url != nil, failedURL == url {
                 Button { failedURL = nil; attempt += 1 } label: {
                     VStack(spacing: 6) {

@@ -7,11 +7,52 @@ final class FollowingsViewModel: ObservableObject {
     @Published private(set) var total = 0
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
-    private let mid: Int64
+    /// 左栏当前选中的 UP 主。放在模型里：进视频页再回来时还停在原处。
+    @Published private(set) var selected: Int64?
+    @Published var filter = ""
+    let mid: Int64
     private var page = 0
     private var hasMore = true
+    private var loadedAt = Date.distantPast
+    /// 看过的 UP 主投稿留着，切回来不用重新请求。单独一份，不和主页的排序 / 搜索状态串。
+    private var videoModels: [Int64: UserViewModel] = [:]
 
     init(mid: Int64) { self.mid = mid }
+
+    /// 当前账号的单例（页面视图在进出视频页时会销毁重建）。
+    private static var cached: FollowingsViewModel?
+    static func model(for mid: Int64) -> FollowingsViewModel {
+        if let cached, cached.mid == mid { return cached }
+        let created = FollowingsViewModel(mid: mid)
+        cached = created
+        return created
+    }
+
+    var selectedUser: FollowingUser? { users.first { $0.mid == selected } }
+
+    func videos(for user: FollowingUser) -> UserViewModel {
+        if let existing = videoModels[user.mid] { return existing }
+        let created = UserViewModel(mid: user.mid)
+        created.knownName = user.uname
+        videoModels[user.mid] = created
+        return created
+    }
+
+    func select(_ mid: Int64?) {
+        if let mid, mid != selected { selected = mid }
+    }
+
+    /// 进页面时：没数据就拉；放了几分钟再回来就重拉（别处新关注的人能看到）。
+    func appear() async {
+        if users.isEmpty { await loadMoreIfNeeded() }
+        else if Date().timeIntervalSince(loadedAt) > 300 { await reload() }
+    }
+
+    func reload() async {
+        guard !isLoading else { return }
+        page = 0; hasMore = true
+        await loadMoreIfNeeded()
+    }
 
     func loadMoreIfNeeded(current: FollowingUser? = nil) async {
         if let current, current.id != users.last?.id { return }
@@ -24,11 +65,15 @@ final class FollowingsViewModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let known = Set(users.map(\.id))
-            users.append(contentsOf: data.list.filter { !known.contains($0.id) })
+            // 重拉第一页时整体替换，旧数据在新数据到手前一直显示。
+            let base = nextPage == 1 ? [] : users
+            let known = Set(base.map(\.id))
+            users = base + data.list.filter { !known.contains($0.id) }
             total = data.total
             page = nextPage
             hasMore = users.count < data.total && !data.list.isEmpty
+            loadedAt = Date()
+            if selectedUser == nil { selected = users.first?.mid }
         } catch { errorMessage = error.localizedDescription }
     }
 }

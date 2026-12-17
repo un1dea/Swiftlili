@@ -12,6 +12,13 @@ final class UserViewModel: ObservableObject {
 
     @Published private(set) var profile: UserProfile?
     @Published private(set) var videos: [Video] = []
+    /// 投稿总数（接口分页信息里的）。
+    @Published private(set) var videoTotal = 0
+    /// 只要资料卡上的几项时用：不拉完整主页。
+    func loadFollowerCount() async {
+        guard stat == nil, let response = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)), response.code == 0 else { return }
+        stat = response.data
+    }
     /// 粉丝数/关注数（`/x/relation/stat`，实测匿名可用）。
     @Published private(set) var stat: UserStatPayload?
     /// 充电信息（`/x/upower/item/detail`，实测匿名可用）。
@@ -46,6 +53,8 @@ final class UserViewModel: ObservableObject {
 
     let mid: Int64
     init(mid: Int64) { self.mid = mid }
+    /// 只拉投稿、不拉资料时（「我的关注」页），卡片上的 UP 主名用它。
+    var knownName = ""
 
     /// 最近看过的几个 UP 主主页常驻：进视频再回来时内容和滚动位置原样还在。
     private static var cache: [Int64: UserViewModel] = [:]
@@ -182,7 +191,7 @@ final class UserViewModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let name = profile?.name ?? ""
+            let name = profile?.name ?? knownName
             let mapped = data.list.vlist.map {
                 Video(id: $0.bvid, title: $0.title, creator: name,
                       views: "\(Formatters.count($0.play))播放",
@@ -196,6 +205,7 @@ final class UserViewModel: ObservableObject {
             videos.append(contentsOf: mapped.filter { known.insert($0.id).inserted })
             videoPage = page
             let total = data.page?.count ?? 0
+            if videoKeyword.isEmpty { videoTotal = total }
             // 总数拿不到时退回"这一页是否装满"，避免误判成没有下一页。
             hasMoreVideos = mapped.isEmpty
                 ? false

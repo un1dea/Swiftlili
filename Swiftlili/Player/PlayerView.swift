@@ -311,25 +311,21 @@ struct VolumeControl: View {
     private var level: Double { controller.isMuted ? 0 : Double(controller.volume) / 100 }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Button { controller.toggleMute() } label: {
                 Image(systemName: volumeSymbol)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .help(controller.isMuted ? "取消静音" : "静音")
             .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
 
-            // Layout width is constant so neighbours never shift; the slider
-            // is only revealed (wipe + fade) inside its reserved slot.
+            // 收起时不占位置，悬停才向右展开。
             slider
-                .frame(width: 78, height: 26)
-                .mask(
-                    HStack(spacing: 0) {
-                        Rectangle().frame(width: expanded ? 78 : 0)
-                        Spacer(minLength: 0)
-                    }
-                )
+                .frame(width: 78, height: 28)
+                .padding(.leading, 4)
+                .frame(width: expanded ? 82 : 0, alignment: .leading)
+                .clipped()
                 .opacity(expanded ? 1 : 0)
                 .allowsHitTesting(expanded)
         }
@@ -431,6 +427,9 @@ struct PlayerStage: View, Equatable {
     /// 这是给**兜底复位**用的：按住期间倍速已经被改掉了，万一某个场景
     /// （播完、换集、页面消失）把鼠标事件链打断，得有人把倍速还回去。
     @State private var speedBoostArmed = false
+    /// 长按开始时控制栏是显示着的：按住期间只把它变透明，不从视图树里拿掉。
+    /// macOS 12 上拿掉它会打断正在进行的按压，倍速跟着立刻恢复。
+    @State private var keepsControlsMounted = false
     /// 进入加速档之前的倍速，松手要还回去。
     @State private var speedBoostRestoreRate: Float = 1
 
@@ -480,6 +479,7 @@ struct PlayerStage: View, Equatable {
                         onHoldRecognized: {
                             guard !controller.isLive, !speedBoostArmed else { return }
                             speedBoostArmed = true
+                            keepsControlsMounted = controlsVisible
                             // 长按进入倍速就收起控制栏（并取消待执行的自动隐藏），
                             // 否则它稍后自己消失时会把倍速一起带掉。
                             hideControlsImmediately()
@@ -489,6 +489,7 @@ struct PlayerStage: View, Equatable {
                         onHoldEnded: {
                             guard speedBoostArmed else { return }
                             speedBoostArmed = false
+                            keepsControlsMounted = false
                             controller.setRate(speedBoostRestoreRate)
                         },
                         isPointInteractive: { point in
@@ -546,7 +547,7 @@ struct PlayerStage: View, Equatable {
                     DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
                         .opacity(controller.isLoadingVideo ? 0 : 1)
                 }
-                if controlsVisible {
+                if controlsVisible || keepsControlsMounted {
                     PlayerControls(
                         controller: controller,
                         onInteractionChanged: setControlsInteractionActive
@@ -559,8 +560,9 @@ struct PlayerStage: View, Equatable {
                         // 暂停状态下还要等满 5 秒兜底超时才恢复。
                         // 视频已经在跑时，加载只是"本次 seek 还没落地"，
                         // 不该把控件藏起来。
-                        .opacity(controller.showsBlockingLoadingOverlay ? 0 : 1)
-                        .allowsHitTesting(!controller.showsBlockingLoadingOverlay)
+                        .opacity(!controlsVisible || controller.showsBlockingLoadingOverlay ? 0 : 1)
+                        .allowsHitTesting(controlsVisible && !controller.showsBlockingLoadingOverlay)
+                        .accessibilityHidden(!controlsVisible)
                 }
                 if controller.isLoadingVideo {
                     // Keep VLC, danmaku and controls in a stable ZStack. On
@@ -601,6 +603,9 @@ struct PlayerStage: View, Equatable {
             }
         }
         .onDisappear { hideControlsTask?.cancel() }
+        .onReceive(controller.$wantsDanmakuComposer) { wants in
+            if wants { revealControls() }
+        }
         .onExitCommand {
             if controller.isVideoFullscreen { controller.toggleFullScreen() }
         }
@@ -613,6 +618,7 @@ struct PlayerStage: View, Equatable {
     private func releaseSpeedBoost() {
         guard speedBoostArmed else { return }
         speedBoostArmed = false
+        keepsControlsMounted = false
         PlaybackTrace.log("hold -> 兜底复位倍速到 \(speedBoostRestoreRate)")
         controller.setRate(speedBoostRestoreRate)
     }

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import AVKit
 import Combine
 import MediaPlayer
@@ -21,7 +22,11 @@ final class PlaybackState: ObservableObject {
     @Published private(set) var rate: Float = 1
     @Published var controlsVisible = true
     /// 画面顶部的氛围色（YouTube 式微光）：取视频画面最上面一条，左 / 中 / 右三段；0.5 秒一次，暂停时保持上一次。
-    @Published private(set) var ambientColors: [Color]?
+    @Published private(set) var ambientStrip: CGImage?
+    private(set) var ambientAspect: CGFloat = 16.0 / 9
+    private var ambientLine: Data?
+    private var ambientBusy = false
+    private weak var ambientItem: AVPlayerItem?
     @Published private(set) var isScrubbing = false
     /// 手势提示（进度 / 亮度 / 音量）。
     @Published var hud: PlayerHUD?
@@ -78,25 +83,39 @@ final class PlaybackState: ObservableObject {
     private var wantsPlaying = false
     /// 拖进度条 / 跳转后，等目标位置的数据到了再接着播的这段时间（对外仍是播放中）。
     private var seekResuming = false
+    /// 跳转落地前播放器还在报旧位置，这期间不更新进度，否则进度条先缩回去再跳过去。
+    private var seekGeneration = 0
+    private var isSeeking = false
     private var stallObserver: NSObjectProtocol?
 
-    init(player: AVPlayer, fallbackDuration: Double) {
+    init(player: AVPlayer, fallbackDuration: Double, samplesFrames: Bool = true) {
         self.player = player
         self.fallbackDuration = fallbackDuration
         duration = fallbackDuration
         // 退到后台继续播放（音频照常，画中画才有画面）；否则系统会在 App 进后台时直接暂停。
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
 
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        ambientOutput = output
-        player.currentItem?.add(output)
+        // HDR / 杜比视界不挂取帧输出：要求 BGRA 帧会把画面压成 SDR。
+        // 只做柔化的背景光，让系统输出缩小的画面（96×54）就够了。画面比例要等首帧才知道；取帧输出按设置开关挂上 / 摘下。
+        if samplesFrames, let item = player.currentItem {
+            item.publisher(for: \.presentationSize)
+                .first { $0.width > 0 && $0.height > 0 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak item] size in
+                    MainActor.assumeIsolated {
+                        self?.ambientAspect = size.width / size.height
+                        self?.ambientItem = item
+                    }
+                }
+                .store(in: &cancellables)
+        }
         Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sampleAmbient() } }
             .store(in: &cancellables)
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, !self.isScrubbing else { return }
+                guard let self, !self.isScrubbing, !self.isSeeking else { return }
                 let seconds = time.seconds
                 if seconds.isFinite { self.currentTime = seconds }
                 if let item = self.player.currentItem {
@@ -155,30 +174,38 @@ final class PlaybackState: ObservableObject {
 
     /// 取视频画面最上面 8% 的一条，左 / 中 / 右各算一个平均色（抽样几十个像素）。
     /// 取的是视频本身的像素（不含控制层的压暗），所以和叠在画面上的 UI 无关。第一帧出来前不动，出来后立刻有值。
-    private func sampleAmbient() {
-        guard let output = ambientOutput, player.timeControlStatus == .playing || ambientColors == nil else { return }
-        let time = output.itemTime(forHostTime: CACurrentMediaTime())
-        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
-        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
-        guard w > 8, h > 8 else { return }
-        let rows = 4, cols = 8, segments = 3
-        var colors: [Color] = []
-        for seg in 0..<segments {
-            var r = 0.0, g = 0.0, b = 0.0, n = 0.0
-            for j in 0..<rows {
-                let y = min(h - 1, (j * 2 + 1) * (h * 8 / 100) / (rows * 2))
-                let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
-                for i in 0..<cols {
-                    let x = min(w - 1, (seg * cols + i) * w / (cols * segments) + w / (cols * segments * 2))
-                    b += Double(row[x * 4]); g += Double(row[x * 4 + 1]); r += Double(row[x * 4 + 2]); n += 1
-                }
-            }
-            colors.append(Color(.sRGB, red: r / n / 255, green: g / n / 255, blue: b / n / 255, opacity: 1))
+    /// 设置里关掉微光时连取帧输出一起摘掉（不只是不显示），开回来再挂。
+    private func updateAmbientOutput() {
+        guard let item = ambientItem else { return }
+        if MobileSettings.shared.ambientGlow {
+            guard ambientOutput == nil else { return }
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                                                         kCVPixelBufferWidthKey as String: 96,
+                                                                         kCVPixelBufferHeightKey as String: 54])
+            item.add(output)
+            ambientOutput = output
+        } else if let output = ambientOutput {
+            item.remove(output)
+            ambientOutput = nil
+            ambientStrip = nil
+            ambientLine = nil
         }
-        ambientColors = colors
+    }
+
+    /// 取帧和计算都在后台做（全宽一次十几毫秒，放主线程会掉帧），上一次没做完就跳过这一拍。
+    private func sampleAmbient() {
+        updateAmbientOutput()
+        guard let output = ambientOutput, !ambientBusy, player.timeControlStatus == .playing || ambientStrip == nil else { return }
+        ambientBusy = true
+        let sampler = AmbientSampler(output: output), previous = ambientLine
+        Task.detached(priority: .utility) { [weak self] in
+            let result = sampler.sample(skipping: previous)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.ambientBusy = false
+                if let result, self.ambientOutput != nil { self.ambientLine = result.line; self.ambientStrip = result.image }
+            }
+        }
     }
 
     func tearDown() {
@@ -278,7 +305,14 @@ final class PlaybackState: ObservableObject {
 
     func skip(_ seconds: Double) { seek(to: min(max(0, currentTime + seconds), max(duration, 0))); showControls() }
 
-    func seek(to seconds: Double) {
+    /// 切清晰度 / 听视频前的定格位置：正在跳转时用目标位置，否则用播放器此刻的精确时间（比界面半秒一次的刷新准）。
+    var position: Double {
+        let now = player.currentTime().seconds
+        return isSeeking || isScrubbing || !now.isFinite || now <= 0 ? currentTime : now
+    }
+
+    /// `precise`：续播和切流要落在原位置，不能退到前一个关键帧。
+    func seek(to seconds: Double, precise: Bool = false) {
         currentTime = seconds
         if fastStart {
             // 跳转：旧位置之后的预取已经没用，先取消并暂停预取，免得和新位置要播的分片抢带宽；这次 seek 完成后再恢复。
@@ -289,7 +323,11 @@ final class PlaybackState: ObservableObject {
         // 所以"原本在播放"的话，这里明确接上：先显示缓冲，seek 完成（目标位置的数据到了）后继续播。
         let resumeAfter = fastStart && wantsPlaying && isPlaying
         if resumeAfter { isBuffering = true; isPlaying = true; seekResuming = true }
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .zero) { [weak self] finished in
+        seekGeneration += 1
+        isSeeking = true
+        let generation = seekGeneration
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: precise ? .zero : .positiveInfinity, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in if self?.seekGeneration == generation { self?.isSeeking = false } }
             guard finished else { return }    // 被新的 seek 顶掉：由最后一次负责恢复
             Task { @MainActor [weak self] in
                 guard let self, self.fastStart else { return }
@@ -339,7 +377,13 @@ final class PlaybackState: ObservableObject {
 
     // MARK: 拖动进度条
 
-    func beginScrub() { isScrubbing = true; hideTask?.cancel() }
+    /// 进度条缩略图取自哪个稿件；直播等没有的场景为 nil。
+    var previewSource: (bvid: String, cid: Int64)?
+
+    func beginScrub() {
+        isScrubbing = true; hideTask?.cancel()
+        SeekPreviewStore.shared.prepare(bvid: previewSource?.bvid, cid: previewSource?.cid)
+    }
     func scrub(to seconds: Double) { scrubTime = min(max(0, seconds), max(duration, 0)) }
     func endScrub() {
         isScrubbing = false
@@ -478,5 +522,31 @@ final class PlaybackState: ObservableObject {
         nowPlayingConfigured = false
         unregisterRemoteCommands()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+}
+
+/// `AVPlayerItemVideoOutput` 的取帧是线程安全的，包一层好带到后台。
+private struct AmbientSampler: @unchecked Sendable {
+    let output: AVPlayerItemVideoOutput
+
+    private static let context = CIContext()
+
+    /// 整帧的低分图像，虚化并略提饱和度后当光源用；画面没变返回 nil。
+    /// 虚化做在图上（96×54，开销很小），界面上就可以直接用图层做连续的淡化过渡。
+    func sample(skipping previous: Data?) -> (line: Data, image: CGImage)? {
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        let data = CVPixelBufferGetBaseAddress(buffer).map {
+            Data(bytes: $0, count: CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+        guard let data, data != previous else { return nil }
+        let source = CIImage(cvPixelBuffer: buffer)
+        let soft = source.clampedToExtent()
+            .applyingGaussianBlur(sigma: 8)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.35])
+        guard let image = Self.context.createCGImage(soft, from: source.extent) else { return nil }
+        return (data, image)
     }
 }

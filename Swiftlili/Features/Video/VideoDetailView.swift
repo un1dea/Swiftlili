@@ -19,6 +19,10 @@ struct VideoDetailView: View {
     @State private var isPerformingInteraction = false
     @State private var toast: String?
     @State private var toastWork: DispatchWorkItem?
+    @State private var tripleProgress: CGFloat = 0
+    @State private var tripleDone = false
+    /// 当前视频 UP 主的投稿与粉丝数。
+    @State private var creator: UserViewModel?
 
     /// 进入页面时指定要播的分P。多分P 稿件从队列点进来时带上它。
     private let initialCID: Int64?
@@ -56,14 +60,20 @@ struct VideoDetailView: View {
         .background(AppTheme.background)
         .onAppear {
             model.isPageVisible = true
-            VideoSidePaneCenter.shared.model = model
+            let center = VideoSidePaneCenter.shared
+            model.adoptPlaylist(from: center.model?.playlist ?? center.lastPlaylist, cid: initialCID)
+            center.model = model
         }
-        .onReceive(model.$detail) { appState.titleOverride = $0?.title }
+        .onReceive(model.$detail) { appState.titleOverride = model.bangumiTitle ?? $0?.title }
+        .task(id: model.detail?.owner.mid) { await loadCreator() }
         .onDisappear {
             appState.titleOverride = nil
             model.isPageVisible = false
             model.stop()
-            if VideoSidePaneCenter.shared.model === model { VideoSidePaneCenter.shared.model = nil }
+            if VideoSidePaneCenter.shared.model === model {
+                VideoSidePaneCenter.shared.lastPlaylist = model.playlist
+                VideoSidePaneCenter.shared.model = nil
+            }
         }
         .onChange(of: settings.rememberProgress) { model.vlcController.reportsProgress = $0 }
         .onChange(of: appState.user) { user in
@@ -93,6 +103,15 @@ struct VideoDetailView: View {
                              preferredCID: initialCID)
             if appState.user != nil { await model.loadInteractionState() }
         }
+    }
+
+    private func loadCreator() async {
+        guard let owner = model.detail?.owner else { return }
+        let user = UserViewModel(mid: owner.mid)
+        user.knownName = owner.name
+        creator = user
+        await user.loadFollowerCount()
+        await user.loadVideos(reset: true)
     }
 
     // MARK: - 播放器
@@ -127,6 +146,20 @@ struct VideoDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
             }
         }
+        // 充电专属：播放区没有画面可放，直接在这里说明，同时盖住用不了的控制条。
+        .overlay {
+            if let notice = model.detail?.chargeNotice {
+                VStack(spacing: 14) {
+                    Image(systemName: "bolt.fill").font(.system(size: 28)).accessibilityHidden(true)
+                    Text(notice).font(.system(size: 14)).multilineTextAlignment(.center).frame(maxWidth: 420)
+                }
+                .foregroundStyle(.white)
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
+            }
+        }
         // 键盘"按住方向键"也在加速：徽标与鼠标长按同款。
         .overlay(alignment: .top) { PlayerSpeedBoostBadge(keyMonitor: PlayerKeyMonitor.shared) }
     }
@@ -137,11 +170,14 @@ struct VideoDetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             if let detail = model.detail {
                 header(detail)
-                ownerRow(detail)
-                actionBar(detail, columnWidth: columnWidth)
+                ownerAndActions(detail, columnWidth: columnWidth)
                 if !detail.desc.isEmpty { descriptionBlock(detail.desc) }
+                if let creator {
+                    CreatorVideosSection(model: creator, name: detail.owner.name, currentBVID: detail.bvid, width: columnWidth)
+                        .padding(.top, 8)
+                }
             }
-            if let error = model.errorMessage {
+            if let error = model.errorMessage, model.detail?.chargeNotice == nil {
                 banner(error, retry: { Task { await model.load() } })
             }
             if let error = model.vlcController.errorMessage {
@@ -153,7 +189,7 @@ struct VideoDetailView: View {
 
     private func header(_ detail: VideoDetailPayload) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(detail.title)
+            Text(model.bangumiTitle ?? detail.title)
                 .font(.system(size: 20, weight: .semibold))
                 .lineSpacing(3)
                 .lineLimit(3)
@@ -162,21 +198,48 @@ struct VideoDetailView: View {
                 Text("\(Formatters.count(detail.stat.view)) 次观看")
                 Text("·")
                 Text("\(Formatters.count(detail.stat.danmaku)) 条弹幕")
+                if let pubdate = detail.pubdate {
+                    Text("·")
+                    Text("\(Formatters.relativeDate(pubdate))发布")
+                }
             }
             .font(.system(size: 13))
             .foregroundStyle(.secondary)
         }
     }
 
+    // MARK: UP 主与互动
+
+    /// 宽度够：UP 主在左、互动在右，同一行；不够就分两行。
+    @ViewBuilder private func ownerAndActions(_ detail: VideoDetailPayload, columnWidth: CGFloat) -> some View {
+        if columnWidth >= 540 {
+            HStack(spacing: 12) {
+                ownerRow(detail)
+                Spacer(minLength: 8)
+                actionBar(detail)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ownerRow(detail)
+                actionBar(detail)
+            }
+        }
+    }
+
     private func ownerRow(_ detail: VideoDetailPayload) -> some View {
         Button { appState.openUser(detail.owner.mid) } label: {
             HStack(spacing: 10) {
-                CachedAsyncImage.avatar(url: secureURL(detail.owner.face), pointSize: 36)
-                    .frame(width: 36, height: 36)
+                CachedAsyncImage.avatar(url: secureURL(detail.owner.face), pointSize: 40)
+                    .frame(width: 40, height: 40)
                     .clipShape(Circle())
-                Text(detail.owner.name).font(.system(size: 14, weight: .semibold))
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(detail.owner.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
+                    }
+                    if let model = creator { CreatorSummary(model: model) }
+                }
             }
             .contentShape(Rectangle())
         }
@@ -185,92 +248,61 @@ struct VideoDetailView: View {
         .accessibilityLabel("UP 主 \(detail.owner.name)，打开主页")
     }
 
-    // MARK: 互动
-
-    /// 互动栏。宽度够就排成一行（右端是一键三连）；不够就让一键三连换到下一行，数字永远不被截断。
-    @ViewBuilder private func actionBar(_ detail: VideoDetailPayload, columnWidth: CGFloat) -> some View {
-        // 四个互动按钮 + 一键三连一行大约要 520pt（`ViewThatFits` 要 macOS 13，这里按已知的列宽判断）。
-        if columnWidth >= 560 {
-            HStack(spacing: 8) {
-                primaryActions(detail)
-                Spacer(minLength: 12)
-                tripleButton
+    private func actionBar(_ detail: VideoDetailPayload) -> some View {
+        HStack(spacing: 4) {
+            LikeTripleButton(
+                isLiked: model.isLiked,
+                countText: model.likeCount > 0 ? Formatters.count(model.likeCount) : "点赞",
+                isDisabled: isPerformingInteraction,
+                progress: $tripleProgress,
+                done: $tripleDone,
+                onTap: {
+                    perform { _ in
+                        let liked = try await model.toggleLike()
+                        return liked ? "已点赞" : "已取消点赞"
+                    }
+                },
+                onTriple: { triple() }
+            )
+            actionButton("投币", VideoActionItem(
+                asset: model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
+                label: model.coinCount > 0 ? Formatters.count(model.coinCount) : "投币",
+                active: model.userCoinCount > 0, ring: tripleProgress, ringDone: tripleDone)) {
+                guard requireUser() != nil else { return }
+                isShowingCoinPicker = true
             }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) { primaryActions(detail) }
-                tripleButton
-            }
-        }
-    }
-
-    @ViewBuilder private func primaryActions(_ detail: VideoDetailPayload) -> some View {
-        actionButton(model.isLiked ? "IconActionLikeFill" : "IconActionLike",
-                     Formatters.count(model.likeCount), "点赞", active: model.isLiked) {
-            perform { _ in
-                let liked = try await model.toggleLike()
-                return liked ? "已点赞" : "已取消点赞"
-            }
-        }
-        actionButton(model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
-                     Formatters.count(model.coinCount), "投币", active: model.userCoinCount > 0) {
-            guard requireUser() != nil else { return }
-            isShowingCoinPicker = true
-        }
-        .popover(isPresented: $isShowingCoinPicker, arrowEdge: .bottom) { coinPicker }
-        actionButton(model.isFavorited ? "IconActionFavoriteFill" : "IconActionFavorite",
-                     Formatters.count(model.favoriteCount), "收藏", active: model.isFavorited) {
-            perform { user in
-                let favorited = try await model.toggleFavorite(user: user)
-                return favorited ? "已添加到收藏" : "已取消收藏"
-            }
-        }
-        actionButton("IconActionShare", Formatters.count(detail.stat.share), "复制链接", active: false) {
-            copyLink(detail.bvid)
-        }
-    }
-
-    private var tripleButton: some View {
-        Button {
-            perform { user in try await model.tripleAction(user: user).summary }
-        } label: {
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    svgIcon("IconActionLike", Self.actionIconSize)
-                    svgIcon("IconActionCoin", Self.actionIconSize)
-                    svgIcon("IconActionFavorite", Self.actionIconSize)
+            .popover(isPresented: $isShowingCoinPicker, arrowEdge: .bottom) { coinPicker }
+            actionButton("收藏", VideoActionItem(
+                asset: model.isFavorited ? "IconActionFavoriteFill" : "IconActionFavorite",
+                label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
+                active: model.isFavorited, ring: tripleProgress, ringDone: tripleDone)) {
+                perform { user in
+                    let favorited = try await model.toggleFavorite(user: user)
+                    return favorited ? "已添加到收藏" : "已取消收藏"
                 }
-                Text("一键三连").font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
-            .padding(.horizontal, 16)
-            .frame(height: Self.actionHeight)
-            .fixedSize()
+            actionButton("复制链接", VideoActionItem(
+                asset: "IconActionShare",
+                label: detail.stat.share > 0 ? Formatters.count(detail.stat.share) : "转发", active: false)) {
+                copyLink(detail.bvid)
+            }
+            actionButton("一键三连", VideoActionItem(
+                asset: nil, symbol: "sparkles", label: "三连",
+                active: model.isLiked && model.userCoinCount > 0 && model.isFavorited)) { triple() }
         }
-        .buttonStyle(ActionPillStyle(prominent: true))
-        .disabled(isPerformingInteraction)
-        .help("点赞 + 投币 + 收藏")
+        .fixedSize()
     }
 
-    /// 互动图标统一的视觉尺寸（各 SVG 自带留白不同，统一放进同一个方框里按比例缩放）。
-    private static let actionIconSize: CGFloat = 18
-    private static let actionHeight: CGFloat = 36
+    private func triple() {
+        perform { user in try await model.tripleAction(user: user).summary }
+    }
 
-    private func actionButton(_ icon: String, _ value: String, _ label: String, active: Bool,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                svgIcon(icon, Self.actionIconSize)
-                Text(value).font(.system(size: 13, weight: .medium)).monospacedDigit().lineLimit(1)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: Self.actionHeight)
-            .fixedSize()
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
-        }
-        .buttonStyle(ActionPillStyle(prominent: false, active: active))
-        .disabled(isPerformingInteraction)
-        .help(label)
-        .accessibilityLabel("\(label)，\(value)")
+    private func actionButton(_ help: String, _ item: VideoActionItem, action: @escaping () -> Void) -> some View {
+        Button(action: action) { item }
+            .buttonStyle(.plain)
+            .disabled(isPerformingInteraction)
+            .help(help)
+            .accessibilityLabel("\(help)，\(item.label)")
     }
 
     private func svgIcon(_ name: String, _ size: CGFloat) -> some View {
@@ -395,21 +427,15 @@ struct VideoDetailView: View {
 }
 
 
-/// 互动栏的胶囊按钮：统一高度，普通态淡灰底，激活态淡强调色底，主按钮为实心强调色。
-private struct ActionPillStyle: ButtonStyle {
-    var prominent: Bool
-    var active: Bool = false
-    @Environment(\.isEnabled) private var isEnabled
+/// UP 主名字下面的「粉丝数 · 投稿数」，拿不到的项不显示。
+private struct CreatorSummary: View {
+    @ObservedObject var model: UserViewModel
 
-    func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = prominent
-            ? Color.accentColor
-            : (active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07))
-        configuration.label
-            .foregroundStyle(prominent ? Color.white : Color.primary)
-            .background(Capsule().fill(fill))
-            .overlay(Capsule().fill(Color.black.opacity(configuration.isPressed ? 0.12 : 0)))
-            .opacity(isEnabled ? 1 : 0.55)
-            .contentShape(Capsule())
+    var body: some View {
+        let parts = [model.stat.map { "\(Formatters.count($0.follower)) 粉丝" },
+                     model.videoTotal > 0 ? "\(model.videoTotal) 个视频" : nil].compactMap { $0 }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(.secondary)
+        }
     }
 }

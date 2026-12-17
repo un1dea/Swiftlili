@@ -58,6 +58,6 @@ final class PlaybackReporter {
             aid: aid, bvid: bvid, cid: cid, playedTime: min(playedTime, max(cap, 0)),
             realTime: max(0, Int(Date().timeIntervalSince1970) - startTimestamp),
             startTimestamp: startTimestamp, csrf: csrf)
-        Task { _ = try? await APIClient.shared.send(endpoint) }
+        HistoryReports.send(endpoint)
     }
 }

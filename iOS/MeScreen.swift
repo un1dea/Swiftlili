@@ -233,6 +233,7 @@ private final class MobileLibraryModel: ObservableObject {
 
     private func fetchHistoryPage(replacing: Bool = true) async throws {
         let oldMax = historyMax, oldViewAt = historyViewAt, oldBiz = historyBusiness
+        await HistoryReports.settle()
         let resp = try await APIClient.shared.send(HistoryEndpoint(
             max: historyMax, viewAt: historyViewAt, business: historyBusiness, type: historyFilter
         ))
@@ -252,7 +253,8 @@ private final class MobileLibraryModel: ObservableObject {
                 return live
             }
             guard let bvid = item.history.bvid, !bvid.isEmpty else { return nil }
-            let progressText = item.progress < 0 ? "已看完" : (item.progress > 0 ? "看到 \(Formatters.duration(item.progress))" : "")
+            let progress = HistoryReports.progress(bvid: item.history.bvid, server: item.progress, duration: item.duration, viewAt: item.viewAt)
+            let progressText = progress < 0 ? "已看完" : (progress > 0 ? "看到 \(Formatters.duration(progress))" : "")
             var video = Video(
                 id: bvid,
                 title: item.title,
@@ -263,9 +265,9 @@ private final class MobileLibraryModel: ObservableObject {
                 thumbnailURL: secureURL(item.cover),
                 ownerID: item.authorMid
             )
-            if item.progress > 0 { video.resumeSeconds = item.progress }
-            if item.progress < 0 { video.watchedFraction = 1 }
-            else if item.progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(item.progress) / Double(item.duration)) }
+            if progress > 0 { video.resumeSeconds = progress }
+            if progress < 0 { video.watchedFraction = 1 }
+            else if progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(progress) / Double(item.duration)) }
             return video
         }
         if replacing {
@@ -429,9 +431,18 @@ private struct ProfileView: View {
                 Text(user.name)
                     .font(.headline)
                     .lineLimit(1)
-                Text(user.vipTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // 会员：粉底胶囊（与 Mac 端一致）；普通用户仍是灰字。
+                if user.isVIP {
+                    Text(user.vipTitle)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color("AccentColor"), in: Capsule())
+                } else {
+                    Text(user.vipTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()

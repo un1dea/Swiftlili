@@ -4,7 +4,7 @@ import SwiftliliKit
 
 /// 高级弹幕（mode 7）。正文是 JSON 数组：
 /// `[起点x, 起点y, "起始透明度-结束透明度", 存活秒数, "文字", Z轴旋转, Y轴旋转, 终点x, 终点y, 移动毫秒, 移动前停留毫秒, 描边(0/1), "字体", 线性(0/1)]`
-/// 坐标 ≤ 1 当作相对画面的比例，否则是 680×438 参考画面里的像素。
+/// 坐标在 0～1 之间（不含）当作相对画面的比例，否则是作者“舞台”里的像素，字号同样是舞台像素。
 /// 数量很少（同屏通常 0~3 条），所以不用动画对象：每个 tick 按视频时间直接算位置和透明度，暂停 / 拖动 / 倍速自然正确。
 struct SpecialDanmakuSpec {
     var startX = 0.0, startY = 0.0
@@ -46,7 +46,13 @@ struct SpecialDanmakuSpec {
 
 @MainActor
 final class SpecialDanmakuView: NSView {
-    var messages: [DanmakuMessage] = [] { didSet { if messages.count != oldValue.count || messages.first?.id != oldValue.first?.id { needsRebuild = true } } }
+    var messages: [DanmakuMessage] = [] {
+        didSet {
+            guard messages.count != oldValue.count || messages.first?.id != oldValue.first?.id else { return }
+            measureStage()
+            needsRebuild = true
+        }
+    }
     var currentTime: () -> Double = { 0 }
     var seekGeneration: () -> Int = { 0 }
     var isPlaying: () -> Bool = { false }
@@ -61,6 +67,10 @@ final class SpecialDanmakuView: NSView {
     private var timer: Timer?
     private var needsRebuild = true
     private var lastSeek = -1
+    /// 网页播放器按原始像素摆放、不缩放，作者用多大的播放器排版，坐标就有多大。
+    /// 默认 682×438；坐标超出时按内容实际范围扩大。
+    private var stage = CGSize(width: 682, height: 438)
+    private var laidOutBounds = CGRect.zero
 
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
@@ -88,6 +98,17 @@ final class SpecialDanmakuView: NSView {
         return parsed
     }
 
+    private func measureStage() {
+        var size = CGSize(width: 682, height: 438)
+        for message in messages {
+            guard let s = spec(for: message) else { continue }
+            size.width = max(size.width, s.startX, s.endX)
+            // 纵坐标是文字顶边，底下还要留一行标准字号。
+            size.height = max(size.height, max(s.startY, s.endY) + 36)
+        }
+        stage = size
+    }
+
     private func tick() {
         guard bounds.width > 10, bounds.height > 10 else { return }
         let now = currentTime()
@@ -103,6 +124,7 @@ final class SpecialDanmakuView: NSView {
                 if let at = resumeAt, Date() >= at { suppressed = false; resumeAt = nil }
             } else { resumeAt = nil }
         }
+        if bounds != laidOutBounds { laidOutBounds = bounds; needsRebuild = true } // 缩放窗口 / 全屏后按新尺寸重建
         if needsRebuild { needsRebuild = false; live.values.forEach { $0.layer.removeFromSuperlayer() }; live.removeAll() }
 
         if suppressed { live.values.forEach { $0.layer.removeFromSuperlayer() }; live.removeAll(); return }
@@ -121,7 +143,8 @@ final class SpecialDanmakuView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (message, spec) in active.prefix(12) {
+        // 从旧到新添加，后发的弹幕盖在上面。
+        for (message, spec) in active.prefix(64).reversed() {
             let item = live[message.id] ?? makeLayer(message, spec)
             live[message.id] = item
             update(item, at: now - message.time)
@@ -129,13 +152,14 @@ final class SpecialDanmakuView: NSView {
         CATransaction.commit()
     }
 
-    private var scale: CGFloat { min(bounds.width / 680, bounds.height / 438) }
+    /// 舞台整体等比缩放后居中，位置关系和字号比例都与作者排版时一致。
+    private var scale: CGFloat { min(bounds.width / stage.width, bounds.height / stage.height) }
 
     private func makeLayer(_ m: DanmakuMessage, _ s: SpecialDanmakuSpec) -> Live {
         let layer = CATextLayer()
         layer.contentsScale = window?.backingScaleFactor ?? 2
-        let fontSize = 25 * scale
-        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let fontSize = max(8, CGFloat(m.fontSize) * scale)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         let color = NSColor(red: CGFloat((m.color >> 16) & 255) / 255, green: CGFloat((m.color >> 8) & 255) / 255,
                             blue: CGFloat(m.color & 255) / 255, alpha: 1)
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
@@ -155,7 +179,8 @@ final class SpecialDanmakuView: NSView {
     }
 
     private func point(_ x: Double, _ y: Double) -> CGPoint {
-        CGPoint(x: (x <= 1 ? x * bounds.width : x * scale), y: (y <= 1 ? y * bounds.height : y * scale))
+        CGPoint(x: x > 0 && x < 1 ? x * bounds.width : (bounds.width - stage.width * scale) / 2 + x * scale,
+                y: y > 0 && y < 1 ? y * bounds.height : (bounds.height - stage.height * scale) / 2 + y * scale)
     }
 
     private func update(_ item: Live, at elapsed: Double) {

@@ -343,9 +343,12 @@ final class AVPlayerCore {
         LocalHLSBridge.shared.cancelPendingPrefetch()
         let t0 = CFAbsoluteTimeGetCurrent()
         PlayerLog.write(String(format: "[av] seek 到 %.1fs", seconds))
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+        let gen = generation
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             PlayerLog.write(String(format: "[av] seek %@ 用时 %.2fs", finished ? "完成" : "被新的 seek 取代", CFAbsoluteTimeGetCurrent() - t0))
-            if finished { LocalHLSBridge.shared.setPrefetchEnabled(true) }
+            guard finished else { return }
+            LocalHLSBridge.shared.setPrefetchEnabled(true)
+            Task { @MainActor [weak self] in self?.restartAfterSeek(generation: gen) }
         }
         if state == .ended { state = userPaused ? .paused : .playing }
     }
@@ -376,6 +379,21 @@ final class AVPlayerCore {
         player.replaceCurrentItem(with: nil)
     }
 
+    /// macOS 12：跳到没缓冲的位置后，AVPlayer 可能一直不出画面，却仍自称在播放（不会回调卡顿），
+    /// 要手动暂停再播放才恢复。所以跳转落地后按**新位置**重新缓冲、重新开播。
+    /// 落地前触发的卡顿缓冲量的是旧位置，会立刻"缓冲完成"，这里一并作废。
+    private func restartAfterSeek(generation gen: Int) {
+        guard gen == generation, fastStart, !isLiveStream, !userPaused, hasBecomeReady,
+              let item = player.currentItem else { return }
+        let total = item.duration.seconds
+        if total.isFinite, total > 0, item.currentTime().seconds >= total - 1 { return }
+        cancelPreroll()
+        let configured = UserDefaults.standard.object(forKey: "bufferSeconds") as? Double ?? 3
+        // 先进入缓冲状态再暂停，播放键才不会闪成暂停。
+        startPreroll(item: item, seconds: max(2, configured), generation: gen)
+        player.pause()
+    }
+
     /// 播放中真的没数据了（快速起播模式下 AVPlayer 不会自己等）：停下来攒几秒再接着播。
     /// 拖进度条后也走这里：先立刻开播，没数据就攒一下，所以起播时间 ≈ 目标位置那一个分片下完的时间。
     private func playbackStalled(generation gen: Int) {
@@ -401,7 +419,7 @@ final class AVPlayerCore {
             let stalledNotPaused = fastStart && !isLiveStream && !userPaused && (isPrerolling || wasPlaying || state == .buffering)
             state = (isPrerolling || stalledNotPaused) ? .buffering : .paused
             // 快速起播下卡住时 AVPlayer 可能直接停下（rate = 0）而不是进入 waiting，这里补一道兜底。
-            if wasPlaying, fastStart, !isLiveStream, !userPaused, !isPrerolling { playbackStalled(generation: generation) }
+            if stalledNotPaused, !isPrerolling { playbackStalled(generation: generation) }
         @unknown default: break
         }
     }

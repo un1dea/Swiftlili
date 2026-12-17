@@ -255,6 +255,7 @@ final class PlayerHoldGestureView: NSView {
         pendingSingleTap?.cancel()
         pendingSingleTap = nil
         lastTapAt = nil
+        if didBoost { PlaybackTrace.log("hold -> 视图被复位（换窗口或拆除）") }
         endHold()
     }
 

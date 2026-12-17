@@ -32,7 +32,8 @@ final class MobileCommentsModel: ObservableObject {
         items = []; seenRevision = -1
         await vm.reload(subject: subject, sort: sort)
         absorb()
-        hasLoaded = true
+        // 中途被取消不算加载过，下次出现时重新请求。
+        hasLoaded = !Task.isCancelled
     }
 
     func loadMore() async {
@@ -56,6 +57,8 @@ final class MobileCommentsModel: ObservableObject {
 
     func loadReplies(_ comment: Comment) async {
         guard let subject else { return }
+        // 开始时也要通知界面，加载中的骨架才出得来。
+        objectWillChange.send()
         await vm.loadMoreReplies(subject: subject, root: comment)
         objectWillChange.send()
     }
@@ -239,7 +242,7 @@ struct CommentsList: View {
             }.frame(maxWidth: .infinity).padding(20)
         } else if model.items.isEmpty {
             Text("还没有评论").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(30)
-        } else if model.pageLimitReached {
+        } else if model.pageLimitReached, currentUserID == nil {
             Text("登录后可查看更多评论").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(20)
         } else if !model.canLoadMore {
             Text("没有更多了").font(.footnote).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(20)
@@ -308,15 +311,19 @@ struct CommentRowView: View {
         let columns = [GridItem(.adaptive(minimum: 90, maximum: 140), spacing: 6)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
             ForEach(Array(comment.content.pictures.enumerated()), id: \.element.id) { offset, picture in
-                CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")), showsStatus: true)
-                    .frame(height: 100).clipped()
+                // 图片铺在固定大小的格子上：横图直接 scaledToFill 会撑出格子、互相压住。
+                Color.clear
+                    .frame(height: 100)
+                    .overlay { CachedImage(url: URL(string: picture.source.replacingOccurrences(of: "http://", with: "https://")).map { ImageLightbox.thumbnail($0, width: 360) }, showsStatus: true) }
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .lightboxSource("comment-\(comment.rpid)", index: offset)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         let urls = comment.content.pictures.compactMap {
                             URL(string: $0.source.replacingOccurrences(of: "http://", with: "https://"))
                         }
-                        ImageLightbox.present(urls: urls, index: offset)
+                        ImageLightbox.present(urls: urls, index: offset, sourceID: "comment-\(comment.rpid)")
                     }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("查看大图")
@@ -330,9 +337,7 @@ struct CommentRowView: View {
             ForEach(shown) { reply in
                 let isOwnReply = currentUserID.map { String($0) == reply.member.mid } ?? false
                 Button { onReply(reply) } label: {
-                    (Text(reply.member.uname).font(.footnote.weight(.semibold)).foregroundColor(Color("AccentColor"))
-                     + Text("：").font(.footnote).foregroundColor(.primary)
-                     + Text(reply.content.message).font(.footnote).foregroundColor(.primary))
+                    CommentText(content: reply.content, author: reply.member.uname)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -349,7 +354,7 @@ struct CommentRowView: View {
                     }
                 }
             }
-            if model.isLoadingReplies(comment) {
+            if model.isLoadingReplies(comment) || shown.isEmpty && comment.replyCount <= 3 && !triedAutoLoad {
                 VStack(alignment: .leading, spacing: 8) {
                     SkeletonBar(width: 150, height: 10)
                     SkeletonBar(height: 10)
@@ -358,7 +363,7 @@ struct CommentRowView: View {
                 .padding(.vertical, 2)
                 .skeleton()
             } else if !showAllReplies && comment.replyCount > 3 && comment.replyCount > shown.count
-                        || showAllReplies && model.canLoadMoreReplies(comment) {
+                        || showAllReplies && model.canLoadMoreReplies(comment) || shown.isEmpty {
                 Button(showAllReplies ? "查看更多回复" : "共 \(comment.replyCount) 条回复 ›") {
                     showAllReplies = true
                     Task { await model.loadReplies(comment) }
@@ -453,25 +458,33 @@ private struct CommentComposerSheet: View {
 /// 评论正文：文字 + 内嵌表情（`[doge]` 换成图片）。
 struct CommentText: View {
     let content: Comment.Content
+    /// 非 nil = 楼中楼预览：小一号字，正文前带「昵称：」。
+    var author: String?
     @State private var images: [String: UIImage] = [:]
 
     var body: some View {
         Group {
-            if content.emotes.isEmpty { Text(content.message) } else { composed }
+            if let author {
+                Text(author).fontWeight(.semibold).foregroundColor(Color("AccentColor")) + Text("：") + composed
+            } else {
+                composed
+            }
         }
-        .font(.subheadline)
+        .font(author == nil ? .subheadline : .footnote)
         .fixedSize(horizontal: false, vertical: true)
         .task(id: content.message) { await loadEmotes() }
     }
 
     private var composed: Text {
+        if content.emotes.isEmpty { return Text(content.message) }
         var result = Text("")
         var rest = content.message[...]
         while let open = rest.firstIndex(of: "["), let close = rest[open...].firstIndex(of: "]") {
             let key = String(rest[open...close])
             result = result + Text(String(rest[..<open]))
             if let image = images[key] {
-                let height: CGFloat = (content.emotes[key]?.size ?? 1) == 1 ? 20 : 36
+                let small = (content.emotes[key]?.size ?? 1) == 1
+                let height: CGFloat = author == nil ? (small ? 20 : 36) : (small ? 17 : 30)
                 // 内嵌图片默认坐在基线上、整体偏高：下沉一点，让表情与文字视觉居中。
                 result = result + Text(Image(uiImage: image.scaled(toHeight: height))).baselineOffset(-height * 0.2)
             } else {

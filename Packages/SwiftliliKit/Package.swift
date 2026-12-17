@@ -5,7 +5,7 @@ import PackageDescription
 /// macOS 与（将来的）iOS / iPadOS 版共用同一份。
 let package = Package(
     name: "SwiftliliKit",
-    platforms: [.macOS(.v12), .iOS(.v15)],
+    platforms: [.macOS(.v12), .iOS(.v15), .tvOS(.v17)],
     products: [
         .library(name: "SwiftliliKit", targets: ["SwiftliliKit"])
     ],

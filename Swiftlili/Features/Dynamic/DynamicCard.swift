@@ -7,8 +7,7 @@ import SwiftliliKit
 /// 设计要点：
 /// - 头像在左，内容在右，一条动态就是一段连续的阅读内容；条与条之间只用一条分隔线，不再套卡片。
 /// - 排版用 macOS 的字号体系：正文 14、署名 13 半粗、时间与统计 12。
-/// - 互动只放**能用**的两项（点赞、评论），每项的点击区域不小于 28pt 高。
-///   转发接口还没核实到，不放一个点了没反应的按钮。
+/// - 互动三项（点赞、评论、转发），每项的点击区域不小于 28pt 高。
 /// - 图片按数量选版式（1 张大图、2/4 张两列、其余三列），不会出现落单的一行。
 /// - 视频附件是一张 16:9 封面 + 标题，整块可点。
 struct DynamicCard: View {
@@ -18,6 +17,8 @@ struct DynamicCard: View {
     let isWorking: Bool
     let onLike: () -> Void
     let onComment: () -> Void
+    let onForward: () -> Void
+    let forwardCount: Int
 
     @EnvironmentObject private var appState: AppState
 
@@ -43,6 +44,7 @@ struct DynamicCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 DynamicAttachments(major: item.modules.moduleDynamic.major)
+                if let additional = item.modules.moduleDynamic.additional { GoodsList(additional: additional) }
                 if let original = item.orig { forwarded(original) }
                 actions
             }
@@ -79,6 +81,13 @@ struct DynamicCard: View {
                 tint: .secondary,
                 help: "查看评论",
                 action: onComment
+            )
+            actionButton(
+                title: forwardCount > 0 ? Formatters.count(forwardCount) : "转发",
+                symbol: "arrowshape.turn.up.right",
+                tint: .secondary,
+                help: "转发动态",
+                action: onForward
             )
         }
         // 抵消按钮的内边距，让图标与正文左缘对齐。
@@ -119,6 +128,7 @@ struct DynamicCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             DynamicAttachments(major: original.modules.moduleDynamic.major)
+            if let additional = original.modules.moduleDynamic.additional { GoodsList(additional: additional) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,6 +207,62 @@ private struct DynamicAttachments: View {
     }
 
     private func coverURL(_ value: String) -> URL? {
+        URL(string: value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://"))
+    }
+}
+
+/// UP 主推荐的商品：整行是一个链接，在默认浏览器里打开。
+private struct GoodsList: View {
+    let additional: DynamicItem.Modules.Body.Additional
+
+    var body: some View {
+        if !additional.goods.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(additional.headText.isEmpty ? "UP主的推荐" : additional.headText, systemImage: "bag")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                ForEach(additional.goods) { goods in
+                    if let url = secureURL(goods.jumpURL), url.scheme == "https" {
+                        Link(destination: url) { row(goods) }
+                            .buttonStyle(.plain)
+                            .help("在浏览器中打开商品页面")
+                            .pointerCursor()
+                    }
+                }
+            }
+            .frame(maxWidth: 440, alignment: .leading)
+        }
+    }
+
+    private func row(_ goods: DynamicItem.Modules.Body.Additional.Goods) -> some View {
+        HStack(spacing: 12) {
+            Color.secondary.opacity(0.12)
+                .frame(width: 56, height: 56)
+                .overlay { CachedAsyncImage(url: secureURL(goods.cover), maximumPixelSize: 160) }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(goods.name)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !goods.price.isEmpty {
+                    Text("\(goods.price) 起")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    private func secureURL(_ value: String) -> URL? {
         URL(string: value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://"))
     }
 }

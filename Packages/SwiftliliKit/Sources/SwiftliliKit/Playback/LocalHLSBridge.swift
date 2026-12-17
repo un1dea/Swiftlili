@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Network
 import SwiftliliKit
 
@@ -53,7 +54,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     /// 为一对 DASH 流准备好 HLS，返回 master 播放列表的本机地址。
     public func prepare(video: URL, audio: URL, headers: [String: String],
-                 resolution: (Int, Int)? = nil, bandwidth: Int = 2_000_000) async throws -> URL {
+                 resolution: (Int, Int)? = nil, frameRate: Double? = nil, bandwidth: Int = 2_000_000) async throws -> URL {
         let port = try await ensureStarted()
         Self.log("prepare 开始 流式转发=\(streamToPlayer)")
         async let v = index(of: video, headers: headers)
@@ -65,9 +66,26 @@ public final class LocalHLSBridge: @unchecked Sendable {
         let aCodec = Self.codec(in: ai.initData, isVideo: false)
         var master = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
         master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a.m3u8\"\n"
-        var info = "#EXT-X-STREAM-INF:BANDWIDTH=\(max(bandwidth, 100_000)),AUDIO=\"aud\""
-        if let vCodec, let aCodec { info += ",CODECS=\"\(vCodec),\(aCodec)\"" }
-        if let resolution { info += ",RESOLUTION=\(resolution.0)x\(resolution.1)" }
+        var info = "#EXT-X-STREAM-INF:BANDWIDTH=\(max(bandwidth, 100_000)),AUDIO=\"aud\",CLOSED-CAPTIONS=NONE"
+        var videoCodec = vCodec
+        #if os(iOS)
+        // HDR / 杜比视界要在 master 里声明，否则系统按 SDR 处理，画面亮度不对。
+        var hdr = ""
+        if AVPlayer.eligibleForHDRPlayback {
+            let range = Self.dynamicRange(in: vi.initData)
+            if let replacement = range.codec { videoCodec = replacement }
+            if let supplemental = range.supplemental { hdr += ",SUPPLEMENTAL-CODECS=\"\(supplemental)\"" }
+            if let value = range.range { hdr += ",VIDEO-RANGE=\(value)" }
+        }
+        info += hdr
+        // 带 HDR 声明的条目必须同时写分辨率和帧率，缺了真机会整条丢弃，报「不支持的 URL」。
+        if !hdr.isEmpty {
+            let size = resolution ?? (1920, 1080)
+            info += ",RESOLUTION=\(size.0)x\(size.1)" + String(format: ",FRAME-RATE=%.3f", frameRate ?? 30)
+        }
+        #endif
+        if let videoCodec, let aCodec { info += ",CODECS=\"\(videoCodec),\(aCodec)\"" }
+        if let resolution, !info.contains(",RESOLUTION=") { info += ",RESOLUTION=\(resolution.0)x\(resolution.1)" }
         master += info + "\nv.m3u8\n"
         var session = Session(video: video, audio: audio, headers: headers, files: [
             "master.m3u8": master,
@@ -225,6 +243,32 @@ public final class LocalHLSBridge: @unchecked Sendable {
             s += "#EXTINF:\(String(format: "%.5f", seg.duration)),\n#EXT-X-BYTERANGE:\(seg.size)@\(seg.offset)\n\(file)\n"
         }
         return s + "#EXT-X-ENDLIST\n"
+    }
+
+    /// 从初始化段读动态范围：`colr`（传输特性）与杜比视界配置 `dvcC` / `dvvC`。
+    static func dynamicRange(in data: Data) -> (range: String?, codec: String?, supplemental: String?) {
+        let b = [UInt8](data)
+        func find(_ tag: String) -> Int? {
+            let t = Array(tag.utf8)
+            guard b.count > 12 else { return nil }
+            return (0..<(b.count - 4)).first { b[$0] == t[0] && b[$0+1] == t[1] && b[$0+2] == t[2] && b[$0+3] == t[3] }
+        }
+        var range: String?, codec: String?, supplemental: String?
+        if let i = find("colr"), b.count > i + 11 {
+            switch Int(b[i+10]) << 8 | Int(b[i+11]) {
+            case 16: range = "PQ"
+            case 18: range = "HLG"
+            default: break
+            }
+        }
+        if let i = find("dvcC") ?? find("dvvC"), b.count > i + 8 {
+            let profile = Int(b[i+6] >> 1), level = Int(b[i+6] & 1) << 5 | Int(b[i+7] >> 3), compatibility = Int(b[i+8] >> 4)
+            let name = String(format: "dvh1.%02d.%02d", profile, level)
+            if profile == 5 { codec = name; range = "PQ" }
+            else if profile == 8, compatibility == 1 { supplemental = name + "/db1p"; range = "PQ" }
+            else if profile == 8, compatibility == 4 { supplemental = name + "/db4h"; range = "HLG" }
+        }
+        return (range, codec, supplemental)
     }
 
     /// 从初始化段里读出 CODECS 字符串（avcC / hvcC / 音频类型）。读不出就返回 nil（master 里省略 CODECS）。

@@ -142,6 +142,12 @@ final class PlayerKeyMonitor: ObservableObject {
         if AppState.shared.lightbox != nil { return event }
         // 正在文本框里打字（搜索框、弹幕输入框、屏蔽词编辑器）：方向键属于光标。
         if window?.firstResponder is NSTextView { return event }
+        // 回车 / 小键盘回车：唤起控制栏并聚焦弹幕输入框。只在视频页或全屏、且输入框可用时接管。
+        if event.keyCode == 36 || event.keyCode == 76 {
+            guard event.type == .keyDown, !event.isARepeat, canComposeDanmaku(event, session: session) else { return event }
+            session.wantsDanmakuComposer = true
+            return nil
+        }
         // **只接管方向键。其余按键必须原样放行**，否则菜单里的快捷键收不到。
         guard Self.handledKeyCodes.contains(event.keyCode) else {
             PlaybackTrace.log("keyMonitor 放行 keyCode=\(event.keyCode)")
@@ -159,6 +165,14 @@ final class PlayerKeyMonitor: ObservableObject {
         // 走到这里说明这是本层负责的键，消费掉：菜单里那条同名项不再参与，
         // 避免"按键重复 + 菜单动作"双份触发。
         return nil
+    }
+
+    private func canComposeDanmaku(_ event: NSEvent, session: PlaybackController) -> Bool {
+        var onPlayerPage = session.isVideoFullscreen
+        if case .video = AppState.shared.selection { onPlayerPage = true }
+        // 弹窗、面板、表单里的回车是它们自己的默认按钮。
+        return onPlayerPage && event.window === window && window?.attachedSheet == nil && window?.sheetParent == nil && !(window is NSPanel)
+            && !session.isLive && session.danmakuEnabled && session.canSendDanmaku && AppState.shared.user != nil
     }
 
     private func handleKeyDown(_ keyCode: UInt16, isRepeat: Bool, session: PlaybackController) {

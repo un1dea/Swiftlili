@@ -10,6 +10,9 @@
 		A10000000000000000000050 /* DanmakuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000052 /* DanmakuKit */; };
 		A10000000000000000000060 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000062 /* SwiftliliKit */; };
 		A10000000000000000000075 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000076 /* SwiftliliKit */; };
+		B10000000000000000000001 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000002 /* SwiftliliKit */; };
+		B10000000000000000000003 /* DanmakuCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* DanmakuCanvasView.swift */; };
+		B10000000000000000000004 /* SpecialDanmaku.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* SpecialDanmaku.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -26,9 +29,12 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A10000000000000000000090 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000004 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000070 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000090 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
+		B10000000000000000000005 /* DanmakuCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DanmakuCanvasView.swift; path = iOS/DanmakuCanvasView.swift; sourceTree = "<group>"; };
+		B10000000000000000000006 /* SpecialDanmaku.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SpecialDanmaku.swift; path = iOS/SpecialDanmaku.swift; sourceTree = "<group>"; };
+		B10000000000000000000007 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -40,6 +46,11 @@
 		A10000000000000000000072 /* iOS */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = iOS;
+			sourceTree = "<group>";
+		};
+		B10000000000000000000008 /* tvOS */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = tvOS;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -62,6 +73,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001 /* SwiftliliKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -70,6 +89,9 @@
 			children = (
 				A10000000000000000000001 /* Swiftlili */,
 				A10000000000000000000072 /* iOS */,
+				B10000000000000000000008 /* tvOS */,
+				B10000000000000000000005 /* DanmakuCanvasView.swift */,
+				B10000000000000000000006 /* SpecialDanmaku.swift */,
 				A10000000000000000000090 /* Signing.xcconfig */,
 				A10000000000000000000003 /* Products */,
 			);
@@ -80,6 +102,7 @@
 			children = (
 				A10000000000000000000004 /* Swiftlili.app */,
 				A10000000000000000000070 /* Swiftlili.app */,
+				B10000000000000000000007 /* Swiftlili.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -135,6 +158,29 @@
 			productReference = A10000000000000000000070 /* Swiftlili.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B1000000000000000000000A /* Swiftlili-tvOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B1000000000000000000000B /* Build configuration list for PBXNativeTarget "Swiftlili-tvOS" */;
+			buildPhases = (
+				B1000000000000000000000C /* Sources */,
+				B10000000000000000000009 /* Frameworks */,
+				B1000000000000000000000D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B10000000000000000000008 /* tvOS */,
+			);
+			name = "Swiftlili-tvOS";
+			packageProductDependencies = (
+				B10000000000000000000002 /* SwiftliliKit */,
+			);
+			productName = "Swiftlili-tvOS";
+			productReference = B10000000000000000000007 /* Swiftlili.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -174,6 +220,7 @@
 			targets = (
 				A10000000000000000000005 /* Swiftlili */,
 				A10000000000000000000073 /* Swiftlili-iOS */,
+				B1000000000000000000000A /* Swiftlili-tvOS */,
 			);
 		};
 /* End PBXProject section */
@@ -187,6 +234,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A1000000000000000000007B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1000000000000000000000D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -207,6 +261,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1000000000000000000000C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000003 /* DanmakuCanvasView.swift in Sources */,
+				B10000000000000000000004 /* SpecialDanmaku.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -259,7 +322,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 206;
+				CURRENT_PROJECT_VERSION = 207;
 				DEVELOPMENT_LANGUAGE = "zh-Hans";
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -271,7 +334,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.6;
+				MARKETING_VERSION = 2.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -287,7 +350,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 206;
+				CURRENT_PROJECT_VERSION = 207;
 				DEVELOPMENT_LANGUAGE = "zh-Hans";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -297,7 +360,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.6;
+				MARKETING_VERSION = 2.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -313,7 +376,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "Swiftlili-Icon";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 206;
+				CURRENT_PROJECT_VERSION = 207;
 				DEVELOPMENT_LANGUAGE = "zh-Hans";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -331,7 +394,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.6;
+				MARKETING_VERSION = 2.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = Swiftlili;
 				SDKROOT = iphoneos;
@@ -350,7 +413,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "Swiftlili-Icon";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 206;
+				CURRENT_PROJECT_VERSION = 207;
 				DEVELOPMENT_LANGUAGE = "zh-Hans";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -368,7 +431,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.6;
+				MARKETING_VERSION = 2.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
 				PRODUCT_NAME = Swiftlili;
 				SDKROOT = iphoneos;
@@ -377,6 +440,62 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B1000000000000000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000090 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Brand;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 207;
+				DEVELOPMENT_LANGUAGE = "zh-Hans";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/tvOS-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Swiftlili;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
+				PRODUCT_NAME = Swiftlili;
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+		B1000000000000000000000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000090 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Brand;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 207;
+				DEVELOPMENT_LANGUAGE = "zh-Hans";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/tvOS-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Swiftlili;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = life.vae.Swiftlili;
+				PRODUCT_NAME = Swiftlili;
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
 			};
 			name = Release;
 		};
@@ -406,6 +525,15 @@
 			buildConfigurations = (
 				A10000000000000000000079 /* Debug */,
 				A1000000000000000000007C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B1000000000000000000000B /* Build configuration list for PBXNativeTarget "Swiftlili-tvOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B1000000000000000000000E /* Debug */,
+				B1000000000000000000000F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -441,6 +569,10 @@
 			productName = SwiftliliKit;
 		};
 		A10000000000000000000076 /* SwiftliliKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftliliKit;
+		};
+		B10000000000000000000002 /* SwiftliliKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SwiftliliKit;
 		};

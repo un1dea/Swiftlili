@@ -130,6 +130,7 @@ struct VideoCollection: UIViewRepresentable {
             var ids: [String] = []
             var map: [String: Video] = [:]
             for video in new.videos where seen.insert(video.id).inserted { ids.append(video.id); map[video.id] = video }
+            let changed = map.filter { id, video in byID[id].map { $0 != video } ?? false }.map(\.key)
             byID = map
 
             let insets = (new.topInset, new.bottomInset)
@@ -162,7 +163,10 @@ struct VideoCollection: UIViewRepresentable {
             let idsChanged = ids != order
             order = ids
             // 内容变了才应用；只是页脚 / 头部状态变了也要刷新对应格子。
-            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || $0 == .header })
+            // 同一个视频的内容变了（历史进度）也要重新配置，否则静默刷新后封面进度条不动。
+            let shown = Set(dataSource.snapshot().itemIdentifiers)
+            let stale = Set(changed.map { Item.video($0) })
+            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || $0 == .header || (stale.contains($0) && shown.contains($0)) })
             dataSource.apply(snapshot, animatingDifferences: false)
             _ = idsChanged
         }

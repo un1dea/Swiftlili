@@ -11,6 +11,8 @@ import SwiftliliKit
 struct UserView: View {
     @StateObject private var model: UserViewModel
     @State private var commentTarget: DynamicItem?
+    @State private var repostTarget: DynamicItem?
+    @ObservedObject private var reposts = DynamicReposts.shared
     /// 搜索框的输入值。与模型里的 `videoKeyword` 分开：输入过程中不该每敲一个字就打接口。
     @State private var videoKeywordInput = ""
     @EnvironmentObject private var appState: AppState
@@ -49,6 +51,7 @@ struct UserView: View {
         }
         #endif
         .sheet(item: $commentTarget) { item in DynamicCommentsSheet(item: item) }
+        .sheet(item: $repostTarget) { item in DynamicRepostSheet(item: item) }
         .alert("提示", isPresented: Binding(
             get: { model.dynamicActionMessage != nil },
             set: { if !$0 { model.dynamicActionMessage = nil } }
@@ -140,20 +143,23 @@ struct UserView: View {
             TimelineList(
                 items: model.dynamics,
                 columnWidth: columnWidth,
-                signature: { [model] item in
+                signature: { [model, reposts] item in
                     var h = Hasher()
                     h.combine(model.isLiked(item)); h.combine(model.likeCount(item))
-                    h.combine(model.workingDynamicIDs.contains(item.id))
+                    h.combine(model.workingDynamicIDs.contains(item.id)); h.combine(reposts.count(item))
                     return h.finalize()
                 },
-                content: { [model] item in
+                content: { [model, reposts] item in
                     AnyView(DynamicCard(
                         item: item,
                         isLiked: model.isLiked(item),
                         likeCount: model.likeCount(item),
                         isWorking: model.workingDynamicIDs.contains(item.id),
                         onLike: { Task { await model.toggleDynamicLike(item) } },
-                        onComment: { commentTarget = item }
+                        onComment: { commentTarget = item },
+                        // 未登录时直接引导登录，不让人填完附言才失败。
+                        onForward: { if appState.user == nil { appState.isShowingLogin = true } else { repostTarget = item } },
+                        forwardCount: reposts.count(item)
                     ))
                 },
                 onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } },

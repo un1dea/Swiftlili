@@ -27,6 +27,8 @@ final class PlaybackClock: ObservableObject {
 @MainActor
 final class PlaybackController: NSObject, ObservableObject {
     static let shared = PlaybackController()
+    /// 按了回车、等控制栏接手的「发弹幕」请求。控制栏收起时不在视图树里，所以存成状态而不是发通知。
+    @Published var wantsDanmakuComposer = false
 
     // MARK: - 门面：与原 VLC 控制器逐条对齐
 
@@ -747,6 +749,6 @@ final class PlaybackController: NSObject, ObservableObject {
             realTime: max(0, Int(Date().timeIntervalSince1970) - startTimestamp),
             startTimestamp: startTimestamp, csrf: csrf
         )
-        Task { _ = try? await APIClient.shared.send(endpoint) }
+        HistoryReports.send(endpoint)
     }
 }

@@ -22,7 +22,7 @@ struct AccountPopoverView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Capsule().fill(Color(red: 1, green: 0.38, blue: 0.55)))
+                                .background(Capsule().fill(AppTheme.accent))
                         }
                     }
                 }
