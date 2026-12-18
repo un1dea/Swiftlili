@@ -33,7 +33,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .watchLater: "稍后再看"
         case .favorites: "收藏"
         case .history: "历史"
-        case .following: "我的关注"
+        case .following: "关注"
         case .profile: "个人中心"
         }
     }
@@ -76,9 +76,10 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .dynamic, .live, .bangumi, .profile, .watchLater, .favorites, .history, .following:
+        case .home, .popular, .live, .bangumi, .profile, .watchLater, .favorites, .history, .following:
             true
-        case .search, .video, .user, .liveRoom, .bangumiDetail:
+        // 「动态」已并入「关注」页。
+        case .search, .video, .user, .liveRoom, .bangumiDetail, .dynamic:
             false
         }
     }

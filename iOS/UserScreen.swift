@@ -192,7 +192,11 @@ struct UserScreen: View {
 
     init(mid: Int64) { _model = StateObject(wrappedValue: MobileUserModel(mid: mid)) }
 
-    private var barHeight: CGFloat { SafeInsets.top + (UIDevice.current.userInterfaceIdiom == .pad ? 50 : 44) }
+    /// iPhone Duo 侧边状态栏时，系统导航栏下沿实测在 81pt（比直板机高），按 44pt 算头像会被标题栏盖住。
+    private var barHeight: CGFloat {
+        if SafeInsets.hasSideStatusBar { return 80 }
+        return SafeInsets.top + (UIDevice.current.userInterfaceIdiom == .pad ? 50 : 44)
+    }
 
     var body: some View {
         VideoCollection(
@@ -238,7 +242,7 @@ struct UserScreen: View {
                 lines = 4          // iPad 详情栏宽度不定，按最多 4 行预留
             } else {
                 let rect = (sign as NSString).boundingRect(
-                    with: CGSize(width: UIScreen.main.bounds.width - 32, height: .greatestFiniteMagnitude),
+                    with: CGSize(width: (DeviceLayout.window.map { $0.bounds.width - $0.safeAreaInsets.right } ?? 0) - 32, height: .greatestFiniteMagnitude),
                     options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
                 lines = min(4, max(1, (rect.height / lineHeight).rounded(.up)))
             }

@@ -7,8 +7,8 @@ struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
 
     private let sections: [(title: String, items: [AppDestination])] = [
-        ("发现", [.home, .popular, .dynamic, .live, .bangumi]),
-        ("我的", [.profile, .watchLater, .favorites, .history, .following])
+        ("发现", [.home, .popular, .following, .live, .bangumi]),
+        ("我的", [.profile, .watchLater, .favorites, .history])
     ]
 
     /// 点到列表空白处系统会把选中置为 nil：忽略它，保持原来的页面。

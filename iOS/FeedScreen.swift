@@ -8,6 +8,8 @@ struct FeedScreen: View {
     /// 顶部留白（上面有悬浮的切换器时用）。
     var topInset: CGFloat = 0
     var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
+    /// 上层要往系统工具栏放按钮时（iPhone Duo 首页的搜索），保留导航栏。
+    var showsNavigationBar = false
     @Environment(\.openVideo) private var openVideo
 
     var body: some View {
@@ -22,7 +24,7 @@ struct FeedScreen: View {
             onScrollIntent: onScrollIntent
         )
         .ignoresSafeArea()
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(showsNavigationBar ? .visible : .hidden, for: .navigationBar)
         .task { await store.loadInitialIfNeeded() }
     }
 

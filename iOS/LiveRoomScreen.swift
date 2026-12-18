@@ -203,7 +203,28 @@ final class LiveRoomModel: ObservableObject {
         if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
     }
 
+    /// iPhone Duo 开合：合上后按直板 iPhone（横握自动全屏，全屏即横屏），展开后按 iPad（不强制方向、不自动全屏）。
+    func screenSizeChanged() {
+        guard orientationObserver != nil, DeviceLayout.isSmallPhone else { return }
+        applyDeviceOrientation()
+        // 在内屏进的全屏没有转过屏：合上后补上横屏。等根控制器按小屏更新完方向限制再请求。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.isFullscreen else { return }
+            OrientationRequest.landscape()
+        }
+    }
+
+    /// 直板 iPhone 的规则：界面是横的就全屏。只靠设备转动通知会漏掉"本来就横着"的情况
+    /// （横着打开视频页、横着合上 iPhone Duo）。
+    func matchInterfaceShape() {
+        guard orientationObserver != nil, DeviceLayout.isSmallPhone,
+              let size = DeviceLayout.window?.bounds.size, size.width > size.height, !isFullscreen else { return }
+        setAuto(true)
+    }
+
     private func applyDeviceOrientation() {
+        guard DeviceLayout.isSmallPhone else { return }
+        OrientationRequest.relaxIfSatisfied()
         switch UIDevice.current.orientation {
         case .landscapeLeft, .landscapeRight: setAuto(true)
         case .portrait: setAuto(false)
@@ -217,7 +238,7 @@ final class LiveRoomModel: ObservableObject {
     }
 
     private func setFullscreen(_ full: Bool) {
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if !DeviceLayout.isSmallPhone {
             withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = full }
         } else {
             var t = Transaction(); t.disablesAnimations = true
@@ -235,6 +256,10 @@ struct LiveRoomScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.dismiss) private var dismiss
     @State private var safeTop: CGFloat = 0
+    @State private var safeRight: CGFloat = 0
+    @State private var sideBar = SafeInsets.hasSideStatusBar
+    /// Duo 笔记本姿态时铰链占的区域。
+    @State private var fold: CGRect?
 
     init(roomID: Int64) {
         self.roomID = roomID
@@ -245,14 +270,17 @@ struct LiveRoomScreen: View {
         GeometryReader { geo in
             let full = model.isFullscreen
             let W = geo.size.width, H = geo.size.height
-            let side = UIDevice.current.userInterfaceIdiom == .pad && W >= 960
-            let paneW = side ? min(400, max(340, W * 0.32)) : 0
-            let top = full ? 0 : safeTop
-            let pw = full ? W : W - paneW
+            let side = min(W, H) >= 600 && W >= 900
+            let duo = UIDevice.current.userInterfaceIdiom == .phone
+            let paneW = side ? (duo ? W / 2 : min(400, max(340, W * 0.32))) : 0
+            let bleed = SafeInsets.hasSideStatusBar
+            let top = full || bleed ? 0 : safeTop
+            let right = full ? 0 : safeRight
+            let pw = full ? W : (side ? W - paneW : (bleed ? W : W - right))
             let ph = full ? H : pw * 9 / 16
             ZStack(alignment: .topLeading) {
                 Color(.systemBackground)
-                Color.black.frame(width: pw, height: top + ph)
+                Color.black.frame(width: side ? pw : W, height: top + ph)
 
                 Group {
                     if side {
@@ -266,6 +294,7 @@ struct LiveRoomScreen: View {
                             chatList
                         }
                         .padding(.top, safeTop)
+                        .padding(.trailing, right)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
@@ -275,7 +304,7 @@ struct LiveRoomScreen: View {
                             Divider()
                             chatList
                         }
-                        .frame(width: W, height: max(0, H - top - ph), alignment: .top)
+                        .frame(width: W - right, height: max(0, H - top - ph), alignment: .top)
                         .offset(y: top + ph)
                     }
                 }
@@ -288,26 +317,48 @@ struct LiveRoomScreen: View {
                     .offset(y: top)
             }
             .frame(width: W, height: H, alignment: .topLeading)
-            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone { t.animation = nil } }
-            .animation(UIDevice.current.userInterfaceIdiom == .pad ? .easeInOut(duration: 0.35) : nil, value: full)
+            .transaction { t in if DeviceLayout.isSmallPhone { t.animation = nil } }
+            .animation(!DeviceLayout.isSmallPhone ? .easeInOut(duration: 0.35) : nil, value: full)
             .onAppear { refreshInsets() }
-            .onChange(of: geo.size) { _ in refreshInsets() }
+            .onChange(of: geo.size) { _ in refreshInsets(); model.matchInterfaceShape() }
+            .onChange(of: min(geo.size.width, geo.size.height) >= 600) { _ in model.screenSizeChanged() }
+            .background { if !side || full { LightStatusBar() } }
+            // 旋转时尺寸先变、安全区后变：安全区一变就重读，否则沿用旧值会错位。
+            .background(SafeAreaObserver { refreshInsets() })
         }
         .ignoresSafeArea()
-        .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
+        .toolbar(model.isFullscreen || fold != nil ? .hidden : .automatic, for: .tabBar)
         .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
-        .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
-        .background(LightStatusBar())
+        .background(LaptopFoldReader(fold: $fold))
+        .overlay {
+            if let fold, let playback = model.playback {
+                LaptopStage(playback: playback, danmaku: model.danmaku, fold: fold,
+                            isLive: true, qualityMenu: AnyView(qualityMenu)) { leave() }
+                    .background { LightStatusBar() }
+            }
+        }
+        .duoSystemBack($sideBar, enabled: !model.isFullscreen && fold == nil) { leave() }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if sideBar, !model.isFullscreen, fold == nil, let playback = model.playback {
+                    SideBarPlayButton(playback: playback)
+                    Button { playback.isFullscreen = true } label: {
+                        Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .tint(.primary)
+                }
+            }
+        }
         .task { await model.load(uid: session.user?.id ?? 0) }
-        .onAppear { model.resume(); model.startOrientationTracking(); FullscreenCoordinator.shared.retainImmersive() }
+        .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape(); FullscreenCoordinator.shared.retainImmersive() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
     }
 
     private func refreshInsets() {
         guard !model.isFullscreen,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
-        safeTop = window.safeAreaInsets.top
+        safeTop = SafeInsets.top
+        safeRight = window.safeAreaInsets.right
     }
 
     // MARK: 播放器
@@ -315,14 +366,16 @@ struct LiveRoomScreen: View {
     private var playerContent: some View {
         ZStack {
             Color.black
-            if let playback = model.playback {
+            if let playback = model.playback, fold == nil {
                 ZStack {
                     PlayerSurface(playback: playback, overlay: model.danmaku.canvas, attachesPiP: true)
                     PlayerControlsView(playback: playback, danmaku: model.danmaku, isFullscreen: playback.isFullscreen,
                                        onLeading: { if playback.isFullscreen { playback.isFullscreen = false } else { leave() } },
                                        isLive: true, qualityMenu: AnyView(qualityMenu))
+                        .withSideStatusInsets(fullscreen: playback.isFullscreen)
+                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideStatusBar)
                 }
-            } else {
+            } else if fold == nil {
                 stateOverlay
             }
         }
@@ -350,6 +403,8 @@ struct LiveRoomScreen: View {
             }
             .padding(6)
             .accessibilityLabel("返回")
+            .opacity(SafeInsets.hasSideStatusBar ? 0 : 1)
+            .disabled(SafeInsets.hasSideStatusBar)
         }
     }
 

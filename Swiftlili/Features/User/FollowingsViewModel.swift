@@ -28,6 +28,9 @@ final class FollowingsViewModel: ObservableObject {
         return created
     }
 
+    /// 左栏最前面的「全部动态」（所有关注的人的动态流），不是某位 UP 主。
+    static let allID: Int64 = -1
+    var showsAll: Bool { selected == Self.allID }
     var selectedUser: FollowingUser? { users.first { $0.mid == selected } }
 
     func videos(for user: FollowingUser) -> UserViewModel {
@@ -73,7 +76,8 @@ final class FollowingsViewModel: ObservableObject {
             page = nextPage
             hasMore = users.count < data.total && !data.list.isEmpty
             loadedAt = Date()
-            if selectedUser == nil { selected = users.first?.mid }
+            // 默认进入第一位 UP 主的投稿；「全部动态」是用户自己点出来的。
+            if selectedUser == nil, !showsAll { selected = users.first?.mid }
         } catch { errorMessage = error.localizedDescription }
     }
 }

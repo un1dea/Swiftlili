@@ -110,7 +110,10 @@ struct DetailRoot: View {
         case .following:
             if let mid = appState.user?.id { FollowingsView(mid: mid) }
             else { PlaceholderFeatureView(destination: .following) }
-        case .dynamic: DynamicView()
+        // 「动态」已并入「关注」页：旧入口一律落到关注页。
+        case .dynamic:
+            if let mid = appState.user?.id { FollowingsView(mid: mid) }
+            else { PlaceholderFeatureView(destination: .following) }
         case .live: LiveView()
         case .bangumi: BangumiView()
         case .bangumiDetail:

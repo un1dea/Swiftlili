@@ -63,9 +63,15 @@ final class OrientationPolicy {
         return true
     }
 
+    /// 进出全屏时临时收窄的方向。只通过"本应用支持哪些方向"表达，不向系统发几何请求：
+    /// 那种请求在 iPhone Duo 展开后撤不掉，内屏会一直锁在那个方向。
+    var forced: UIInterfaceOrientationMask? {
+        didSet { if forced != oldValue { StatusBarStyleCenter.shared.orientationPolicyChanged() } }
+    }
+
     var mask: UIInterfaceOrientationMask {
-        if UIDevice.current.userInterfaceIdiom != .phone { return .all }
-        return allowsLandscapeOnPhone && !portraitLocked ? .allButUpsideDown : .portrait
+        if !DeviceLayout.isSmallPhone { return .all }
+        return forced ?? (allowsLandscapeOnPhone && !portraitLocked ? .allButUpsideDown : .portrait)
     }
 
     func setPhoneLandscapeAllowed(_ allowed: Bool) {
@@ -81,9 +87,17 @@ enum OrientationRequest {
     static func landscape() { request(.landscape) }
     static func portrait() { request(.portrait) }
 
+    /// 设备已经拿成要求的方向后放开限制（画面不会动）。
+    static func relaxIfSatisfied() {
+        guard let mask = OrientationPolicy.shared.forced else { return }
+        let device = UIDevice.current.orientation
+        guard mask == .portrait ? device == .portrait : device.isLandscape else { return }
+        OrientationPolicy.shared.forced = nil
+    }
+
     private static func request(_ mask: UIInterfaceOrientationMask) {
-        guard UIDevice.current.userInterfaceIdiom == .phone,
-              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        guard DeviceLayout.isSmallPhone else { OrientationPolicy.shared.forced = nil; return }
+        OrientationPolicy.shared.forced = mask
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { relaxIfSatisfied() }
     }
 }

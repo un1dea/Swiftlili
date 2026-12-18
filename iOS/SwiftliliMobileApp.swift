@@ -157,6 +157,48 @@ struct FloatingGlassRounded: ViewModifier {
 }
 
 
+/// 按窗口实际尺寸区分"手机大小"与"大屏"：iPhone Duo 展开后设备类型仍是 phone，但要按大屏排版。
+@MainActor
+enum DeviceLayout {
+    static var window: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow
+    }
+    static var isSmallPhone: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        guard let size = window?.bounds.size else { return true }
+        return min(size.width, size.height) < 600
+    }
+}
+
+/// 窗口安全区或尺寸变化时回调。SwiftUI 的 `geo.size` 变化早于安全区更新（旋转 180° 时尺寸甚至不变），
+/// 页面里缓存的安全区会停在旧值，所以直接在窗口上挂一个铺满的探针来听。
+struct SafeAreaObserver: UIViewRepresentable {
+    let onChange: () -> Void
+
+    final class Sentinel: UIView {
+        var onChange: (() -> Void)?
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); report() }
+        override func layoutSubviews() { super.layoutSubviews(); report() }
+        private func report() { DispatchQueue.main.async { [weak self] in self?.onChange?() } }
+    }
+
+    final class Anchor: UIView {
+        let sentinel = Sentinel()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window else { sentinel.removeFromSuperview(); return }
+            sentinel.isUserInteractionEnabled = false
+            sentinel.frame = window.bounds
+            sentinel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.insertSubview(sentinel, at: 0)
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) { view.sentinel.onChange = onChange }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.sentinel.removeFromSuperview() }
+}
+
 /// 状态栏高度（刘海 / 灵动岛）。各页让内容从状态栏**下面**滚过（状态栏透明、不挡内容），
 /// 顶部悬浮控件和首屏留白自己加上这段高度。
 @MainActor
@@ -167,8 +209,23 @@ enum SafeInsets {
         return max(insets?.left ?? 0, insets?.right ?? 0)
     }
     static var top: CGFloat {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets.top ?? 0
+        guard let window = DeviceLayout.window else { return 0 }
+        let top = window.safeAreaInsets.top
+        // iPhone Duo 的状态栏竖排在侧边，顶部安全区是 0：竖直空间够高时自己留一点边距，内容不贴着屏幕上沿。
+        return top < 1 && window.bounds.height >= 600 ? 16 : top
     }
+    /// iPhone Duo：状态栏竖排在侧边（顶部安全区为 0），视频 / 直播画面可以直接顶到上沿和右沿。
+    static var hasSideStatusBar: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let window = DeviceLayout.window else { return false }
+        return window.safeAreaInsets.top < 1 && window.safeAreaInsets.right > 0 && window.bounds.height >= 600
+    }
+    /// 内联播放器顶到屏幕右上角时（Duo 合上），顶栏要避开右侧的摄像头 / 状态栏。展开是左右分栏，画面不碰右沿。
+    static func playerTopBarTrailing(fullscreen: Bool) -> CGFloat {
+        guard !fullscreen, hasSideStatusBar, let window = DeviceLayout.window, window.bounds.width < 900 else { return 0 }
+        return window.safeAreaInsets.right
+    }
+    /// 右侧安全区：iPhone Duo 的竖排状态栏 / 标签栏在这一侧（与左侧不对称）。
+    static var right: CGFloat { DeviceLayout.window?.safeAreaInsets.right ?? 0 }
     /// 顶栏控件（切换器、搜索框）距屏幕顶的间距。iPad 上与左上角 44pt 的侧栏按钮（系统按钮 / 我们的悬浮按钮）
     /// 同一条水平中线：按钮中心在安全区顶 + 20pt，任何高度的控件都按这条线垂直居中。iPhone 保持原样。
     static func barTop(height: CGFloat) -> CGFloat {
@@ -294,5 +351,38 @@ struct GlassLoadingView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text ?? "正在加载")
+    }
+}
+
+/// 自绘顶部的二级页面：iPhone Duo 状态栏在侧边时把返回交给系统工具栏（系统会放进右侧竖栏），
+/// 页面自己的返回按钮应按 `sideBar` 隐藏；其它情况仍隐藏导航栏。
+private struct DuoSystemBack: ViewModifier {
+    @Binding var sideBar: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        let show = sideBar && enabled
+        content
+            .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
+            .onAppear { sideBar = SafeInsets.hasSideStatusBar }
+            .navigationBarBackButtonHidden(true)
+            .toolbar(show ? .visible : .hidden, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if show {
+                        Button(action: action) { Label("返回", systemImage: "chevron.backward") }
+                            .tint(.primary)
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func duoSystemBack(_ sideBar: Binding<Bool>, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        modifier(DuoSystemBack(sideBar: sideBar, enabled: enabled, action: action))
     }
 }

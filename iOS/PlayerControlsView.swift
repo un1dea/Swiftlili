@@ -3,6 +3,33 @@ import SwiftUI
 import SwiftliliKit
 
 /// 自绘的播放控制层：点画面显示 / 隐藏，播放中 3.5 秒后自动隐藏，暂停时常驻。
+extension PlayerControlsView {
+    /// iPhone Duo：画面顶到屏幕上沿 / 右沿时，顶栏让开圆角和摄像头。
+    @MainActor
+    func withSideStatusInsets(fullscreen: Bool) -> PlayerControlsView {
+        var view = self
+        view.topBarTrailing = SafeInsets.playerTopBarTrailing(fullscreen: fullscreen)
+        if !fullscreen, SafeInsets.hasSideStatusBar { view.topInset = 8 }
+        return view
+    }
+}
+
+extension PlayerControlsView {
+    /// 页面已经用系统工具栏提供返回时，画面里不再放第二个。
+    /// 控制面板形态（Duo 笔记本姿态）：控件常驻，不压暗，不放全屏键。
+    func asPanel() -> PlayerControlsView {
+        var view = self
+        view.isPanel = true
+        return view
+    }
+
+    func hidingBackButton(_ hidden: Bool) -> PlayerControlsView {
+        var view = self
+        view.hidesLeading = hidden
+        return view
+    }
+}
+
 struct PlayerControlsView: View {
     @ObservedObject var playback: PlaybackState
     @ObservedObject var danmaku: DanmakuSession
@@ -10,12 +37,19 @@ struct PlayerControlsView: View {
     /// 左上角按钮：内联时是"返回"，全屏时是"收起全屏"。
     let onLeading: () -> Void
     var topInset: CGFloat = 0
+    var hidesLeading = false
+    var isPanel = false
+    private var shown: Bool { isPanel || playback.controlsVisible || playback.isScrubbing }
+    /// 画面伸到侧边状态栏 / 摄像头下面时（iPhone Duo），顶栏按钮向内让开这么多。
+    var topBarTrailing: CGFloat = 0
     /// 直播：没有进度条 / 快进后退 / 倍速 / 发弹幕，底栏显示「直播」标记和清晰度菜单。
     var isLive = false
     var qualityMenu: AnyView?
     /// 听视频（纯音频）开关；nil = 不显示（直播）。
     var isAudioOnly = false
     var onToggleAudio: (() -> Void)?
+    @State private var topBarHeight: CGFloat = 0
+    @State private var bottomBarHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
@@ -26,7 +60,7 @@ struct PlayerControlsView: View {
 
             // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
             // 两者永远不会同时出现、也不会叠在一起。
-            if playback.isBuffering, !(playback.controlsVisible || playback.isScrubbing) {
+            if playback.isBuffering, !shown {
                 PlayerSpinner(size: 36)
                     .allowsHitTesting(false).transition(.opacity)
             }
@@ -35,22 +69,37 @@ struct PlayerControlsView: View {
             LinearGradient(colors: [PlayerTheme.scrimTop, .clear, .clear, PlayerTheme.scrimBottom],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-                .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
+                .opacity(shown && !isPanel ? 1 : 0)
                 .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 topBar.foregroundStyle(.white)
+                    // 摄像头在角上时：顶栏与摄像头同一条水平中线（距屏幕边 48pt），两端按钮也距屏幕边 48pt；
+                    // 左端是摄像头时，返回按钮排在它右侧。顶部右端没有遮挡，不需要让整段安全区。
+                    .padding(.leading, isFullscreen ? (cornerCamera ? max(safe.left, 20) : safe.left) : 0)
+                    .padding(.trailing, isFullscreen ? (cornerCamera ? 20 : safe.right) : topBarTrailing)
+                    .padding(.top, isFullscreen ? (cornerCamera ? 24 : SafeInsets.top) : 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
                 Spacer(minLength: 0)
-                centerButtons
-                Spacer(minLength: 0)
+                // 底栏铺满整个宽度；只有摄像头落在右下角的那个横屏方向，右端才让开它。
                 bottomBar.foregroundStyle(.white)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                    .padding(.leading, isFullscreen && !cornerCamera ? safe.left : 0)
+                    .padding(.trailing, isFullscreen ? safe.right : 0)
+                    .padding(.bottom, isFullscreen ? safe.bottom : 0)
             }
-            .padding(.leading, isFullscreen ? safe.left : 0)
-            .padding(.trailing, isFullscreen ? safe.right : 0)
-            .padding(.top, isFullscreen ? safe.top : 0)
-            .padding(.bottom, isFullscreen ? safe.bottom : 0)
-            .opacity(playback.controlsVisible || playback.isScrubbing ? 1 : 0)
-            .allowsHitTesting(playback.controlsVisible || playback.isScrubbing)
+            .opacity(shown ? 1 : 0)
+            .allowsHitTesting(shown)
+
+            // 快退 / 播放 / 快进单独一层：全屏时对准画面正中，不受不对称的安全区和上下两栏高度影响；
+            // 内联画面矮，仍放在顶栏和底栏之间。
+            centerButtons
+                .padding(.top, isFullscreen ? 0 : topBarHeight)
+                .padding(.bottom, isFullscreen ? 0 : bottomBarHeight)
+                // Duo 合上非全屏：右侧被系统按钮占着，三键在剩下的左侧区域里居中。
+                .padding(.trailing, hidesLeading ? topBarTrailing : 0)
+                .opacity(shown ? 1 : 0)
+                .allowsHitTesting(shown)
         }
         .animation(.easeInOut(duration: 0.2), value: playback.controlsVisible)
         .animation(.easeOut(duration: 0.2), value: playback.isBuffering)
@@ -61,11 +110,20 @@ struct PlayerControlsView: View {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets ?? .zero
     }
 
+    /// iPhone Duo 合上横屏：摄像头在屏幕一角，左右安全区不对称（直板 iPhone 横屏是对称的）。
+    private var cornerCamera: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let size = DeviceLayout.window?.bounds.size else { return false }
+        return size.width > size.height && size.height < 600 && safe.top < 1 && abs(safe.left - safe.right) > 1
+    }
+
     // MARK: 顶栏
 
     private var topBar: some View {
         HStack(spacing: 4) {
             roundButton(isFullscreen ? "chevron.down" : "chevron.left", label: isFullscreen ? "退出全屏" : "返回", action: onLeading)
+                .opacity(hidesLeading ? 0 : 1)
+                .disabled(hidesLeading)
+                .accessibilityHidden(hidesLeading)
             Spacer(minLength: 0)
             // 右上角一组：同一种玻璃按钮（34pt 外观 / 44pt 热区），视觉间距一致。
             HStack(spacing: 0) {
@@ -166,6 +224,7 @@ struct PlayerControlsView: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
+        .padding(.trailing, hidesLeading ? topBarTrailing : 0)
     }
 
     /// 点播底栏：一行两枚玻璃胶囊（左弹幕、右画面），下面是时间和进度条。
@@ -199,6 +258,8 @@ struct PlayerControlsView: View {
                 .padding(.horizontal, 16)
         }
         .padding(.bottom, 2)
+        // Duo 合上时画面顶到右沿，系统工具栏按钮浮在右下角，整个底栏（含进度条）向左让开。
+        .padding(.trailing, hidesLeading ? topBarTrailing : 0)
     }
 
     /// 相关操作合在一枚玻璃胶囊里（外观 34pt，热区 44pt）。
@@ -234,9 +295,9 @@ struct PlayerControlsView: View {
         .accessibilityLabel("倍速")
     }
 
-    private var fullscreenButton: some View {
-        barButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                  label: isFullscreen ? "退出全屏" : "全屏") { playback.isFullscreen.toggle() }
+    @ViewBuilder private var fullscreenButton: some View {
+        if !isPanel { barButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  label: isFullscreen ? "退出全屏" : "全屏") { playback.isFullscreen.toggle() } }
     }
 
     /// 胶囊组里的图标按钮：等宽热区、16pt 半粗图标。

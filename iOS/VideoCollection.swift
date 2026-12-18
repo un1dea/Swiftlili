@@ -136,9 +136,14 @@ struct VideoCollection: UIViewRepresentable {
             let insets = (new.topInset, new.bottomInset)
             if insets != lastInsets {
                 let first = lastInsets.0 < 0
+                // 旋转 / 折叠展开后顶部留白变了：本来停在顶部的列表要跟着留在新的顶部，
+                // 否则起始位置和换方向前不一致（第一行被搜索框盖住或多出一截空白）。
+                let wasAtTop = !first && abs(view.contentOffset.y + view.contentInset.top) < 2
+                let shift = view.contentInset.top - insets.0
                 lastInsets = insets
                 view.contentInset = UIEdgeInsets(top: insets.0, left: 0, bottom: insets.1, right: 0)
                 view.verticalScrollIndicatorInsets = view.contentInset
+                if !first, shift != 0 { view.contentOffset.y = wasAtTop ? -insets.0 : view.contentOffset.y + shift }
                 if first, let top = view as? TopAnchoredCollectionView { top.anchorsToTopOnFirstLayout = true }
             }
 

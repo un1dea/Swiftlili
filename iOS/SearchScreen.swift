@@ -365,6 +365,7 @@ struct SearchScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @State private var text = ""
     @State private var scopeIndex = 0
+    @State private var sideBar = SafeInsets.hasSideStatusBar
     @StateObject private var scopeProgress = PagerProgress()
     @FocusState private var isFocused: Bool
     @Environment(\.dismiss) private var dismiss
@@ -405,7 +406,7 @@ struct SearchScreen: View {
         }
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
-        .toolbar(.hidden, for: .navigationBar)
+        .duoSystemBack($sideBar) { isFocused = false; dismiss() }
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-debugSearch") { return }
@@ -521,17 +522,20 @@ struct SearchScreen: View {
             HStack(spacing: 10) {
                 searchField
 
-                Button("取消") {
-                    isFocused = false
-                    dismiss()
+                // Duo 侧边状态栏时返回在右侧系统竖栏里，这里不再放「取消」。
+                if !sideBar {
+                    Button("取消") {
+                        isFocused = false
+                        dismiss()
+                    }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color("AccentColor"))
+                        .fixedSize()
+                        .padding(.horizontal, 14)
+                        .frame(height: 44)
+                        .modifier(FloatingGlassCapsule(interactive: true))
+                        .buttonStyle(.plain)
                 }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color("AccentColor"))
-                    .fixedSize()
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .modifier(FloatingGlassCapsule(interactive: true))
-                    .buttonStyle(.plain)
             }
             .clipped()
             .padding(.horizontal, 14)

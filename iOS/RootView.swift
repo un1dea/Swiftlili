@@ -2,14 +2,13 @@ import SwiftUI
 import SwiftliliKit
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case home, popular, bangumi, dynamic, following, me
+    case home, popular, bangumi, following, me
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: "首页"
         case .popular: "热门"
         case .bangumi: "番剧"
-        case .dynamic: "动态"
         case .following: "关注"
         case .me: "我的"
         }
@@ -20,7 +19,6 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .home: "SidebarHome"
         case .popular: "SidebarPopular"
         case .bangumi: "SidebarBangumi"
-        case .dynamic: "SidebarDynamic"
         case .following: "SidebarFollowing"
         case .me: "SidebarProfile"
         }
@@ -68,8 +66,8 @@ struct RootView: View {
         // 整棵视图树会重建，页面回到初始状态并重新加载。
         if UIDevice.current.userInterfaceIdiom == .phone {
             TabView(selection: $selection) {
-                // 「关注」分栏页只给 iPad；iPhone 从「我的」里进关注列表。
-                ForEach(AppSection.allCases.filter { $0 != .following }) { section in
+                // 「关注」= 原来的动态页 + 关注页：iPhone 是顶部头像条，iPad 是左右分栏。
+                ForEach(AppSection.allCases) { section in
                     SectionScreen(section: section)
                         .tabItem { Label(section.title, image: section.icon) }
                         .tag(section)
@@ -424,7 +422,6 @@ struct SectionScreen: View {
         case .home: HomeScreen()
         case .popular: PopularLiveScreen(popular: DiscoveryViewModel.popularStore)
         case .bangumi: BangumiScreen()
-        case .dynamic: DynamicScreen()
         case .following: FollowingScreen()
         case .me: MeScreen()
         }
@@ -495,6 +492,7 @@ struct HomeScreen: View {
     @State private var isSearching = false
     /// 列表向下滚动时搜索框缩成只剩图标的圆钮；点它 / 快速上滑 / 回到顶部再展开。
     @State private var isCollapsed = false
+    @State private var sideBar = SafeInsets.hasSideStatusBar
     @FocusState private var focused: Bool
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -503,6 +501,19 @@ struct HomeScreen: View {
     var body: some View {
         searchLayer
         .animation(.easeOut(duration: 0.22), value: isSearching)
+        // iPhone Duo 状态栏在侧边时，右侧系统竖栏里多给一个搜索入口；顶部搜索框照常保留。
+        .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
+        .onAppear { sideBar = SafeInsets.hasSideStatusBar }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if sideBar {
+                    Button { beginSearching() } label: { Label("搜索", systemImage: "magnifyingglass") }
+                        .tint(.primary)
+                }
+            }
+        }
         #if DEBUG
         .onAppear {
             // 调试：`-debugHomeSearch [关键词]` —— 2 秒后进入搜索输入态（可带输入内容）。
@@ -533,7 +544,9 @@ struct HomeScreen: View {
         GeometryReader { geo in
             // iPad（`search-fields.md › Tablet and desktop`：搜索框放在工具栏尾端，与 Mac 版一致）：
             // 搜索框靠右、固定宽度，聚焦时向左加宽；候选是同宽的弹出卡片（popover 的形态）。
-            let barWidth: CGFloat = isPad ? min(isSearching ? 460 : 300, geo.size.width - 2 * max(16, 12 + sidebarInset) - 120) : geo.size.width
+            // iPhone Duo 展开：屏幕很宽，搜索框靠左、只占一半宽度（面板同宽）。
+            let halfWidth = !isPad && geo.size.width >= 600
+            let barWidth: CGFloat = halfWidth ? geo.size.width / 2 : isPad ? min(isSearching ? 460 : 300, geo.size.width - 2 * max(16, 12 + sidebarInset) - 120) : geo.size.width
             ZStack(alignment: .top) {
                 FeedScreen(title: "首页", store: DiscoveryViewModel.recommendedStore, topInset: SafeInsets.top + 54,
                            onScrollIntent: { intent in
@@ -542,7 +555,8 @@ struct HomeScreen: View {
                                let target = (intent == .collapse)
                                guard !isSearching, isCollapsed != target else { return }
                                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { isCollapsed = target }
-                           })
+                           },
+                           showsNavigationBar: sideBar)
                 TopScrim(height: SafeInsets.top + 68)
 
                 ZStack(alignment: .top) {
@@ -554,9 +568,10 @@ struct HomeScreen: View {
                         .contentShape(Rectangle())
                         .onTapGesture { endSearching() }
                     // Q 弹：出现时从搜索框下沿"弹"出来（略过冲再回落），消失时更利落地收回去。
-                    panel(width: isPad ? barWidth : geo.size.width - 32)
-                        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .center)
+                    panel(width: halfWidth ? barWidth - 28 : isPad ? barWidth : geo.size.width - 32)
+                        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : halfWidth ? .leading : .center)
                         .padding(.trailing, isPad ? 16 : 0)
+                        .padding(.leading, halfWidth ? max(14, 12 + sidebarInset) : 0)
                         .scaleEffect(isSearching ? 1 : 0.82, anchor: .top)
                         .offset(y: isSearching ? 0 : -18)
                         .animation(isSearching
@@ -580,17 +595,18 @@ struct HomeScreen: View {
                         .opacity(isSearching ? 0 : 1)
                         .allowsHitTesting(false)
                 }
-                searchBar(width: barWidth)
+                searchBar(width: barWidth, fixedWidth: isPad || halfWidth)
                     .padding(.top, SafeInsets.barTop(height: 44))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .ignoresSafeArea()
+        // 只铺满上下：左右的安全区要让开（iPhone Duo 右侧是状态栏和标签栏）。
+        .ignoresSafeArea(edges: isPad ? .all : .vertical)
     }
 
     // MARK: 搜索框
 
-    private func searchBar(width: CGFloat) -> some View {
+    private func searchBar(width: CGFloat, fixedWidth: Bool) -> some View {
         let collapsed = isCollapsed && !isSearching && !isPad
         return HStack(spacing: 10) {
             HStack(spacing: collapsed ? 0 : 8) {
@@ -648,7 +664,7 @@ struct HomeScreen: View {
         }
         .padding(.leading, isPad ? 0 : max(14, 12 + sidebarInset))
         .padding(.trailing, isPad ? 0 : 14)
-        .frame(width: isPad ? width : nil, alignment: .leading)
+        .frame(width: fixedWidth ? width : nil, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .leading)
         .padding(.trailing, isPad ? 16 : 0)
         .animation(.easeOut(duration: 0.22), value: isSearching)

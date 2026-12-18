@@ -23,6 +23,15 @@ final class MobileDynamicModel: ObservableObject {
     private var nextOffset: String?
     private var page = 1
     private var hasLoaded = false
+    /// 非 nil：只看这位 UP 主自己发的动态（关注页里选了某位 UP 主）；nil：我关注的所有人的动态流。
+    let hostMid: Int64?
+
+    init(hostMid: Int64? = nil) { self.hostMid = hostMid }
+
+    private func fetch(offset: String?, page: Int) async throws -> BiliEnvelope<DynamicPayload> {
+        if let hostMid { return try await APIClient.shared.send(SpaceDynamicEndpoint(mid: hostMid, offset: offset)) }
+        return try await APIClient.shared.send(DynamicFeedEndpoint(offset: offset, page: page))
+    }
 
     var filteredItems: [DynamicItem] {
         switch filter {
@@ -81,7 +90,7 @@ final class MobileDynamicModel: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let response = try await APIClient.shared.send(DynamicFeedEndpoint(offset: nil, page: 1))
+            let response = try await fetch(offset: nil, page: 1)
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
@@ -102,7 +111,7 @@ final class MobileDynamicModel: ObservableObject {
         defer { isLoadingMore = false }
         do {
             let nextPage = page + 1
-            let response = try await APIClient.shared.send(DynamicFeedEndpoint(offset: offset, page: nextPage))
+            let response = try await fetch(offset: offset, page: nextPage)
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
@@ -163,7 +172,15 @@ final class MobileDynamicModel: ObservableObject {
 /// 动态页：按 Apple HIG（`lists-and-tables.md` / `layout.md`）设计——
 /// 顶部筛选分段控件 + 居中可读宽度卡片流 + 下拉刷新与无限滚动 + 点视频直达播放页。
 struct DynamicScreen: View {
-    @StateObject private var model = MobileDynamicModel()
+    @StateObject private var model: MobileDynamicModel
+    /// 嵌在「关注」页右栏 / 下半部分时：上方已有 UP 主条和页头，这里不画自己的标题、渐变和顶部留白。
+    /// 值 = 内容要让出的顶部高度。nil = 独占整页（原来的动态页）。
+    private let embeddedTop: CGFloat?
+
+    init(hostMid: Int64? = nil, embeddedTop: CGFloat? = nil) {
+        _model = StateObject(wrappedValue: MobileDynamicModel(hostMid: hostMid))
+        self.embeddedTop = embeddedTop
+    }
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
     @Environment(\.padSidebarButtonInset) private var sidebarInset
@@ -229,15 +246,27 @@ struct DynamicScreen: View {
         }
         return ZStack(alignment: .top) {
             PagerRepresentable(
-                pages: [
-                    AnyView(dynamicList(items: model.items, videosOnly: false, emptyText: "暂无动态")),
-                    AnyView(dynamicList(items: videoItems, videosOnly: true, emptyText: "暂无视频动态"))
-                ],
+                pages: model.hostMid != nil
+                    ? [AnyView(dynamicList(items: model.items, videosOnly: false, emptyText: "TA 还没有发过动态"))]
+                    : [
+                        AnyView(dynamicList(items: model.items, videosOnly: false, emptyText: "暂无动态")),
+                        AnyView(dynamicList(items: videoItems, videosOnly: true, emptyText: "暂无视频动态"))
+                    ],
                 selection: $tabIndex,
                 progress: tabProgress
             )
             .ignoresSafeArea(edges: .vertical)
 
+            if let embeddedTop {
+                // 嵌入：只有「全部 / 视频」筛选条（某位 UP 主自己的动态不分类），紧贴在上方页头下面。
+                if model.hostMid == nil {
+                    TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
+                        .frame(maxWidth: isPad ? 200 : .infinity)
+                        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .center)
+                        .padding(.horizontal, 14)
+                        .padding(.top, embeddedTop + 8)   // 与选中 UP 主时头像条下的 8pt 间距一致
+                }
+            } else {
             TopScrim(height: SafeInsets.top + 64, color: Color(.systemBackground))
 
             if UIDevice.current.userInterfaceIdiom == .pad {
@@ -263,6 +292,7 @@ struct DynamicScreen: View {
                     .padding(.trailing, 14)
                     .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
             }
+            }
         }
         .ignoresSafeArea(edges: .top)
         .task { await model.loadInitialIfNeeded() }
@@ -278,7 +308,7 @@ struct DynamicScreen: View {
         ScrollView {
             // 无卡片的连续列表（`lists-and-tables.md`）：行自带边距，之间用分隔线。
             LazyVStack(spacing: 0) {
-                Color.clear.frame(height: 42 + SafeInsets.top)
+                Color.clear.frame(height: embeddedTop.map { $0 + (model.hostMid == nil ? TabSwitcherView.height + 16 : 0) } ?? 42 + SafeInsets.top)
                 if model.isLoading && model.items.isEmpty {
                     DynamicSkeleton(videosOnly: videosOnly)
                 } else if let error = model.errorMessage, model.items.isEmpty {

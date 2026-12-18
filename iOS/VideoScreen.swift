@@ -326,7 +326,28 @@ final class VideoPageModel: ObservableObject {
         if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
     }
 
+    /// iPhone Duo 开合：合上后按直板 iPhone（横握自动全屏，全屏即横屏），展开后按 iPad（不强制方向、不自动全屏）。
+    func screenSizeChanged() {
+        guard orientationObserver != nil, DeviceLayout.isSmallPhone else { return }
+        applyDeviceOrientation()
+        // 在内屏进的全屏没有转过屏：合上后补上横屏。等根控制器按小屏更新完方向限制再请求。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.playback?.isFullscreen == true && !isPortraitVideo else { return }
+            OrientationRequest.landscape()
+        }
+    }
+
+    /// 直板 iPhone 的规则：界面是横的就全屏。只靠设备转动通知会漏掉"本来就横着"的情况
+    /// （横着打开视频页、横着合上 iPhone Duo）。
+    func matchInterfaceShape() {
+        guard orientationObserver != nil, DeviceLayout.isSmallPhone && !isPortraitVideo && !isAudioOnly,
+              let size = DeviceLayout.window?.bounds.size, size.width > size.height, !isFullscreen else { return }
+        setAutoFullscreen(true)
+    }
+
     private func applyDeviceOrientation() {
+        guard DeviceLayout.isSmallPhone else { return }
+        OrientationRequest.relaxIfSatisfied()
         switch UIDevice.current.orientation {
         case .landscapeLeft, .landscapeRight: setAutoFullscreen(true)
         // 只撤销"横握"带来的全屏：手动全屏时手机本来就是竖着的，晃一下不该退出。
@@ -346,7 +367,7 @@ final class VideoPageModel: ObservableObject {
     }
 
     private func setFullscreen(_ fullscreen: Bool) {
-        if UIDevice.current.userInterfaceIdiom == .pad || isPortraitVideo {
+        if !DeviceLayout.isSmallPhone || isPortraitVideo {
             // 竖屏视频手动全屏不转屏：没有系统转屏动画，自己做"原位置 → 铺满"的布局动画。
             withAnimation(.easeInOut(duration: 0.35)) { isFullscreen = fullscreen }
         } else {
@@ -541,6 +562,10 @@ struct VideoScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dismiss) private var dismiss
+    @State private var sideBar = SafeInsets.hasSideStatusBar
+    /// Duo 笔记本姿态时铰链占的区域。
+    @State private var fold: CGRect?
+    private var laptopFold: CGRect? { model.isAudioOnly ? nil : fold }
 
     init(video: Video) {
         self.video = video
@@ -548,13 +573,14 @@ struct VideoScreen: View {
     }
 
     /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
-    /// 按**可用宽度**决定（layout.md：依据可用空间，而不是设备或方向）：够宽才放右栏，
+    /// 按**可用尺寸**决定（layout.md：依据可用空间，而不是设备或方向）：够宽够高才放右栏，
     /// 否则右栏会把画面挤得很窄。iPad 横屏时视频页会收起侧栏，腾出整块窗口宽度。
-    private static let sidePaneMinWidth: CGFloat = 960
+    private static let sidePaneMinWidth: CGFloat = 900
 
     @State private var safeTop: CGFloat = 0
     @Environment(\.openVideo) private var openVideo
     @State private var safeBottom: CGFloat = 0
+    @State private var safeRight: CGFloat = 0
     @State private var showCoinDialog = false
     @State private var showsAllEpisodes = false
     /// 长按三连的蓄力进度（0…1）：点赞 / 投币 / 收藏三个按钮外的虚线圆环共用。
@@ -571,12 +597,17 @@ struct VideoScreen: View {
         GeometryReader { geo in
             let full = model.isFullscreen
             let W = geo.size.width, H = geo.size.height
-            let side = UIDevice.current.userInterfaceIdiom == .pad && W >= Self.sidePaneMinWidth
-            let paneW = side ? min(420, max(340, W * 0.32)) : 0
-            let top = full ? 0 : safeTop
-            let pw = full ? W : W - paneW
+            let side = min(W, H) >= 600 && W >= Self.sidePaneMinWidth
+            // iPhone Duo 展开：左右对半分，分界正好落在折痕上。
+            let duo = UIDevice.current.userInterfaceIdiom == .phone
+            let paneW = side ? (duo ? W / 2 : min(420, max(340, W * 0.32))) : 0
+            // Duo：视频画面直接顶到上沿和右沿（听视频除外）。
+            let bleed = SafeInsets.hasSideStatusBar && !model.isAudioOnly
+            let top = full || bleed ? 0 : safeTop
+            let right = full ? 0 : safeRight
+            let pw = full ? W : (side ? W - paneW : (bleed ? W : W - right))
             // 听视频：唱机要放下机身和按键，手机上比方形略高（iPad 限制一个上限，免得把下面的内容挤没）。
-            let audioSide = UIDevice.current.userInterfaceIdiom == .pad ? min(pw, 600) : min(pw * 1.14, H * 0.56)
+            let audioSide = !DeviceLayout.isSmallPhone ? min(pw, min(600, H * 0.6)) : min(pw * 1.14, H * 0.56)
             let ph = full ? H : (model.isAudioOnly ? audioSide : pw / max(model.aspectRatio, 0.1))
             let phoneTabBar: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0
             let belowH = max(0, H - top - ph)
@@ -585,7 +616,7 @@ struct VideoScreen: View {
                 Color(.systemBackground)
 
                 // 状态栏（刘海 / 灵动岛）那一条也涂黑：播放器顶在它的下沿。
-                Color.black.frame(width: pw, height: top + ph)
+                Color.black.frame(width: side ? pw : W, height: top + ph)
 
                 // 详情 / 评论：全屏时淡出。
                 Group {
@@ -595,6 +626,7 @@ struct VideoScreen: View {
                             .offset(y: top + ph)
                         (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom)) : AnyView(pagedTabs()))
                         .padding(.top, safeTop)
+                        .padding(.trailing, right)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
@@ -612,7 +644,7 @@ struct VideoScreen: View {
                             }
                         }
                             .frame(maxWidth: 820)
-                            .frame(width: W, height: belowH)
+                            .frame(width: W - right, height: belowH)
                             .offset(y: top + ph)
                     }
                 }
@@ -650,12 +682,17 @@ struct VideoScreen: View {
             .frame(width: W, height: H, alignment: .topLeading)
             // 看视频 ⇄ 听视频：区域高度（16:9 ⇄ 方形）走弹簧。放在下面那个 transaction 的内侧，不会被"iPhone 不加布局动画"清掉。
             .animation(PlayerHost.modeSpring, value: model.isAudioOnly)
-            .transaction { t in if UIDevice.current.userInterfaceIdiom == .phone && !model.isPortraitVideo { t.animation = nil } }
-            .animation(UIDevice.current.userInterfaceIdiom == .pad || model.isPortraitVideo ? .easeInOut(duration: 0.35) : nil, value: full)
+            .transaction { t in if DeviceLayout.isSmallPhone && !model.isPortraitVideo { t.animation = nil } }
+            .animation(!DeviceLayout.isSmallPhone || model.isPortraitVideo ? .easeInOut(duration: 0.35) : nil, value: full)
             .animation(.easeOut(duration: 0.2), value: model.aspectRatio)
             .animation(.easeInOut(duration: 0.2), value: toastText)
             .onAppear { refreshInsets() }
-            .onChange(of: geo.size) { _ in refreshInsets() }
+            .onChange(of: geo.size) { _ in refreshInsets(); model.matchInterfaceShape() }
+            .onChange(of: min(geo.size.width, geo.size.height) >= 600) { _ in model.screenSizeChanged() }
+            // 右栏是浅色底：Duo 的状态栏落在它上面，不能再用浅色状态栏文字。
+            .background { if !side || full { LightStatusBar() } }
+            // 旋转时尺寸先变、安全区后变：安全区一变就重读，否则沿用旧值会错位。
+            .background(SafeAreaObserver { refreshInsets() })
         }
         // 版面自己按安全区算（上面 `safeTop`），所以整体忽略系统安全区。
         .ignoresSafeArea()
@@ -678,11 +715,31 @@ struct VideoScreen: View {
             }
             Button("取消", role: .cancel) {}
         }
-        .toolbar(model.isFullscreen ? .hidden : .automatic, for: .tabBar)
+        .toolbar(model.isFullscreen || laptopFold != nil ? .hidden : .automatic, for: .tabBar)
         .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
-        .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
-        .background(LightStatusBar())
+        .background(LaptopFoldReader(fold: $fold))
+        .overlay {
+            if let laptopFold, let playback = model.playback {
+                LaptopStage(playback: playback, danmaku: model.danmaku, fold: laptopFold,
+                            title: model.detail?.title ?? "", qualityMenu: qualityMenu) { model.stop(); dismiss() }
+                    .background { LightStatusBar() }
+            }
+        }
+        .duoSystemBack($sideBar, enabled: !model.isFullscreen && laptopFold == nil) { model.stop(); dismiss() }
+        // Duo 右侧竖栏：播放 / 暂停和全屏也放一份，画面里的控件照常保留。
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if sideBar, !model.isFullscreen, laptopFold == nil, let playback = model.playback {
+                    SideBarPlayButton(playback: playback)
+                    if !model.isAudioOnly {
+                        Button { playback.isFullscreen = true } label: {
+                            Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .tint(.primary)
+                    }
+                }
+            }
+        }
         .task { await model.load() }
         #if DEBUG
         .onAppear {
@@ -698,7 +755,7 @@ struct VideoScreen: View {
                 Task { await model.switchEpisode(ep) }
             }
         }
-        .onAppear { model.resume(); model.startOrientationTracking() }
+        .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
     }
 
@@ -949,8 +1006,9 @@ struct VideoScreen: View {
     private func refreshInsets() {
         guard !model.isFullscreen,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
-        safeTop = window.safeAreaInsets.top
+        safeTop = SafeInsets.top
         safeBottom = window.safeAreaInsets.bottom
+        safeRight = window.safeAreaInsets.right
     }
 
     private static func shortQualityName(_ name: String) -> String {
@@ -985,7 +1043,7 @@ struct VideoScreen: View {
     private var playerContent: some View {
         ZStack {
             Color.black
-            if let playback = model.playback {
+            if let playback = model.playback, laptopFold == nil {
                 PlayerHost(playback: playback, danmaku: model.danmaku, onBack: { model.stop(); dismiss() },
                            qualityMenu: qualityMenu, isAudioOnly: model.isAudioOnly, audioTopInset: model.isAudioOnly && !model.isFullscreen ? safeTop : 0,
                            coverURL: model.detail.flatMap { URL(string: $0.pic.hasPrefix("//") ? "https:\($0.pic)" : $0.pic.replacingOccurrences(of: "http://", with: "https://")) },
@@ -1170,7 +1228,7 @@ struct PlayerHost: View {
         ZStack {
             if isAudioOnly {
                 // 听视频：方形舞台 + 黑胶唱片；没有画面手势、清晰度 / 弹幕 / 倍速（见 `AudioPlayerView.swift`）。
-                AudioStage(playback: playback, coverURL: coverURL, isFullscreen: playback.isFullscreen, topInset: audioTopInset, onLeading: {
+                AudioStage(playback: playback, coverURL: coverURL, isFullscreen: playback.isFullscreen, topInset: audioTopInset, hidesLeading: !playback.isFullscreen && SafeInsets.hasSideStatusBar, onLeading: {
                     if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
                 }, onToggleAudio: { onToggleAudio?() })
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
@@ -1180,6 +1238,8 @@ struct PlayerHost: View {
                     PlayerControlsView(playback: playback, danmaku: danmaku, isFullscreen: playback.isFullscreen, onLeading: {
                         if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
                     }, qualityMenu: qualityMenu, isAudioOnly: false, onToggleAudio: onToggleAudio)
+                        .withSideStatusInsets(fullscreen: playback.isFullscreen)
+                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideStatusBar)
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
             }
@@ -1311,6 +1371,14 @@ final class StatusBarContainer: UIViewController {
     var isStatusBarHidden = false { didSet { setNeedsStatusBarAppearanceUpdate() } }
     override var prefersStatusBarHidden: Bool { isStatusBarHidden }
     // 根控制器必须明确放行横屏，否则全屏播放时请求横屏会被它拒绝。
+    // 开合 iPhone Duo 会改变窗口尺寸：方向限制按当前屏幕重新评估。
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setNeedsUpdateOfSupportedInterfaceOrientations() }
+        }
+    }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         MainActor.assumeIsolated { OrientationPolicy.shared.mask }
     }
@@ -1638,7 +1706,7 @@ private struct HoldArea: UIViewRepresentable {
 }
 
 /// 换图时由系统在两张图之间连续插值（和取样间隔一样长），颜色一直在流动，不会一格一格地跳。
-private struct CrossfadingImage: UIViewRepresentable {
+struct CrossfadingImage: UIViewRepresentable {
     let image: CGImage
 
     func makeUIView(context: Context) -> UIView {
@@ -1710,5 +1778,17 @@ private struct AmbientGlow: View {
                     .scaleEffect(x: 1, y: -1)
             }
             .clipped()
+    }
+}
+
+/// 系统工具栏里的播放键：单独观察 `PlaybackState`，图标跟着播放状态走。
+struct SideBarPlayButton: View {
+    @ObservedObject var playback: PlaybackState
+
+    var body: some View {
+        Button { playback.togglePlay() } label: {
+            Label(playback.isPlaying ? "暂停" : "播放", systemImage: playback.isPlaying ? "pause.fill" : "play.fill")
+        }
+        .tint(.primary)
     }
 }

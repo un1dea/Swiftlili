@@ -13,6 +13,7 @@ struct AudioStage: View {
     let isFullscreen: Bool
     /// 状态栏（灵动岛）那一条的高度：背景向上顶满到屏幕顶部，内容仍在它下面。
     var topInset: CGFloat = 0
+    var hidesLeading = false
     let onLeading: () -> Void
     let onToggleAudio: () -> Void
 
@@ -83,6 +84,9 @@ struct AudioStage: View {
             }
             .buttonStyle(MetalKeyStyle())
             .accessibilityLabel(isFullscreen ? "退出全屏" : "返回")
+            .opacity(hidesLeading ? 0 : 1)
+            .disabled(hidesLeading)
+            .accessibilityHidden(hidesLeading)
             Spacer(minLength: 0)
             // 写明去向：单一个耳机图标看不出「点了会回到看视频」。
             Button(action: onToggleAudio) {

@@ -5,6 +5,8 @@ import SwiftliliKit
 struct MeScreen: View {
     @EnvironmentObject private var session: SessionModel
     @State private var showSettings = false
+    /// iPhone Duo 竖排状态栏：设置入口放到右侧系统工具栏。
+    @State private var sideBar = SafeInsets.hasSideStatusBar
     /// 调试：`-debugForceLogin` 即使已登录也显示登录页（不改动账号，只看界面）。
     private static var debugForceLogin: Bool {
         #if DEBUG
@@ -23,6 +25,7 @@ struct MeScreen: View {
             } else {
                 LoginScreen()
                     .overlay(alignment: .topTrailing) {
+                        if !sideBar {
                         Button { showSettings = true } label: {
                             Image(systemName: "gearshape").font(.system(size: 19))
                                 .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -30,11 +33,23 @@ struct MeScreen: View {
                         .buttonStyle(.plain)
                         .padding(.top, 4).padding(.trailing, 8)
                         .accessibilityLabel("设置")
+                        }
                     }
             }
         }
         .sheet(isPresented: $showSettings) { MobileSettingsScreen() }
-        .toolbar(.hidden, for: .navigationBar)
+        .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
+        .toolbar(sideBar ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            if sideBar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .tint(.primary)
+                        .accessibilityLabel("设置")
+                }
+            }
+        }
     }
 }
 
@@ -583,8 +598,8 @@ private struct LoginScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // 扫码要用"另一台设备"的哔哩哔哩 App 扫：手机本机用不上，只在 iPad 上提供。
-                if sizeClass == .regular {
+                // 扫码要用"另一台设备"的哔哩哔哩 App 扫：手机（含展开的 iPhone Duo）本机用不上，只在 iPad 上提供。
+                if UIDevice.current.userInterfaceIdiom == .pad {
                     BiliSegmentedPicker(items: Mode.allCases, title: \.rawValue, selection: $mode)
                         .frame(height: 32)
                 }
@@ -596,7 +611,8 @@ private struct LoginScreen: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.top, 8)
+            // iPhone Duo 竖排状态栏时顶部安全区为 0：和其它页面一样自己留出顶部边距。
+            .padding(.top, SafeInsets.hasSideStatusBar ? 8 + SafeInsets.top : 8)
             .frame(maxWidth: 440)
             .frame(maxWidth: .infinity)
         }
@@ -684,7 +700,7 @@ private struct SMSLoginFlow: View {
     /// 推入式换页：新页从边缘整屏滑入、旧页整屏滑出（不淡入淡出），返回时方向相反。
     private var transition: AnyTransition {
         if reduceMotion { return .opacity }
-        let d = UIScreen.main.bounds.width
+        let d = DeviceLayout.window?.bounds.width ?? 0
         return .asymmetric(
             insertion: .modifier(active: StepShift(x: forward ? d : -d, opacity: 1), identity: StepShift(x: 0, opacity: 1)),
             removal: .modifier(active: StepShift(x: forward ? -d : d, opacity: 1), identity: StepShift(x: 0, opacity: 1)))

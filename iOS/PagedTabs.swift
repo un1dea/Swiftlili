@@ -9,13 +9,17 @@ import UIKit
 final class PagerProgress: ObservableObject {
     private(set) var value: CGFloat
     /// 切换器注册：`(进度, 是否用弹簧动画过去)`。
-    var observer: ((CGFloat, Bool) -> Void)?
+    /// 切换器注册：同一个进度可能同时挂着不止一个切换器视图（SwiftUI 重建 / 临时创建），各自按身份登记，销毁只撤自己的。
+    private var observers: [ObjectIdentifier: (CGFloat, Bool) -> Void] = [:]
+    func addObserver(_ owner: AnyObject, _ block: @escaping (CGFloat, Bool) -> Void) { observers[ObjectIdentifier(owner)] = block }
+    func removeObserver(_ owner: AnyObject) { observers[ObjectIdentifier(owner)] = nil }
+    func removeObserver(_ id: ObjectIdentifier) { observers[id] = nil }
 
     init(_ initial: CGFloat = 0) { value = initial }
 
     func set(_ newValue: CGFloat, animated: Bool = false) {
         value = newValue
-        observer?(newValue, animated)
+        for block in observers.values { block(newValue, animated) }
     }
 }
 
@@ -138,12 +142,12 @@ final class TabSwitcherView: UIView {
         press.allowableMovement = .greatestFiniteMagnitude
         addGestureRecognizer(press)
 
-        progress.observer = { [weak self] value, animated in self?.apply(value, animated: animated) }
+        progress.addObserver(self) { [weak self] value, animated in self?.apply(value, animated: animated) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit { MainActor.assumeIsolated { if progress.observer != nil { progress.observer = nil } } }
+    deinit { let progress = progress, id = ObjectIdentifier(self); MainActor.assumeIsolated { progress.removeObserver(id) } }
 
     // MARK: 布局
 

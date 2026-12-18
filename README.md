@@ -4,7 +4,7 @@
 
 # Swiftlili
 
-**第三方哔哩哔哩原生客户端 · Mac / iPhone / iPad / Apple TV**
+**第三方哔哩哔哩原生客户端 · Mac / iPhone / iPhone Duo / iPad / Apple TV**
 
 原生 AppKit / UIKit + SwiftUI · 液态玻璃风格 · 四种设备，一套共享核心
 
@@ -12,7 +12,7 @@
 
 <br />
 
-<img src="docs/screenshots/hero.jpg" alt="Swiftlili 在 Mac、iPad 与 iPhone 上的界面" width="100%" />
+<img src="docs/screenshots/hero.jpg" alt="Swiftlili 在 Mac、iPad、iPhone 与 iPhone Duo 上的界面" width="100%" />
 
 </div>
 
@@ -27,6 +27,17 @@
 沉浸式视频页、黑胶唱片风格的“听视频”、番剧发现页，浅色与深色外观均有适配。
 
 <img src="docs/screenshots/iphone.jpg" alt="iPhone：视频页、听视频、番剧、深色模式" width="100%" />
+
+### iPhone Duo
+
+针对折叠屏 iPhone Duo 做了专门适配，三种形态各有布局：
+
+<img src="docs/screenshots/duo.jpg" alt="iPhone Duo：展开、合上、半折叠" width="100%" />
+
+- **展开**：按 iPad 的思路布局，视频页左侧播放与简介、右侧相关推荐 / 评论并排；首页搜索框靠左、占一半宽度，不必横跨整块大屏。
+- **合上**：外屏的状态栏在侧边，顶部不再留安全区，内容贴到顶；返回、设置等系统工具栏跟随到右侧一列，视频页与直播间在侧边提供播放 / 暂停和全屏按钮。
+- **半折叠（笔记本形态）**：上屏播放视频，按视频比例铺满长边并贴在折痕上沿，其余留黑；下屏是常驻的控制面板，面板上沿带随画面取色的微光。视频页与直播间都支持。折叠姿态依赖 iOS 27.1 的铰链 API，较低系统上保持普通 iPhone 布局。
+- 横竖屏切换时列表会保持在顶部，不会错位；展开状态的登录页只保留短信验证码登录。
 
 ### iPad
 
