@@ -46,7 +46,7 @@ trap cleanup EXIT
 
 mkdir -p "$STAGING_DIR/.background"
 ditto "$APP_PATH" "$STAGING_DIR/Swiftlili.app"
-ln -s /Applications "$STAGING_DIR/Applications"
+ln -s /Applications "$STAGING_DIR/应用程序"
 # 背景图必须同时带 1x 和 2x 两份，合成一个 HiDPI 的 TIFF（Finder 会按屏幕自动选）。
 # 只有 1x（660x420 像素）时，Retina 屏上 Finder 会把它放大一倍，整张图就是糊的。
 # SVG 是矢量，所以 2x 是直接按 1320x840 重新渲染的，不是把 1x 拉大。
@@ -63,7 +63,8 @@ tiffutil -cathidpicheck "$WORK_DIR/background-1x.png" "$WORK_DIR/background-2x.p
     -out "$STAGING_DIR/.background/background.tiff" >/dev/null
 touch "$STAGING_DIR/.metadata_never_index"
 
-APP_ICON="$APP_PATH/Contents/Resources/Swiftlili-Icon.icns"
+# 卷图标单独设计（硬盘 + 电视小人），不复用 App 图标。
+VOLUME_ICON="$PROJECT_DIR/Design/DMG/VolumeIcon.icns"
 
 echo "正在创建可写磁盘映像…"
 hdiutil create \
@@ -81,25 +82,17 @@ ATTACH_OUTPUT="$(hdiutil attach \
     -noautoopen \
     "$RW_DMG")"
 DEVICE="$(printf '%s\n' "$ATTACH_OUTPUT" | awk '/^\/dev\/disk/ { print $1; exit }')"
-MOUNT_DIR="$(printf '%s\n' "$ATTACH_OUTPUT" | awk '/Apple_HFS/ { print $NF; exit }')"
+MOUNT_DIR="$(printf '%s\n' "$ATTACH_OUTPUT" | awk -F'\t' '/Apple_HFS/ { print $NF; exit }')"
 
 if [[ -z "$DEVICE" || -z "$MOUNT_DIR" || ! -d "$MOUNT_DIR" ]]; then
     echo "错误：无法确定 DMG 设备节点或挂载目录" >&2
     exit 1
 fi
 
-SETFILE="$(xcrun --find SetFile 2>/dev/null || true)"
-if [[ -f "$APP_ICON" ]]; then
-    ditto "$APP_ICON" "$MOUNT_DIR/.VolumeIcon.icns"
-    if [[ -n "$SETFILE" ]]; then
-        "$SETFILE" -a C "$MOUNT_DIR"
-    fi
-fi
-
 echo "正在设置 Finder 窗口样式…"
 osascript <<APPLESCRIPT
 tell application "Finder"
-    tell disk "$VOLUME_NAME"
+    tell disk "$(basename "$MOUNT_DIR")"
         open
         delay 1
         set dmgWindow to container window
@@ -107,7 +100,8 @@ tell application "Finder"
         set toolbar visible of dmgWindow to false
         set statusbar visible of dmgWindow to false
         set pathbar visible of dmgWindow to false
-        set bounds of dmgWindow to {120, 120, 780, 540}
+        -- bounds 含标题栏（约 32pt），高度要比 420 的背景图多出这一截，否则底部会被裁掉。
+        set bounds of dmgWindow to {120, 120, 780, 572}
 
         set viewOptions to icon view options of dmgWindow
         set arrangement of viewOptions to not arranged
@@ -115,14 +109,23 @@ tell application "Finder"
         set text size of viewOptions to 13
         set background picture of viewOptions to file ".background:background.tiff"
 
-        set position of item "Swiftlili.app" to {170, 235}
-        set position of item "Applications" to {490, 235}
+        set position of item "Swiftlili.app" to {170, 230}
+        set position of item "应用程序" to {490, 230}
         update without registering applications
         delay 2
         close dmgWindow
     end tell
 end tell
 APPLESCRIPT
+
+# 卷图标要在 Finder 设置完窗口之后再放：放在前面会被清掉，成品只剩默认的灰色磁盘图标。
+SETFILE="$(xcrun --find SetFile 2>/dev/null || true)"
+if [[ -f "$VOLUME_ICON" ]]; then
+    ditto "$VOLUME_ICON" "$MOUNT_DIR/.VolumeIcon.icns"
+    if [[ -n "$SETFILE" ]]; then
+        "$SETFILE" -a C "$MOUNT_DIR"
+    fi
+fi
 
 rm -rf -- "$MOUNT_DIR/.fseventsd" "$MOUNT_DIR/.Trashes"
 sync
