@@ -348,6 +348,7 @@ private struct ProfileView: View {
     @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
     @State private var showFollowings = false
+    @State private var showEditProfile = false
 
     private var currentTab: MeLibraryTab {
         MeLibraryTab(rawValue: tabIndex) ?? .history
@@ -386,6 +387,7 @@ private struct ProfileView: View {
             }
         }
         .sheet(isPresented: $showFollowings) { FollowingsScreen(mid: user.id) }
+        .sheet(isPresented: $showEditProfile) { EditProfileScreen().environmentObject(session) }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { session.logOut() }
             Button("取消", role: .cancel) {}
@@ -441,6 +443,10 @@ private struct ProfileView: View {
             CachedImage(url: user.avatarURL, placeholder: Color.secondary.opacity(0.2))
                 .frame(width: 44, height: 44)
                 .clipShape(Circle())
+                .contentShape(Circle())
+                .onTapGesture { showEditProfile = true }
+                .accessibilityLabel("编辑资料")
+                .accessibilityAddTraits(.isButton)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.name)
@@ -459,6 +465,8 @@ private struct ProfileView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { showEditProfile = true }
 
             Spacer()
 
@@ -473,6 +481,9 @@ private struct ProfileView: View {
                     Task { await library.reload(currentTab, user: user) }
                 } label: {
                     Label("刷新列表", systemImage: "arrow.clockwise")
+                }
+                Button { showEditProfile = true } label: {
+                    Label("编辑资料", systemImage: "square.and.pencil")
                 }
                 Button { showFollowings = true } label: {
                     Label("我的关注", systemImage: "person.2")

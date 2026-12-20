@@ -191,7 +191,9 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                     let urls = PlaybackService.shared.candidateURLs(for: hevc)
                     if !urls.isEmpty { videoURLs = urls }
                 }
-                let url = try await prepare(video: videoURLs, audio: streams.audio)
+                // 外挂字幕：转成 WebVTT 字幕轨交给系统播放器（AVPlayerViewController 自带字幕菜单与渲染）。
+                let subtitles = await SubtitleService.load(aid: detail.aid, bvid: video.bvid, cid: cid)
+                let url = try await prepare(video: videoURLs, audio: streams.audio, subtitles: subtitles)
                 guard current == generation, !Task.isCancelled else { return }
                 let item = AVPlayerItem(url: url)
                 item.preferredForwardBufferDuration = 30
@@ -206,6 +208,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 }
                 guard current == generation else { return }
                 player?.replaceCurrentItem(with: item)
+                selectDefaultSubtitle(in: item, subtitles: subtitles)
                 if let resumeAt, exact ? resumeAt > 0 : resumeAt > 5 && resumeAt < Double(detail.pages[index].duration) - 5 {
                     await item.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
@@ -222,18 +225,28 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     }
 
     /// 某个 CDN 节点不通时依次换备用节点。
-    private func prepare(video: [URL], audio: [URL]) async throws -> URL {
+    private func prepare(video: [URL], audio: [URL], subtitles: [SubtitleFile]) async throws -> URL {
         var lastError: Error = APIError.server(code: -1, message: "没有可用的播放地址")
         for k in 0..<min(4, max(video.count, audio.count)) {
             try Task.checkCancellation()
             do {
                 return try await LocalHLSBridge.shared.prepare(
                     video: video[k % video.count], audio: audio[k % audio.count],
-                    headers: Self.streamHeaders())
+                    headers: Self.streamHeaders(), subtitles: subtitles)
             } catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
         throw lastError
+    }
+
+    /// 默认关闭字幕；有非 AI 的中文字幕时自动打开它。
+    private func selectDefaultSubtitle(in item: AVPlayerItem, subtitles: [SubtitleFile]) {
+        guard !subtitles.isEmpty else { return }
+        let autoName = subtitles.first { !$0.isAI && $0.language.lowercased().hasPrefix("zh") }?.name
+        Task { @MainActor in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            item.select(autoName.flatMap { name in group.options.first { $0.displayName == name } }, in: group)
+        }
     }
 
     private static func streamHeaders() -> [String: String] {

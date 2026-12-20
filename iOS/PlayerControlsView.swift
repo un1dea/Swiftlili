@@ -207,6 +207,24 @@ struct PlayerControlsView: View {
         if isLive { liveBottomBar } else { vodBottomBar }
     }
 
+    /// 字幕菜单：只有这个视频有外挂字幕时才出现；默认关闭，有非 AI 的中文字幕时自动打开。
+    @ViewBuilder private var subtitleMenu: some View {
+        if !isLive, !playback.subtitleOptions.isEmpty {
+            Menu {
+                Picker("字幕", selection: Binding(get: { playback.selectedSubtitle ?? -1 },
+                                                  set: { playback.selectSubtitle($0 < 0 ? nil : $0) })) {
+                    Text("关闭").tag(-1)
+                    ForEach(playback.subtitleOptions, id: \.id) { Text($0.name).tag($0.id) }
+                }
+            } label: {
+                Image(systemName: playback.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 6).frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("字幕")
+        }
+    }
+
     private var liveBottomBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -235,6 +253,7 @@ struct PlayerControlsView: View {
                 Spacer(minLength: 0)
                 barGroup {
                     if let qualityMenu { qualityMenu }
+                    subtitleMenu
                     rateMenu
                     fullscreenButton
                 }

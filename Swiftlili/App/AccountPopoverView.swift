@@ -4,6 +4,7 @@ import SwiftliliKit
 /// 头像弹层：上面是只读的账号信息（不是按钮），下面是可点的操作行（带 hover 高亮）。
 struct AccountPopoverView: View {
     let user: AuthenticatedUser
+    let editProfile: () -> Void
     let logOut: () -> Void
 
     var body: some View {
@@ -29,12 +30,16 @@ struct AccountPopoverView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 12)
-            .textSelection(.enabled)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: editProfile)
 
             Divider()
 
-            ActionRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.right", action: logOut)
-                .padding(6)
+            VStack(spacing: 0) {
+                ActionRow(title: "编辑资料…", symbol: "square.and.pencil", action: editProfile)
+                ActionRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.right", action: logOut)
+            }
+            .padding(6)
         }
         .frame(width: 260)
     }

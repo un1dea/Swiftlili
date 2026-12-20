@@ -12,7 +12,8 @@ final class FollowingsViewModel: ObservableObject {
     @Published var filter = ""
     let mid: Int64
     private var page = 0
-    private var hasMore = true
+    @Published private(set) var hasMore = true
+    var searchIncomplete: Bool { hasMore || users.count < total }
     private var loadedAt = Date.distantPast
     /// 看过的 UP 主投稿留着，切回来不用重新请求。单独一份，不和主页的排序 / 搜索状态串。
     private var videoModels: [Int64: UserViewModel] = [:]
@@ -57,6 +58,18 @@ final class FollowingsViewModel: ObservableObject {
         await loadMoreIfNeeded()
     }
 
+    /// 搜索必须覆盖尚未滚动到的分页；输入变化不重新请求已加载的页。
+    func loadRemainingForSearch() async {
+        while !Task.isCancelled, hasMore, errorMessage == nil {
+            if isLoading {
+                do { try await Task.sleep(nanoseconds: 150_000_000) }
+                catch { return }
+            } else {
+                await loadMoreIfNeeded()
+            }
+        }
+    }
+
     func loadMoreIfNeeded(current: FollowingUser? = nil) async {
         if let current, current.id != users.last?.id { return }
         guard !isLoading, hasMore else { return }
@@ -70,14 +83,18 @@ final class FollowingsViewModel: ObservableObject {
             }
             // 重拉第一页时整体替换，旧数据在新数据到手前一直显示。
             let base = nextPage == 1 ? [] : users
-            let known = Set(base.map(\.id))
-            users = base + data.list.filter { !known.contains($0.id) }
+            var known = Set(base.map(\.id))
+            users = base + data.list.filter { known.insert($0.id).inserted }
             total = data.total
             page = nextPage
             hasMore = users.count < data.total && !data.list.isEmpty
             loadedAt = Date()
             // 默认进入第一位 UP 主的投稿；「全部动态」是用户自己点出来的。
             if selectedUser == nil, !showsAll { selected = users.first?.mid }
-        } catch { errorMessage = error.localizedDescription }
+        } catch is CancellationError {
+            // 清空搜索或离开页面会取消正在进行的分页。
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
+        }
     }
 }

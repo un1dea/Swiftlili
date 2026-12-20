@@ -32,8 +32,16 @@ final class PlaybackController: NSObject, ObservableObject {
 
     // MARK: - 门面：与原 VLC 控制器逐条对齐
 
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false { didSet { systemNowPlaying.update() } }
     @Published private(set) var hasStartedPlayback = false
+    /// 外挂字幕轨（系统 AVMediaSelection 提供；没有外挂字幕就是空，菜单里不显示）。`(id, 名称)`。
+    @Published private(set) var subtitleOptions: [(id: Int, name: String)] = []
+    /// 当前选中的字幕轨；`nil` = 关闭（默认）。
+    @Published private(set) var selectedSubtitle: Int?
+    func selectSubtitle(_ id: Int?) {
+        selectedSubtitle = id
+        Self.core.selectSubtitle(id)
+    }
     /// 播放进度。**单独放在 `clock` 里，不再是控制器自己的 `@Published`。**
     ///
     /// 进度每 0.1 秒变一次。它要是控制器的 `@Published`，所有用 `@ObservedObject` 观察控制器的视图
@@ -124,6 +132,7 @@ final class PlaybackController: NSObject, ObservableObject {
     /// （`core.surface`），而 Swift 不允许在 `init` 里先于 `self`
     /// 使用实例属性 —— 用 static 是最干净的绕法，且天然只有一个 core。
     static let core = AVPlayerCore()
+    private lazy var systemNowPlaying = SystemNowPlaying(controller: self)
 
     private var aid: Int64?
     private var duration = 0
@@ -195,6 +204,12 @@ final class PlaybackController: NSObject, ObservableObject {
         Self.core.onTimeChange = { [weak self] time, total in
             MainActor.assumeIsolated { self?.applyProgress(time: time, duration: total) }
         }
+        Self.core.onSubtitleOptions = { [weak self] options, selected in
+            MainActor.assumeIsolated {
+                self?.subtitleOptions = options.map { (id: $0.0, name: $0.1) }
+                self?.selectedSubtitle = selected
+            }
+        }
     }
 
     // MARK: - 播放项装载
@@ -208,10 +223,11 @@ final class PlaybackController: NSObject, ObservableObject {
     ///
     /// 返回是否成功装载。
     @discardableResult
-    func load(videoURLs: [URL], audioURLs: [URL], bvid: String, title: String,
+    func load(videoURLs: [URL], audioURLs: [URL], bvid: String, title: String, artist: String, artworkURL: URL?,
               aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
               startTime: Double? = nil) async -> Bool {
         guard let firstVideo = videoURLs.first, let firstAudio = audioURLs.first else { return false }
+        systemNowPlaying.configure(title: title, artist: artist, artworkURL: artworkURL, isLive: false)
         let attempts = max(videoURLs.count, audioURLs.count)
         for index in 0..<max(1, attempts) {
             let video = videoURLs[min(index, videoURLs.count - 1)]
@@ -257,6 +273,8 @@ final class PlaybackController: NSObject, ObservableObject {
         videoLoadingMessage = "正在加载视频…"
         loadGeneration += 1
 
+        // 外挂字幕：这里就开始取（和取分片索引并行），桥生成播放列表时再用；失败 / 超时都当没有字幕。
+        Self.core.setSubtitleSource(Task { await SubtitleService.load(aid: aid, bvid: bvid, cid: cid) })
         // 音频是独立的一条流，必须在文件加载完成后挂（`audio-add`）。
         // 早于 FILE_LOADED 调用会回 "error running command"。
         Self.core.setAudioURL(audioURL.absoluteString)
@@ -275,7 +293,7 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 与点播的区别：没有独立音轨、没有起播位置、不存进度、不上报历史；
     /// 用 `bvid = "live:<房间号>"` 占位，让"页面里有没有播放器"这类判断照常工作。
     @discardableResult
-    func loadLive(urls: [URL], roomID: Int64, title: String, autoplay: Bool = true) async -> Bool {
+    func loadLive(urls: [URL], roomID: Int64, title: String, artist: String, artworkURL: URL?, autoplay: Bool = true) async -> Bool {
         guard !urls.isEmpty else {
             errorMessage = "没有可用的直播流"
             return false
@@ -287,6 +305,7 @@ final class PlaybackController: NSObject, ObservableObject {
         hasReachedEnd = false
         bvid = "live:\(roomID)"
         self.title = title
+        systemNowPlaying.configure(title: title, artist: artist, artworkURL: artworkURL, isLive: true)
         aid = nil; cid = nil
         duration = 0; durationSeconds = 0; timeSeconds = 0
         nextEpisodeTitle = ""
@@ -341,6 +360,7 @@ final class PlaybackController: NSObject, ObservableObject {
         isLoadingVideo = false
         bvid = nil; title = ""; aid = nil; cid = nil
         isLive = false
+        systemNowPlaying.clear()
     }
 
     func setRate(_ rate: Float) {
@@ -350,6 +370,7 @@ final class PlaybackController: NSObject, ObservableObject {
         }
         speed = clamped
         Self.core.setRate(Double(clamped))
+        systemNowPlaying.update()
     }
 
     /// 在倍速档位里上 / 下移一档（`[` 减速、`]` 加速）。
@@ -374,6 +395,7 @@ final class PlaybackController: NSObject, ObservableObject {
         if hasReachedEnd { hasReachedEnd = false }
         playbackSeekGeneration += 1
         timeSeconds = target
+        systemNowPlaying.update()
         // 播放中跳转：播放器在落地前还会上报旧位置，直接发布会让进度条/手柄先闪回旧位置再跳回来。
         // 在"位置追上目标"或超时之前，忽略这些旧位置。
         seekSettle = (target, Date().addingTimeInterval(2.5))
@@ -707,6 +729,7 @@ final class PlaybackController: NSObject, ObservableObject {
         if total > 0, abs(total - durationSeconds) > 0.5 {
             durationSeconds = total
         }
+        systemNowPlaying.update(progressOnly: true)
         if !hasStartedPlayback, time > 0 { hasStartedPlayback = true }
         if !reportsProgress, !hasReportedPlay, !isLive, time > 0, bvid != nil {
             hasReportedPlay = true

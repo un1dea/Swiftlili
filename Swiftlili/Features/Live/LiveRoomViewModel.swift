@@ -103,7 +103,9 @@ final class LiveRoomViewModel: ObservableObject {
             let ok = await controller.loadLive(
                 urls: playInfo.candidateURLs,
                 roomID: roomID,
-                title: title
+                title: title,
+                artist: anchor?.info.name ?? "",
+                artworkURL: info?.coverURL
             )
             if !ok { errorMessage = controller.errorMessage ?? "直播流暂时无法播放" }
         } catch is CancellationError {

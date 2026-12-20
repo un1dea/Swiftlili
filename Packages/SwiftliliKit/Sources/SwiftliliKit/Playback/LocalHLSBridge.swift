@@ -54,7 +54,8 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     /// 为一对 DASH 流准备好 HLS，返回 master 播放列表的本机地址。
     public func prepare(video: URL, audio: URL, headers: [String: String],
-                 resolution: (Int, Int)? = nil, frameRate: Double? = nil, bandwidth: Int = 2_000_000) async throws -> URL {
+                 resolution: (Int, Int)? = nil, frameRate: Double? = nil, bandwidth: Int = 2_000_000,
+                 subtitles: [SubtitleFile] = []) async throws -> URL {
         let port = try await ensureStarted()
         Self.log("prepare 开始 流式转发=\(streamToPlayer)")
         async let v = index(of: video, headers: headers)
@@ -66,7 +67,19 @@ public final class LocalHLSBridge: @unchecked Sendable {
         let aCodec = Self.codec(in: ai.initData, isVideo: false)
         var master = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
         master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a.m3u8\"\n"
+        // 外挂字幕作为 HLS 的 WebVTT 字幕轨：系统播放器负责解析、选择（DEFAULT=NO / AUTOSELECT=NO = 默认关闭），
+        // 画中画 / AirPlay 也由系统直接显示。
+        var subtitleFiles: [String: String] = [:]
+        let totalDuration = max(vi.segments.reduce(0) { $0 + $1.duration }, 1)
+        for (i, sub) in subtitles.enumerated() {
+            let name = sub.name.replacingOccurrences(of: "\"", with: "'")
+            master += "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"\(name)\",LANGUAGE=\"\(sub.language)\",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,URI=\"s\(i).m3u8\"\n"
+            let length = max(totalDuration, sub.lastEnd)
+            subtitleFiles["s\(i).m3u8"] = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:\(Int(length.rounded(.up)))\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:\(String(format: "%.3f", length)),\ns\(i).vtt\n#EXT-X-ENDLIST\n"
+            subtitleFiles["s\(i).vtt"] = sub.vtt
+        }
         var info = "#EXT-X-STREAM-INF:BANDWIDTH=\(max(bandwidth, 100_000)),AUDIO=\"aud\",CLOSED-CAPTIONS=NONE"
+        if !subtitles.isEmpty { info += ",SUBTITLES=\"sub\"" }
         var videoCodec = vCodec
         #if os(iOS)
         // HDR / 杜比视界要在 master 里声明，否则系统按 SDR 处理，画面亮度不对。
@@ -91,7 +104,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
             "master.m3u8": master,
             "v.m3u8": Self.playlist(for: vi, file: "v.m4s"),
             "a.m3u8": Self.playlist(for: ai, file: "a.m4s"),
-        ])
+        ].merging(subtitleFiles) { $1 })
         session.segments["v.m4s"] = vi.segments.map { ($0.offset, $0.size) }
         session.segments["a.m4s"] = ai.segments.map { ($0.offset, $0.size) }
         queue.sync {
@@ -311,6 +324,12 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     // MARK: - 本机服务器
 
+    /// 本机监听此刻是否可用（不会重建）。App 挂起一阵后回到前台时，用它判断已装载的播放项是否还连得上。
+    public func isAlive() async -> Bool {
+        guard port != 0, let existing = listener, case .ready = existing.state else { return false }
+        return await isResponding(port: port)
+    }
+
     private func ensureStarted() async throws -> UInt16 {
         // iOS 会在 App 挂起一段时间后回收监听套接字：`port` 还留着旧值，但端口已经没人监听，
         // AVPlayer 连上去就是"无法连接服务器"。所以必须核对监听器此刻仍然可用，否则重建。
@@ -400,7 +419,8 @@ public final class LocalHLSBridge: @unchecked Sendable {
         guard comps.count == 2, let session = sessions[comps[0]] else { return respond(connection, 404, Data()) }
         let name = comps[1]
         if let text = session.files[name] {
-            return respond(connection, 200, Data(text.utf8), type: "application/vnd.apple.mpegurl")
+            return respond(connection, 200, Data(text.utf8),
+                           type: name.hasSuffix(".vtt") ? "text/vtt; charset=utf-8" : "application/vnd.apple.mpegurl")
         }
         guard name == "v.m4s" || name == "a.m4s" else { return respond(connection, 404, Data()) }
         var range: String?

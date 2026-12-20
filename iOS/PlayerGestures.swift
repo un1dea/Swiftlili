@@ -289,7 +289,11 @@ struct PlayerTouchRecognizers: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let anchor, anchor.window != nil else { return false }
+            guard let anchor, let window = anchor.window else { return false }
+            // 播放器被别的内容盖住时（评论图片灯箱、弹层）不接收手势：否则在盖住的画面上双指放大也会触发全屏。
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            if let top, top !== window.rootViewController, !anchor.isDescendant(of: top.view) { return false }
             return anchor.bounds.contains(touch.location(in: anchor))
         }
 

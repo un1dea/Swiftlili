@@ -59,7 +59,8 @@ struct DynamicCard: View {
                 Text(author.name).font(.system(size: 13, weight: .semibold))
             }
             .buttonStyle(.plain)
-            Text(author.pubTime).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(author.pubTime.isEmpty && item.type == "DYNAMIC_TYPE_LIVE_RCMD" ? "直播了" : author.pubTime)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
         }
     }
 
@@ -150,6 +151,10 @@ private struct DynamicAttachments: View {
     var body: some View {
         if let archive = major?.archive {
             archiveView(archive)
+        } else if let live = major?.live ?? major?.liveRecommendation?.live {
+            liveView(live)
+        } else if major?.type == "MAJOR_TYPE_LIVE" || major?.type == "MAJOR_TYPE_LIVE_RCMD" {
+            Text("直播信息暂不可用").font(.system(size: 13)).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if let title = major?.opus?.title, !title.isEmpty {
@@ -164,6 +169,37 @@ private struct DynamicAttachments: View {
                 if !pictures.isEmpty { PictureGrid(urls: pictures) }
             }
         }
+    }
+
+    private func liveView(_ live: DynamicItem.Modules.Body.Major.Live) -> some View {
+        let roomID = live.roomID.flatMap { $0 > 0 ? $0 : nil }
+        return Button {
+            if let roomID { appState.openLiveRoom(roomID) }
+        } label: {
+            HStack(spacing: 12) {
+                Color.secondary.opacity(0.12)
+                    .frame(width: 144, height: 81)
+                    .overlay { CachedAsyncImage(url: coverURL(live.cover), maximumPixelSize: 480, showsStatus: true) }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(live.title.isEmpty ? "直播间" : live.title)
+                        .font(.system(size: 14, weight: .medium)).lineLimit(2)
+                    Text(live.status == 0 ? "直播已结束" : "直播")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.accentColor)
+                    let detail = [live.area, live.viewers].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .frame(maxWidth: 440, alignment: .leading)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(roomID == nil)
+        .accessibilityLabel("直播：\(live.title.isEmpty ? "直播间" : live.title)")
+        .help(roomID == nil ? "直播间信息不可用" : "打开直播间")
     }
 
     private var pictureURLs: [URL] {

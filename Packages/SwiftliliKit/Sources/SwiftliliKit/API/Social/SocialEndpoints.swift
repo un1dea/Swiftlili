@@ -387,10 +387,64 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
                     public let summary: Description?
                     public let pics: [Picture]?
                 }
+                /// 开播动态与直播间分享使用不同的字段，统一成直播卡片数据。
+                public struct Live: Decodable, Sendable {
+                    public let roomID: Int64?
+                    public let title: String
+                    public let cover: String
+                    public let area: String
+                    public let viewers: String
+                    public let status: Int?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case id, title, cover, status = "live_status"
+                        case roomID = "room_id", liveState = "live_state"
+                        case area = "area_name", descFirst = "desc_first", descSecond = "desc_second"
+                        case watchedShow = "watched_show"
+                    }
+                    private struct Watched: Decodable { let textLarge: String?; enum CodingKeys: String, CodingKey { case textLarge = "text_large" } }
+                    public init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        roomID = (try? c.decode(Int64.self, forKey: .roomID))
+                            ?? (try? c.decode(String.self, forKey: .roomID)).flatMap(Int64.init)
+                            ?? (try? c.decode(Int64.self, forKey: .id))
+                            ?? (try? c.decode(String.self, forKey: .id)).flatMap(Int64.init)
+                        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+                        cover = (try? c.decode(String.self, forKey: .cover)) ?? ""
+                        area = (try? c.decode(String.self, forKey: .area)) ?? (try? c.decode(String.self, forKey: .descFirst)) ?? ""
+                        viewers = (try? c.decode(Watched.self, forKey: .watchedShow).textLarge) ?? (try? c.decode(String.self, forKey: .descSecond)) ?? ""
+                        status = (try? c.decode(Int.self, forKey: .status)) ?? (try? c.decode(Int.self, forKey: .liveState))
+                    }
+                }
+                public struct LiveRecommendation: Decodable, Sendable {
+                    public let live: Live?
+                    private struct Content: Decodable { let livePlayInfo: Live?; enum CodingKeys: String, CodingKey { case livePlayInfo = "live_play_info" } }
+                    private enum CodingKeys: String, CodingKey { case content }
+                    public init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        if let text = try? c.decode(String.self, forKey: .content), let data = text.data(using: .utf8) {
+                            live = (try? JSONDecoder().decode(Content.self, from: data))?.livePlayInfo
+                        } else {
+                            live = (try? c.decode(Content.self, forKey: .content))?.livePlayInfo
+                        }
+                    }
+                }
                 public let type: String
                 public let archive: Archive?
                 public let draw: Draw?
                 public let opus: Opus?
+                public let live: Live?
+                public let liveRecommendation: LiveRecommendation?
+                private enum CodingKeys: String, CodingKey { case type, archive, draw, opus, live; case liveRecommendation = "live_rcmd" }
+                public init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    type = (try? c.decode(String.self, forKey: .type)) ?? ""
+                    archive = try? c.decode(Archive.self, forKey: .archive)
+                    draw = try? c.decode(Draw.self, forKey: .draw)
+                    opus = try? c.decode(Opus.self, forKey: .opus)
+                    live = try? c.decode(Live.self, forKey: .live)
+                    liveRecommendation = try? c.decode(LiveRecommendation.self, forKey: .liveRecommendation)
+                }
             }
             /// 正文下面的附加卡片。目前只解 UP 主推荐的商品（`ADDITIONAL_TYPE_GOODS`）；
             /// 其它类型或字段对不上时 `goods` 为 nil，不影响整条动态解码。

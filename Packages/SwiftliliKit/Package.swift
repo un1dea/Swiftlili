@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "SwiftliliKit", targets: ["SwiftliliKit"])
     ],
     targets: [
-        .target(name: "SwiftliliKit")
+        .target(name: "SwiftliliKit"),
+        .testTarget(name: "SwiftliliKitTests", dependencies: ["SwiftliliKit"])
     ]
 )

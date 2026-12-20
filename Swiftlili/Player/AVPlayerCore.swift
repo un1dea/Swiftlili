@@ -78,6 +78,8 @@ final class AVPlayerCore {
     private var loadTask: Task<Void, Never>?
     private var itemObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
+    private var rateObservation: NSKeyValueObservation?
+    private var changingRateInternally = false
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var startTime: Double?
@@ -107,6 +109,12 @@ final class AVPlayerCore {
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.timeControlChanged() }
         }
+        // 画中画直接操作 AVPlayer，不经过我们的播放按钮。同步它的播放意图，
+        // 避免被快速起播的卡顿恢复逻辑当成意外暂停而重新播放。
+        rateObservation = player.observe(\.rate, options: [.old, .new]) { @Sendable [weak self] _, change in
+            guard Thread.isMainThread, let old = change.oldValue, let new = change.newValue, old != new else { return }
+            MainActor.assumeIsolated { self?.externalRateChanged(from: old, to: new) }
+        }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.publishTime(time) }
         }
@@ -115,6 +123,36 @@ final class AVPlayerCore {
     // MARK: - 装载
 
     func setAudioURL(_ url: String?) { pendingAudioURL = url.flatMap(URL.init(string:)) }
+
+    // MARK: 字幕（系统 AVMediaSelection：字幕轨由本机 HLS 桥以 WebVTT 提供，默认关闭；画面上的字幕由系统自己渲染，
+    // 样式跟随「系统设置 → 辅助功能 → 字幕」，画中画 / AirPlay 同理，不要再自己叠一层）
+
+    /// 下一次装载要带上的外挂字幕（由控制器在装载前发起获取；桥在拿到后再生成播放列表）。
+    private var pendingSubtitles: Task<[SubtitleFile], Never>?
+    func setSubtitleSource(_ task: Task<[SubtitleFile], Never>?) { pendingSubtitles = task }
+    /// 字幕轨列表变化（就绪后）：`(id, 名称)`，id 是系统选项在组里的序号。
+    var onSubtitleOptions: (([(Int, String)], _ selected: Int?) -> Void)?
+    /// 有非 AI 的中文字幕时自动打开它（名称用来在系统选项里找到对应的一条）；其余情况默认关闭。
+    private var autoSubtitleName: String?
+    private var legibleGroup: AVMediaSelectionGroup?
+
+    func selectSubtitle(_ id: Int?) {
+        guard let item = player.currentItem, let group = legibleGroup else { return }
+        if let id, group.options.indices.contains(id) { item.select(group.options[id], in: group) }
+        else { item.select(nil, in: group) }
+    }
+
+    private func setUpLegible(item: AVPlayerItem, generation gen: Int) {
+        Task { @MainActor [weak self] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            guard let self, gen == self.generation, self.player.currentItem === item else { return }
+            self.legibleGroup = group
+            // 默认关闭（烧录字幕的视频不需要）；只有存在非 AI 的中文字幕时才自动打开。
+            let auto = self.autoSubtitleName.flatMap { name in group.options.firstIndex { $0.displayName == name } }
+            item.select(auto.map { group.options[$0] }, in: group)
+            self.onSubtitleOptions?(group.options.enumerated().map { ($0.offset, $0.element.displayName) }, auto)
+        }
+    }
 
     /// 装载一条流。立即返回；结果用 `awaitCurrentLoad()` 取。`httpHeaders` 是额外要带的头（Cookie）。
     func load(url: String, startTime: Double?, autoplay: Bool, httpHeaders: [String: String]) {
@@ -133,6 +171,8 @@ final class AVPlayerCore {
         state = .loading
         guard let videoURL = URL(string: url) else { finishLoad(gen, success: false, message: "无效的地址"); return }
         let audioURL = pendingAudioURL
+        let subtitleTask = pendingSubtitles
+        pendingSubtitles = nil
         isLiveStream = audioURL == nil
         player.automaticallyWaitsToMinimizeStalling = systemWaits
 
@@ -144,7 +184,9 @@ final class AVPlayerCore {
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let asset = try await Self.makeAsset(video: videoURL, audio: audioURL, headers: headers)
+                let subtitles = await subtitleTask?.value ?? []
+                self.autoSubtitleName = subtitles.first { !$0.isAI && $0.language.lowercased().hasPrefix("zh") }?.name
+                let asset = try await Self.makeAsset(video: videoURL, audio: audioURL, headers: headers, subtitles: subtitles)
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.attach(asset: asset, generation: gen)
             } catch {
@@ -170,7 +212,7 @@ final class AVPlayerCore {
     }
 
     /// 点播：视频 + 音频两条 fMP4 → 合成；直播：单条 HLS。
-    private static func makeAsset(video: URL, audio: URL?, headers: [String: String]) async throws -> AVAsset {
+    private static func makeAsset(video: URL, audio: URL?, headers: [String: String], subtitles: [SubtitleFile]) async throws -> AVAsset {
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         guard let audio else {
             // 直播 HLS：播放列表经本机转一道，给分片补上签名参数（见 `LocalHLSBridge.registerLive`）。
@@ -181,7 +223,7 @@ final class AVPlayerCore {
             return AVURLAsset(url: video, options: options)
         }
         // 点播：本机 HLS 桥（见 LocalHLSBridge）。分片请求由桥带着 Referer/Cookie 转发，所以资源本身不需要请求头。
-        let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: headers)
+        let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: headers, subtitles: subtitles)
         return AVURLAsset(url: master)
     }
 
@@ -194,6 +236,8 @@ final class AVPlayerCore {
         attachedGeneration = gen
         logStage("asset 已就绪，挂到播放器")
         let item = AVPlayerItem(asset: asset)
+        legibleGroup = nil
+        onSubtitleOptions?([], nil)
         item.audioTimePitchAlgorithm = .timeDomain         // 倍速 0.5–3x 保持音调
         item.preferredForwardBufferDuration = 30           // 倍速时需要更深的缓冲
         itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -215,6 +259,7 @@ final class AVPlayerCore {
         }
         if PlayerLog.isEnabled { logLoadDiagnostics(item: item, generation: gen) }
         player.replaceCurrentItem(with: item)
+        setUpLegible(item: item, generation: gen)
         player.volume = volume
         player.isMuted = muted
     }
@@ -278,7 +323,7 @@ final class AVPlayerCore {
     private func applyPlayback() {
         guard player.currentItem != nil else { return }
         if userPaused {
-            cancelPreroll(); player.pause()
+            cancelPreroll(); setPlayerRate(0)
             if state != .ended, state != .idle, state != .loading { state = .paused }   // 缓冲期间用户点了暂停：缓冲好了也保持暂停
             return
         }
@@ -287,7 +332,7 @@ final class AVPlayerCore {
             didPrerollThisLoad = true
             startPreroll(item: item, seconds: seconds, generation: generation)
         } else if !isPrerolling {
-            player.rate = Float(rate)
+            setPlayerRate(Float(rate))
         }
     }
 
@@ -313,7 +358,7 @@ final class AVPlayerCore {
             self.isPrerolling = false
             self.prerollTask = nil
             self.player.automaticallyWaitsToMinimizeStalling = self.systemWaits
-            if !self.userPaused { self.player.rate = Float(self.rate) }
+            if !self.userPaused { self.setPlayerRate(Float(self.rate)) }
         }
     }
 
@@ -332,7 +377,28 @@ final class AVPlayerCore {
 
     func setRate(_ value: Double) {
         rate = max(0.1, value)
-        if hasBecomeReady, !userPaused, !isPrerolling { player.rate = Float(rate) }
+        if hasBecomeReady, !userPaused, !isPrerolling { setPlayerRate(Float(rate)) }
+    }
+
+    private func setPlayerRate(_ value: Float) {
+        changingRateInternally = true
+        defer { changingRateInternally = false }
+        if value == 0 { player.pause() } else { player.rate = value }
+    }
+
+    private func externalRateChanged(from old: Float, to new: Float) {
+        guard !changingRateInternally, isPiPActive, hasBecomeReady, !isPrerolling,
+              player.currentItem != nil, state != .ended else { return }
+        if old != 0, new == 0 {
+            // 空缓冲导致的自动停顿仍交给原来的卡顿恢复逻辑。
+            guard player.currentItem?.isPlaybackBufferEmpty != true else { return }
+            userPaused = true
+            state = .paused
+        } else if old == 0, new != 0 {
+            userPaused = false
+            if abs(new - Float(rate)) > 0.01 { setPlayerRate(Float(rate)) }
+            state = .playing
+        }
     }
 
     func seek(to seconds: Double) {
@@ -375,7 +441,7 @@ final class AVPlayerCore {
         itemObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         if let stallObserver { NotificationCenter.default.removeObserver(stallObserver); self.stallObserver = nil }
-        player.pause()
+        setPlayerRate(0)
         player.replaceCurrentItem(with: nil)
     }
 
@@ -391,7 +457,7 @@ final class AVPlayerCore {
         let configured = UserDefaults.standard.object(forKey: "bufferSeconds") as? Double ?? 3
         // 先进入缓冲状态再暂停，播放键才不会闪成暂停。
         startPreroll(item: item, seconds: max(2, configured), generation: gen)
-        player.pause()
+        setPlayerRate(0)
     }
 
     /// 播放中真的没数据了（快速起播模式下 AVPlayer 不会自己等）：停下来攒几秒再接着播。
@@ -461,6 +527,7 @@ final class AVPlayerSurfaceView: NSView, VideoSurface {
         playerLayer.videoGravity = .resizeAspect
         playerLayer.backgroundColor = NSColor.black.cgColor
     }
+
     required init?(coder: NSCoder) { fatalError() }
 
     override func makeBackingLayer() -> CALayer { AVPlayerLayer() }
@@ -475,3 +542,4 @@ final class PiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onChange?(false) }
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { onChange?(false) }
 }
+

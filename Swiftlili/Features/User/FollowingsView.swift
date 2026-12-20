@@ -18,6 +18,9 @@ struct FollowingsView: View {
             $0.uname.localizedCaseInsensitiveContains(keyword) || $0.sign.localizedCaseInsensitiveContains(keyword)
         }
     }
+    private var isSearching: Bool {
+        !model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         Group {
@@ -42,9 +45,13 @@ struct FollowingsView: View {
         }
         .background(AppTheme.background)
         .task { await model.appear() }
+        .task(id: isSearching) {
+            if isSearching { await model.loadRemainingForSearch() }
+        }
         .onChange(of: appState.refreshTick) { _ in
             Task {
                 await model.reload()
+                if isSearching { await model.loadRemainingForSearch() }
                 if let user = model.selectedUser {
                     let videos = model.videos(for: user)
                     if videos.tab == .dynamics { await videos.loadDynamics(reset: true) } else { await videos.loadVideos(reset: true) }
@@ -60,7 +67,7 @@ struct FollowingsView: View {
             filterField.padding(.horizontal, 10).padding(.vertical, 8)
             ScrollViewReader { proxy in
                 List(selection: Binding(get: { model.selected }, set: { model.select($0) })) {
-                    if model.filter.isEmpty {
+                    if !isSearching {
                         Label {
                             Text("全部动态").font(.system(size: 13))
                         } icon: {
@@ -83,7 +90,10 @@ struct FollowingsView: View {
                         ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                     }
                     if let error = model.errorMessage {
-                        Button { Task { await model.loadMoreIfNeeded() } } label: {
+                        Button { Task {
+                            await model.loadMoreIfNeeded()
+                            if isSearching { await model.loadRemainingForSearch() }
+                        } } label: {
                             Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
                                 .font(.system(size: 12)).foregroundStyle(.secondary)
                         }
@@ -93,8 +103,14 @@ struct FollowingsView: View {
                 .listStyle(.inset)
                 .onAppear { if let mid = model.selected { proxy.scrollTo(mid) } }
             }
-            if !model.filter.isEmpty && filtered.isEmpty {
-                Text("没有匹配的已加载关注").font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 12)
+            if isSearching {
+                if model.isLoading || (model.hasMore && model.errorMessage == nil) {
+                    Text("正在搜索全部关注…").font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 12)
+                } else if model.searchIncomplete {
+                    Text("关注列表未完整加载，搜索结果可能不完整").font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 12)
+                } else if filtered.isEmpty {
+                    Text("没有匹配的关注").font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 12)
+                }
             }
             Divider()
             Text("共关注 \(model.total) 位 UP 主")

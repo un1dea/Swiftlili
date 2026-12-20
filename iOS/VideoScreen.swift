@@ -163,8 +163,11 @@ final class VideoPageModel: ObservableObject {
         if let notice = detail.chargeNotice { errorMessage = notice; return }
         isPreparing = true; errorMessage = nil
         defer { isPreparing = false }
+        watchForegroundRecovery()
         do {
             let cid = detail.pages[index].cid
+            // 外挂字幕和取流并行取；听视频模式不需要。
+            let subtitleTask = isAudioOnly ? nil : Task { await SubtitleService.load(aid: detail.aid, bvid: bvid, cid: cid) }
             let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: qualityOverride ?? MobileSettings.shared.defaultQuality)
             guard let (video, audio) = streams.first else {
                 throw APIError.server(code: -1, message: "没有可用的播放地址")
@@ -192,6 +195,7 @@ final class VideoPageModel: ObservableObject {
             // 某个 CDN 节点域名解析失败 / 被拒时，依次换备用节点重试（最多 4 次），别直接报错。
             var master: URL?
             var lastError: Error?
+            let subtitles = await subtitleTask?.value ?? []
             let attempts = min(4, max(streams.video.count, streams.audio.count))
             for k in 0..<max(1, attempts) {
                 try Task.checkCancellation()
@@ -202,7 +206,8 @@ final class VideoPageModel: ObservableObject {
                         ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: a, headers: Self.streamHeaders())
                         : try await LocalHLSBridge.shared.prepare(video: v, audio: a, headers: Self.streamHeaders(),
                                                                  resolution: Self.size(of: streams.videoStream),
-                                                                 frameRate: streams.videoStream.frameRate.flatMap(Double.init))
+                                                                 frameRate: streams.videoStream.frameRate.flatMap(Double.init),
+                                                                 subtitles: subtitles)
                     break
                 } catch is CancellationError { throw CancellationError() }
                 catch let e as URLError where e.code == .cancelled { throw e }
@@ -229,6 +234,7 @@ final class VideoPageModel: ObservableObject {
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration),
                                       samplesFrames: ![125, 126, 129].contains(currentQuality))
             playback = state
+            state.setUpSubtitles(subtitles)
             state.previewSource = (bvid, cid)
             state.fastStart = true          // 点播：快速起播（见 PlaybackState.fastStart）
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
@@ -380,6 +386,27 @@ final class VideoPageModel: ObservableObject {
         StatusBarStyleCenter.shared.setHidden(fullscreen)
         // 竖屏视频手动全屏：只放大画面、不转屏。
         if fullscreen { if !isPortraitVideo { OrientationRequest.landscape() } } else { OrientationRequest.portrait() }
+    }
+
+    private var activeObserver: NSObjectProtocol?
+
+    /// 回到前台：App 被挂起一阵后，本机 HLS 监听可能已被系统回收，已装载的播放项再也取不到分片（画面黑、无法续播）。
+    /// 发现监听失效或播放项已失败，就在当前位置重新装载，并保持原来的播放 / 暂停状态。
+    private func watchForegroundRecovery() {
+        guard activeObserver == nil else { return }
+        activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.recoverIfNeeded() }
+        }
+    }
+
+    private func recoverIfNeeded() async {
+        guard let playback, !isPreparing else { return }
+        let failed = playback.player.currentItem?.status == .failed
+        let alive = await LocalHLSBridge.shared.isAlive()
+        guard failed || !alive else { return }
+        let wasPlaying = playback.isPlaying || shouldResume
+        shouldResume = false
+        await play(pageIndex: pageIndex, resumeAt: max(playback.currentTime, 0), keepPlaying: wasPlaying)
     }
 
     func resume() {
@@ -1120,7 +1147,9 @@ struct VideoScreen: View {
                             .buttonStyle(.plain).id(ep.id)
                         }
                     }
+                    .padding(.horizontal, 16)        // 列表通屏：首尾留出与页面一致的边距，中间滑动时直达屏幕边缘
                 }
+                .padding(.horizontal, -16)           // 抵消 infoBlock 的水平内边距
                 .onAppear { if let ep = model.episodes.first(where: { $0.bvid == model.bvid }) { proxy.scrollTo(ep.id, anchor: .center) } }
                 .onChange(of: model.bvid) { bvid in
                     if let ep = model.episodes.first(where: { $0.bvid == bvid }) { withAnimation { proxy.scrollTo(ep.id, anchor: .center) } }
@@ -1489,6 +1518,8 @@ struct ExpandableText: View {
 /// 画在按钮图标的 overlay 里，不参与布局，图标本身不会有任何位移或缩放。
 private struct TripleRing: View {
     static let size: CGFloat = 36
+    /// 本次长按蓄力时长；圆环自己按它做线性动画（不用 withAnimation，避免整页内容跟着动画——番剧页的评论列表就会异常）。
+    nonisolated(unsafe) static var holdDuration: Double = 0.8
     let progress: CGFloat
     var done = false
     private let style = StrokeStyle(lineWidth: 2.5, lineCap: .round)
@@ -1502,10 +1533,12 @@ private struct TripleRing: View {
                 .rotationEffect(.degrees(-90))
                 .opacity(progress > 0 ? 1 : 0)
         }
+        .animation(progress > 0 ? .linear(duration: Self.holdDuration) : .easeOut(duration: 0.2), value: progress)
         .padding(1.25)
         .frame(width: Self.size, height: Self.size)
         .scaleEffect(done ? 1.35 : 1)
         .opacity(done ? 0 : 1)
+        .animation(.easeOut(duration: 0.4), value: done)
         .allowsHitTesting(false)
     }
 }
@@ -1581,9 +1614,10 @@ private struct LikeTripleButton: View {
             HoldArea(isEnabled: !isDisabled, onTap: onTap,
                      onBegin: { duration in
                          done = false
-                         withAnimation(.linear(duration: duration)) { progress = 1 }
+                         TripleRing.holdDuration = duration
+                         progress = 1
                      },
-                     onCancel: { withAnimation(.easeOut(duration: 0.2)) { progress = 0 } },
+                     onCancel: { progress = 0 },
                      onFire: fire)
         }
         .accessibilityElement(children: .combine)
@@ -1595,7 +1629,7 @@ private struct LikeTripleButton: View {
 
     private func fire() {
         burst += 1
-        withAnimation(.easeOut(duration: 0.4)) { done = true }
+        done = true
         onTriple()
         Task {
             try? await Task.sleep(nanoseconds: 450_000_000)

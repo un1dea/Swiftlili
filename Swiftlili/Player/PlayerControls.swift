@@ -100,6 +100,7 @@ struct PlayerControls: View {
                             } else {
                                 qualityMenu
                                 if !controller.isLive { speedMenu }
+                                if !controller.subtitleOptions.isEmpty { subtitleMenu }
                                 if controller.isPiPAvailable {
                                     iconButton(controller.isPiPActive ? "pip.exit" : "pip.enter",
                                                help: controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
@@ -123,6 +124,7 @@ struct PlayerControls: View {
         Menu {
             Menu("清晰度") { qualityItems }
             if !controller.isLive { Menu("播放速度") { speedItems } }
+            if !controller.subtitleOptions.isEmpty { Menu("字幕") { subtitleItems } }
             if controller.isPiPAvailable {
                 Button(controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
             }
@@ -273,6 +275,29 @@ struct PlayerControls: View {
                 } else { Text(quality.1) }
             }
             .disabled(controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess)
+        }
+    }
+
+    private var subtitleMenu: some View {
+        Menu { subtitleItems } label: {
+            Image(systemName: controller.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
+                .padding(.horizontal, 6).frame(height: 28)
+        }
+        .menuIndicator(.hidden)
+        .modifier(MontereyCompactPlayerMenu())
+        .fixedSize()
+        .help("字幕")
+    }
+
+    @ViewBuilder private var subtitleItems: some View {
+        Button { controller.selectSubtitle(nil) } label: {
+            if controller.selectedSubtitle == nil { Label("关闭", systemImage: "checkmark") } else { Text("关闭") }
+        }
+        Divider()
+        ForEach(controller.subtitleOptions, id: \.id) { option in
+            Button { controller.selectSubtitle(option.id) } label: {
+                if controller.selectedSubtitle == option.id { Label(option.name, systemImage: "checkmark") } else { Text(option.name) }
+            }
         }
     }
 

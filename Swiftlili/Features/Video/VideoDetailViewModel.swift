@@ -416,7 +416,9 @@ final class VideoDetailViewModel: ObservableObject {
         // 逐个节点尝试；全部失败时控制器会给出错误提示。
         let loaded = await vlcController.load(
             videoURLs: candidates.video, audioURLs: candidates.audio, bvid: bvid,
-            title: bangumiTitle ?? detail?.title ?? "", aid: detail?.aid ?? 0, cid: cid,
+            title: bangumiTitle ?? detail?.title ?? "", artist: detail?.owner.name ?? "",
+            artworkURL: detail.flatMap { URL(string: $0.pic.hasPrefix("//") ? "https:\($0.pic)" : $0.pic.replacingOccurrences(of: "http://", with: "https://")) },
+            aid: detail?.aid ?? 0, cid: cid,
             duration: (detail?.pages.first { $0.cid == cid } ?? detail?.pages.first)?.duration ?? 0,
             autoplay: frozen?.playing ?? (wasPlaying || (!preservingTime && autoplay)), startTime: startTime
         )

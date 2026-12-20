@@ -410,8 +410,8 @@ private struct DynamicCardView: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .opensUserPage(author.mid)
-                    if !author.pubTime.isEmpty {
-                        Text(author.pubTime)
+                    if !author.pubTime.isEmpty || item.type == "DYNAMIC_TYPE_LIVE_RCMD" {
+                        Text(author.pubTime.isEmpty ? "直播了" : author.pubTime)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -431,6 +431,8 @@ private struct DynamicCardView: View {
 
             if let archive = bodyModule.major?.archive {
                 archiveEmbed(archive, ownerName: author.name, ownerID: author.mid)
+            } else {
+                liveAttachment(bodyModule.major, ownerName: author.name, ownerID: author.mid)
             }
 
             if !imageURLs.isEmpty {
@@ -490,6 +492,56 @@ private struct DynamicCardView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+
+    @ViewBuilder private func liveAttachment(_ major: DynamicItem.Modules.Body.Major?, ownerName: String, ownerID: Int64) -> some View {
+        if let live = major?.live ?? major?.liveRecommendation?.live {
+            liveEmbed(live, ownerName: ownerName, ownerID: ownerID)
+        } else if major?.type == "MAJOR_TYPE_LIVE" || major?.type == "MAJOR_TYPE_LIVE_RCMD" {
+            Text("直播信息暂不可用").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func liveEmbed(_ live: DynamicItem.Modules.Body.Major.Live, ownerName: String, ownerID: Int64) -> some View {
+        let roomID = live.roomID.flatMap { $0 > 0 ? $0 : nil }
+        let title = live.title.isEmpty ? "直播间" : live.title
+        return Button {
+            openLive(live, ownerName: ownerName, ownerID: ownerID)
+        } label: {
+            HStack(spacing: 10) {
+                Color.secondary.opacity(0.12)
+                    .frame(width: isPad ? 192 : 120, height: isPad ? 108 : 68)
+                    .overlay { CachedImage(url: secureURL(live.cover).map { ImageLightbox.thumbnail($0, width: 480) }, showsStatus: true) }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                    Text(live.status == 0 ? "直播已结束" : "直播")
+                        .font(.caption.weight(.medium)).foregroundStyle(Color("AccentColor"))
+                    let detail = [live.area, live.viewers].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(roomID == nil)
+        .accessibilityLabel("直播：\(title)")
+        .accessibilityHint(roomID == nil ? "直播间信息不可用" : "打开直播间")
+    }
+
+    private func openLive(_ live: DynamicItem.Modules.Body.Major.Live, ownerName: String, ownerID: Int64) {
+        guard let roomID = live.roomID, roomID > 0 else { return }
+        var video = Video(id: "live:\(roomID)", title: live.title, creator: ownerName,
+                          views: live.viewers, published: "", duration: "",
+                          thumbnailURL: secureURL(live.cover), ownerID: ownerID)
+        video.liveRoomID = roomID
+        onOpenVideo(video)
     }
 
     private func archiveEmbed(_ archive: DynamicItem.Modules.Body.Major.Archive, ownerName: String, ownerID: Int64) -> some View {
@@ -585,8 +637,9 @@ private struct DynamicCardView: View {
             }
             if let archive = origBody.major?.archive {
                 archiveEmbed(archive, ownerName: origAuthor.name, ownerID: origAuthor.mid)
-            } else if !origPics.isEmpty {
-                imageGrid(origPics, sourceID: "dynamic-\(item.id)-orig")
+            } else {
+                liveAttachment(origBody.major, ownerName: origAuthor.name, ownerID: origAuthor.mid)
+                if !origPics.isEmpty { imageGrid(origPics, sourceID: "dynamic-\(item.id)-orig") }
             }
             if let additional = origBody.additional, !additional.goods.isEmpty {
                 goodsCard(additional)
@@ -781,7 +834,8 @@ private struct DynamicRepostSheet: View {
 
     private var summary: String {
         let body = item.modules.moduleDynamic
-        let raw = body.desc?.text ?? body.major?.archive?.title ?? body.major?.opus?.summary?.text ?? ""
+        let raw = body.desc?.text ?? body.major?.archive?.title ?? body.major?.live?.title
+            ?? body.major?.liveRecommendation?.live?.title ?? body.major?.opus?.summary?.text ?? ""
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

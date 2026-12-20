@@ -28,6 +28,32 @@ final class PlaybackState: ObservableObject {
     private var ambientBusy = false
     private weak var ambientItem: AVPlayerItem?
     @Published private(set) var isScrubbing = false
+    // MARK: 字幕（系统 AVMediaSelection；字幕轨由本机 HLS 桥以 WebVTT 提供）
+    @Published private(set) var subtitleOptions: [(id: Int, name: String)] = []
+    /// 当前选中的字幕；`nil` = 关闭（默认；有非 AI 的中文字幕时自动打开）。
+    @Published private(set) var selectedSubtitle: Int?
+    private var legibleGroup: AVMediaSelectionGroup?
+
+    func setUpSubtitles(_ subtitles: [SubtitleFile]) {
+        guard !subtitles.isEmpty, let item = player.currentItem else { return }
+        let autoName = subtitles.first { !$0.isAI && $0.language.lowercased().hasPrefix("zh") }?.name
+        Task { @MainActor [weak self] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+                  let self, self.player.currentItem === item else { return }
+            self.legibleGroup = group
+            let auto = autoName.flatMap { name in group.options.firstIndex { $0.displayName == name } }
+            item.select(auto.map { group.options[$0] }, in: group)
+            self.subtitleOptions = group.options.enumerated().map { (id: $0.offset, name: $0.element.displayName) }
+            self.selectedSubtitle = auto
+        }
+    }
+
+    func selectSubtitle(_ id: Int?) {
+        guard let item = player.currentItem, let group = legibleGroup else { return }
+        if let id, group.options.indices.contains(id) { item.select(group.options[id], in: group) }
+        else { item.select(nil, in: group) }
+        selectedSubtitle = id
+    }
     /// 手势提示（进度 / 亮度 / 音量）。
     @Published var hud: PlayerHUD?
     private var hudTask: Task<Void, Never>?

@@ -567,11 +567,31 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         accountPopover.behavior = .transient
         accountPopover.contentViewController = NSHostingController(rootView: AccountPopoverView(
             user: user,
+            editProfile: { [weak self] in
+                self?.accountPopover.performClose(nil)
+                self?.showEditProfile()
+            },
             logOut: { [weak self] in
                 self?.accountPopover.performClose(nil)
                 self?.logOut()
             }))
         accountPopover.show(relativeTo: accountButton.bounds, of: accountButton, preferredEdge: .minY)
+    }
+
+    private var profileSheet: NSWindow?
+
+    private func showEditProfile() {
+        guard profileSheet == nil, let user = appState.user else { return }
+        let host = NSHostingController(rootView: EditProfileView(avatarURL: user.avatarURL) { [weak self] saved in
+            guard let self, let sheet = self.profileSheet else { return }
+            self.window.endSheet(sheet)
+            self.profileSheet = nil
+            if saved { Task { if let fresh = try? await AuthService.shared.currentUser() { self.appState.user = fresh } } }
+        })
+        let sheet = NSWindow(contentViewController: host)
+        sheet.styleMask = [.titled]
+        profileSheet = sheet
+        window.beginSheet(sheet)
     }
 
     private func refreshAccount() {
