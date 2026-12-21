@@ -221,7 +221,7 @@ private struct FollowingHub: View {
         let top = stripTop + stripHeight + (selectedUser == nil ? 0 : segmentedBlock)
         return ZStack(alignment: .top) {
             content(top: top)
-            TopScrim(height: top + 8)
+            TopBlurBar(height: top + 8)
             VStack(spacing: 8) {
                 userStrip
                 if selectedUser != nil {
@@ -342,5 +342,32 @@ private struct FollowingVideos: View {
         if model.isLoadingVideos { return .loading }
         if model.videos.isEmpty { return model.hasMoreVideos ? .loading : .message("还没有投稿视频", retryable: false) }
         return model.hasMoreVideos ? .none : .end("没有更多了")
+    }
+}
+
+
+/// 顶部头像条的背景：毛玻璃（内容从下面滚上来时被模糊），底边渐隐到透明，不留硬边。
+/// 原来只有一层渐变色，下面的卡片文字 / 封面直接透出来，和头像、名字叠在一起看不清。
+private struct TopBlurBar: View {
+    var height: CGFloat
+
+    var body: some View {
+        Rectangle()
+            .fill(.regularMaterial)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.82),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            )
+            .overlay(Color(.systemBackground).opacity(0.25).mask(
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)))
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
     }
 }

@@ -314,14 +314,16 @@ struct VideoCollection: UIViewRepresentable {
             }
         }
 
-        /// 长按时被「托起」的预览：透明底 + 圆角，不要露出白色方块。
+        /// 长按时被「托起」的预览：只托起封面（和封面同一圆角，透明底），文字留在原处。
+        /// 之前托起的是整张卡片（封面 + 文字），文字区会带着一块灰底，圆角也和封面对不上。
         func collectionView(_ view: UICollectionView, previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
             guard let id = configuration.identifier as? String, let indexPath = dataSource.indexPath(for: .video(id)),
-                  let cell = view.cellForItem(at: indexPath) else { return nil }
+                  let cell = view.cellForItem(at: indexPath) as? VideoCardCell else { return nil }
+            let cover = cell.coverView
             let params = UIPreviewParameters()
             params.backgroundColor = .clear
-            params.visiblePath = UIBezierPath(roundedRect: cell.contentView.bounds, cornerRadius: 14)
-            return UITargetedPreview(view: cell.contentView, parameters: params)
+            params.visiblePath = UIBezierPath(roundedRect: cover.bounds, cornerRadius: VideoCardCell.coverCornerRadius)
+            return UITargetedPreview(view: cover, parameters: params)
         }
 
         func collectionView(_ view: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
@@ -401,6 +403,9 @@ final class VideoCardCell: UICollectionViewCell {
     private static let coverToTitle: CGFloat = 10
     private static let titleToByline: CGFloat = 5
     private static let coverRadius: CGFloat = 14
+    static var coverCornerRadius: CGFloat { coverRadius }
+    /// 长按菜单托起的就是封面。
+    var coverView: UIView { cover }
 
     /// 固定高度：只由宽度和当前字号决定，滚动时不做任何测量。
     static func height(forWidth width: CGFloat) -> CGFloat {

@@ -93,9 +93,9 @@ struct PlayerControlsView: View {
 
             // 快退 / 播放 / 快进单独一层：全屏时对准画面正中，不受不对称的安全区和上下两栏高度影响；
             // 内联画面矮，仍放在顶栏和底栏之间。
+            // 内联时也对准画面正中：底栏（时间 + 进度条 + 按钮行）比顶栏高得多，按「顶栏和底栏之间」居中，
+            // 三键会明显偏上。按钮只有 44pt 高，画面中线到底栏的时间文字之间放得下。
             centerButtons
-                .padding(.top, isFullscreen ? 0 : topBarHeight)
-                .padding(.bottom, isFullscreen ? 0 : bottomBarHeight)
                 // Duo 合上非全屏：右侧被系统按钮占着，三键在剩下的左侧区域里居中。
                 .padding(.trailing, hidesLeading ? topBarTrailing : 0)
                 .opacity(shown ? 1 : 0)
@@ -235,32 +235,18 @@ struct PlayerControlsView: View {
             .modifier(PlayerGlassChip())
             barGroup { DanmakuControls(danmaku: danmaku) }
             Spacer(minLength: 0)
-            barGroup {
-                if let qualityMenu { qualityMenu }
-                fullscreenButton
-            }
+            if let qualityMenu { barSolo { qualityMenu } }
+            if !isPanel { barSolo(circle: true) { fullscreenButton } }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
         .padding(.trailing, hidesLeading ? topBarTrailing : 0)
     }
 
-    /// 点播底栏：一行两枚玻璃胶囊（左弹幕、右画面），下面是时间和进度条。
+    /// 点播底栏（自上而下）：时间 + 进度条，再下面一行按钮——左边弹幕胶囊，右边画质 / 字幕 / 倍速 / 全屏各是独立的玻璃按钮。
+    /// 进度条在按钮上方：按钮行贴近拇指和 Home 指示条，进度条留在画面里便于拖动。
     private var vodBottomBar: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
-                barGroup { DanmakuControls(danmaku: danmaku) { playback.isComposing = true } }
-                Spacer(minLength: 0)
-                barGroup {
-                    if let qualityMenu { qualityMenu }
-                    subtitleMenu
-                    rateMenu
-                    fullscreenButton
-                }
-            }
-            .padding(.horizontal, 10)
-            // 拖动时这两行让位给预览卡（只隐藏、不移除，进度条位置不动）。
-            .opacity(playback.isScrubbing ? 0 : 1)
             // 时间是只读信息，不占按钮行：贴在进度条左上方。
             Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
                 .font(.caption.weight(.semibold).monospacedDigit())
@@ -275,10 +261,48 @@ struct PlayerControlsView: View {
             Scrubber(playback: playback)
                 .overlay(alignment: .top) { SeekPreviewCard(playback: playback, maxWidth: isFullscreen ? 224 : 152) }
                 .padding(.horizontal, 16)
+            HStack(alignment: .center, spacing: 8) {
+                barGroup { DanmakuControls(danmaku: danmaku) { playback.isComposing = true } }
+                Spacer(minLength: 0)
+                if let qualityMenu { barSolo { qualityMenu } }
+                if !playback.subtitleOptions.isEmpty { barSolo(circle: true) { subtitleMenu } }
+                barSolo(circle: true) { rateMenu }
+                if !isPanel { barSolo(circle: true) { fullscreenButton } }
+            }
+            .padding(.horizontal, 10)
+            // 拖动时按钮行让位给预览卡（只隐藏、不移除，进度条位置不动）。
+            .opacity(playback.isScrubbing ? 0 : 1)
         }
-        .padding(.bottom, 2)
+        // 按钮行不要贴着画面下沿：玻璃钮外观 34pt、热区 44pt，下面留出和左右边距（10pt）一致的空隙。
+        .padding(.bottom, 8)
         // Duo 合上时画面顶到右沿，系统工具栏按钮浮在右下角，整个底栏（含进度条）向左让开。
         .padding(.trailing, hidesLeading ? topBarTrailing : 0)
+    }
+
+    /// 单个操作的独立玻璃按钮（外观 34pt，热区 44pt）：`circle` 是正圆（纯图标），否则是胶囊（带文字，如画质）。
+    @ViewBuilder private func barSolo<Content: View>(circle: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        if circle {
+            content()
+                .frame(width: 44, height: 44)
+                .background(
+                    Color.black.opacity(0.28)
+                        .clipShape(Circle())
+                        .modifier(FloatingGlassCircle(clear: true))
+                        .frame(width: 34, height: 34)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            HStack(spacing: 0) { content() }
+                .padding(.horizontal, 4)
+                .frame(height: 44)
+                .background(
+                    Color.black.opacity(0.28)
+                        .clipShape(Capsule())
+                        .modifier(FloatingGlassCapsule(clear: true))
+                        .frame(height: 34)
+                        .allowsHitTesting(false)
+                )
+        }
     }
 
     /// 相关操作合在一枚玻璃胶囊里（外观 34pt，热区 44pt）。

@@ -169,6 +169,9 @@ struct SearchView: View {
                         BangumiErrorView(message: error) {
                             Task { await model.search(appState.submittedSearchText, kind: .bangumi, reset: true) }
                         }
+                    } else if appState.user == nil {
+                        // 未登录时 B 站的番剧搜索接口返回空数据（不是真的没有结果）。
+                        BangumiEmptyView(symbol: "person.crop.circle", text: "登录后才能搜索番剧")
                     } else { BangumiEmptyView(symbol: "magnifyingglass", text: "没有找到相关番剧") }
                 }
             }

@@ -688,6 +688,8 @@ struct SearchScreen: View {
         let footer: AnyView? = {
             guard model.bangumi.isEmpty, !loadingFirst else { return nil }
             if let error = model.bangumiError { return AnyView(errorView(error) { Task { await model.retry(scope: .bangumi) } }) }
+            // 未登录时 B 站的番剧搜索接口返回空数据（不是真的没有结果），单独提示。
+            if model.hasLoadedBangumi, SessionModel.current?.user == nil { return AnyView(emptyResultView("登录后才能搜索番剧")) }
             if model.hasLoadedBangumi { return AnyView(emptyResultView("没有找到与「\(model.activeQuery)」相关的番剧")) }
             return nil
         }()
