@@ -34,6 +34,10 @@ enum DebugCommands {
 
     static func install() {
         startStallMonitor()
+        // 启动参数 `-debugOpenVideo BV…`：只作用于本进程，不走分布式通知（那会同时打到别的实例）。
+        if let bv = UserDefaults.standard.string(forKey: "debugOpenVideo"), !bv.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { AppState.shared.openVideo(bv, rememberHistory: false) }
+        }
         token = DistributedNotificationCenter.default().addObserver(
             forName: name, object: nil, queue: .main) { note in
             let cmd = note.userInfo?["cmd"] as? String ?? ""

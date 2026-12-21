@@ -156,14 +156,14 @@ struct SearchView: View {
     }
 
     private var bangumiResults: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                resultsHeader
-                BangumiPosterGrid(
-                    cards: model.bangumi,
-                    skeletonCount: model.isLoading ? 6 : 0,
-                    onNearEnd: { Task { await model.loadNextPage() } },
-                    onOpen: { appState.openBangumi($0.seasonID) })
+        BangumiPosterGrid(
+            cards: model.bangumi,
+            skeletonCount: model.isLoading ? 6 : 0,
+            header: AnyView(resultsHeader),
+            onNearEnd: { Task { await model.loadNextPage() } },
+            onOpen: { appState.openBangumi($0.seasonID) })
+            .ignoresSafeArea(.container, edges: .top)
+            .overlay(alignment: .center) {
                 if model.bangumi.isEmpty && !model.isLoading {
                     if let error = model.errorMessage {
                         BangumiErrorView(message: error) {
@@ -172,9 +172,6 @@ struct SearchView: View {
                     } else { BangumiEmptyView(symbol: "magnifyingglass", text: "没有找到相关番剧") }
                 }
             }
-            .padding(.bottom, VideoGridMetrics.bottomInset)
-            .backToTopButton()
-        }
     }
 
     private var userResults: some View {

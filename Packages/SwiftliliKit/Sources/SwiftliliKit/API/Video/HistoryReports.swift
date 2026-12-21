@@ -16,6 +16,12 @@ public enum HistoryReports {
         return (lastCID, Double(milliseconds) / 1000)
     }
 
+    /// 上次的进度是否值得续播：已经看过 98% 以上就当看完了，重新从头播
+    /// （落在片尾黑场 / 职员表上，看起来像没加载出画面）。
+    public static func shouldResume(seconds: Double, duration: Int) -> Bool {
+        duration <= 0 || seconds < Double(duration) * 0.98
+    }
+
     public static func send(_ endpoint: HistoryHeartbeatEndpoint) {
         latest[endpoint.bvid] = (endpoint.playedTime, Date())
         let previous = lastSend

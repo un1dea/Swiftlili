@@ -226,14 +226,30 @@ private struct DynamicAttachments: View {
                             .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
                             .padding(8)
                     }
+                    .overlay(alignment: .bottomLeading) {
+                        // 播放 / 弹幕数放在封面左下角，和视频列表卡片一致。
+                        HStack(spacing: 10) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.fill").font(.system(size: 9))
+                                Text(archive.stat.play)
+                            }
+                            HStack(spacing: 4) {
+                                Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12)
+                                Text(archive.stat.danmaku)
+                            }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                        .padding(.horizontal, 10).padding(.bottom, 8).padding(.top, 18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom))
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 Text(archive.title)
                     .font(.system(size: 14, weight: .medium))
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
-                Text("\(archive.stat.play) 播放 · \(archive.stat.danmaku) 弹幕")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: 440, alignment: .leading)
             .contentShape(Rectangle())
@@ -308,6 +324,7 @@ private struct GoodsList: View {
 private struct PictureGrid: View {
     let urls: [URL]
     @EnvironmentObject private var appState: AppState
+    @State private var probes = (0..<9).map { _ in FrameProbeBox() }
 
     var body: some View {
         let shown = Array(urls.prefix(9))
@@ -316,13 +333,15 @@ private struct PictureGrid: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
             ForEach(Array(shown.enumerated()), id: \.offset) { index, url in
                 Button {
-                    appState.lightbox = LightboxState(urls: urls, index: index)
+                    appState.lightbox = LightboxState(urls: urls, index: index, sourceRect: probes[index].rect(),
+                                                    thumbnail: ImageRepository.shared.cachedImage(for: url, maximumPixelSize: columns == 1 ? 720 : 480))
                 } label: {
                     Color.clear
                         .aspectRatio(columns == 1 ? 4.0 / 3.0 : 1, contentMode: .fit)
                         .overlay {
                             CachedAsyncImage(url: url, maximumPixelSize: columns == 1 ? 720 : 480, showsStatus: true)
                         }
+                        .background(FrameProbe(box: probes[index]))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }

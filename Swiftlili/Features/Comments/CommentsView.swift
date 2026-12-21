@@ -155,7 +155,7 @@ struct CommentsView: View {
             },
             reply: { comment in replyTarget = (replyTarget?.rpid == comment.rpid) ? nil : comment },
             delete: { comment in pendingDeletion = comment },
-            picture: { urls, index in appState.lightbox = LightboxState(urls: urls, index: index) },
+            picture: { urls, index, rect, thumb in appState.lightbox = LightboxState(urls: urls, index: index, sourceRect: rect, thumbnail: thumb) },
             note: { cvid, fallback in openNote(cvid: cvid, fallback: fallback) },
             more: { comment in Task { await model.loadMoreReplies(subject: subject, root: comment) } }
         )

@@ -52,6 +52,10 @@ final class VideoDetailViewModel: ObservableObject {
     /// 由视频页注入的"播放队列里的某一集"。分P 场景下**必须按 cid 定位**，
     /// 见 `PlaylistEntry` 的说明。
     var onRequestPlay: ((PlaylistEntry) -> Void)?
+    /// 没有队列下一集时，接着播第一个相关推荐（只给 bvid）。
+    var onRequestOpenVideo: ((String) -> Void)?
+    /// 用户在"接下来播放"提示里点了取消：这一集播完后不再续播。
+    private var upNextCancelled = false
     /// 这个视频页当前是否真的在屏幕上。
     ///
     /// 自动连播**只在用户看着这一页时才允许跳转**：模型比页面活得久（切到收藏、
@@ -79,10 +83,13 @@ final class VideoDetailViewModel: ObservableObject {
                 self?.handlePlaybackEnded()
             }
         }
+        vlcController.upNextAcceptHandler = { [weak self] in self?.acceptUpNext() }
+        vlcController.upNextCancelHandler = { [weak self] in self?.cancelUpNext() }
         playbackTimeObservation = vlcController.clock.$timeSeconds
             .sink { [weak self] time in
                 Task { @MainActor [weak self] in
                     self?.loadDanmakuIfNeeded(at: time)
+                    self?.updateUpNext(at: time)
                 }
             }
     }
@@ -98,8 +105,12 @@ final class VideoDetailViewModel: ObservableObject {
     private func handlePlaybackEnded() {
         guard !hasAdvancedForCurrentEpisode else { return }
         hasAdvancedForCurrentEpisode = true
-        guard let next = nextEpisode else {
-            PlaybackTrace.log("playbackEnded -> 队列已到最后一集，停下")
+        guard let target = upNextTarget else {
+            PlaybackTrace.log("playbackEnded -> 没有下一个可播，停下")
+            return
+        }
+        guard !upNextCancelled else {
+            PlaybackTrace.log("playbackEnded -> 用户取消了续播，停在 \(bvid)")
             return
         }
         guard !pauseAfterEnd else {
@@ -110,8 +121,85 @@ final class VideoDetailViewModel: ObservableObject {
             PlaybackTrace.log("playbackEnded -> 用户已离开视频页，不自动跳集")
             return
         }
-        PlaybackTrace.log("playbackEnded -> 自动连播到 \(next.bvid) cid=\(next.cid) 《\(next.title)》")
-        onRequestPlay?(next)
+        PlaybackTrace.log("playbackEnded -> 自动连播《\(target.title)》")
+        vlcController.upNext = nil
+        target.play()
+    }
+
+    // MARK: 接下来播放（临近结尾的提示）
+
+    /// 接下来播什么：队列下一集（分P / 合集 / 番剧）→ 否则（非番剧）第一个相关推荐。
+    private var upNextTarget: (title: String, cover: URL?, play: () -> Void)? {
+        if let next = nextEpisode {
+            return (next.title, nil, { [weak self] in self?.onRequestPlay?(next) })
+        }
+        guard seasonID == nil, let related = relatedVideos.first(where: { $0.bvid != bvid }) else { return nil }
+        return (related.title, related.thumbnailURL, { [weak self] in self?.onRequestOpenVideo?(related.bvid) })
+    }
+
+    /// 播放器"下一集"按钮用的标题（相关推荐也算）。
+    private func refreshNextTitle() {
+        vlcController.nextEpisodeTitle = upNextTarget?.title ?? ""
+        refreshEpisodeChoices()
+    }
+
+    /// 播放器控制栏的「选集」：只对番剧（`.season` 队列）提供。
+    private func refreshEpisodeChoices() {
+        guard let playlist, case .season = playlist.source, playlist.entries.count > 1 else {
+            vlcController.episodeChoices = []
+            return
+        }
+        let current = currentEntry
+        vlcController.episodeChoices = playlist.entries.enumerated().map { offset, entry in
+            .init(id: offset, title: entry.title, isCurrent: entry.bvid == current?.bvid && entry.cid == current?.cid)
+        }
+        vlcController.selectEpisodeHandler = { [weak self] index in
+            guard let self, let entries = self.playlist?.entries, entries.indices.contains(index) else { return }
+            self.play(entries[index])
+        }
+    }
+
+    /// 最后 10 秒弹出提示；用户取消后本集不再弹，也不再续播。
+    private func updateUpNext(at time: Double) {
+        // 页面已离开的旧 view model 不能碰共享的播放器状态：它的时钟订阅可能还活着，会把新页面的提示清掉。
+        guard isPageVisible else { return }
+        // 换集的瞬间播放器里还是上一集的时钟（接近结尾）：新页面必须等自己这一集真正载入后才判断，
+        // 否则「接下来播放」会在新页面里再弹一次。
+        guard !isLoading, let part = currentPartCID, vlcController.bvid == bvid, vlcController.cid == part else {
+            if vlcController.upNext != nil { vlcController.upNext = nil }
+            return
+        }
+        let duration = vlcController.durationSeconds
+        let remaining = duration - time
+        // 退出最后 10 秒的区间（拖回去、重新播放）就重新武装：取消过的、已经换过集的，下次进入区间都应再提示 / 再续播。
+        if duration > 20, remaining > 11 {
+            upNextCancelled = false
+            hasAdvancedForCurrentEpisode = false
+        }
+        guard duration > 20, !upNextCancelled, !pauseAfterEnd, !vlcController.hasReachedEnd,
+              vlcController.hasStartedPlayback, let target = upNextTarget,
+              remaining > 0, remaining <= 10 else {
+            if vlcController.upNext != nil { vlcController.upNext = nil }
+            return
+        }
+        let info = UpNextInfo(title: target.title, cover: target.cover, seconds: Int(remaining.rounded(.up)))
+        if vlcController.upNext != info { vlcController.upNext = info }
+    }
+
+    private func acceptUpNext() {
+        // 用户明确点了"下一集 / 立即播放"：不看自动连播的闸门（播完停下后 `hasAdvancedForCurrentEpisode` 已被置位，会让按钮失效）。
+        guard let target = upNextTarget else { return }
+        PlayerLog.write("[切集] 立即播放/下一集 -> \(target.title) 当前 t=\(String(format: "%.1f", vlcController.timeSeconds)) 时长=\(Int(vlcController.durationSeconds))")
+        hasAdvancedForCurrentEpisode = true
+        // 点下去到页面真正换掉之间，旧页面的时钟还在走（仍在最后几秒），不压住的话提示会立刻又弹出来。
+        upNextCancelled = true
+        vlcController.upNext = nil
+        target.play()
+    }
+
+    private func cancelUpNext() {
+        upNextCancelled = true
+        vlcController.upNext = nil
     }
 
     /// 用户主动点队列里的某一集。与自动连播走同一个注入点，但历史行为由
@@ -203,6 +291,9 @@ final class VideoDetailViewModel: ObservableObject {
             let wantedCID = preferredCID ?? (vlcController.bvid == bvid ? vlcController.cid : point?.cid)
             let target = detail.pages.first { $0.cid == wantedCID } ?? page
             currentPartCID = target.cid
+            // 上面 applyPlaylist 时还不知道实际要播哪一 P（会拿上一个视频的 cid 或第 1 P 去定位，
+            // 分P 就找不到「下一P」而落到相关推荐），定下 P 之后必须按它重算一次队列。
+            applyPlaylist(detail)
             if vlcController.bvid == bvid, vlcController.cid == target.cid, vlcController.hasMedia {
                 // Returning from the mini player recreates this view model, but
                 // playback belongs to the shared session and must not reload.
@@ -212,8 +303,11 @@ final class VideoDetailViewModel: ObservableObject {
             } else {
                 try await replacePlayerItem(cid: target.cid, quality: selectedQuality,
                                             preservingTime: false, autoplay: autoplay,
+                                            // 上次停在结尾附近（最后 30 秒 / 8%，多半是片尾黑场）就当没看过，从头播；
+                                            // 否则「立即播放 / 连播」会直接落在片尾，看起来像黑屏。
                                             resumeTime: point.flatMap { saved in
-                                                saved.cid == target.cid && saved.seconds < Double(target.duration) - 5 ? saved.seconds : nil
+                                                saved.cid == target.cid && HistoryReports.shouldResume(seconds: saved.seconds, duration: target.duration)
+                                                    && saved.seconds < Double(target.duration) - Swift.max(30, Double(target.duration) * 0.08) ? saved.seconds : nil
                                             } ?? resumeTime)
             }
             configureDanmakuLoading(cid: target.cid, duration: target.duration)
@@ -244,6 +338,7 @@ final class VideoDetailViewModel: ObservableObject {
                 .prefix(12)
                 .map(Video.init)
             relatedVideosFailed = relatedVideos.isEmpty
+            refreshNextTitle()
         } catch {
             // Recommendations are supplementary. A transient failure must not
             // replace the detail/player error state or interrupt playback ——
@@ -281,7 +376,7 @@ final class VideoDetailViewModel: ObservableObject {
         }
         nextEpisode = next
         // 播放器只负责把"下一集叫什么"显示出来，所以只把标题给它。
-        vlcController.nextEpisodeTitle = next?.title ?? ""
+        refreshNextTitle()
         hasAdvancedForCurrentEpisode = false
         PlaybackTrace.log("playlist bvid=\(bvid) source=\(String(describing: playlist?.source)) count=\(playlist?.count ?? 0) current=\(currentPartCID.map(String.init) ?? "-") next=\(next?.bvid ?? "-")")
     }
@@ -413,6 +508,7 @@ final class VideoDetailViewModel: ObservableObject {
         vlcController.qualityOptions = availableQualities
         vlcController.selectedQuality = selectedQuality
         let startTime = frozen?.time ?? (preservingTime && oldTime > 0 ? oldTime : resumeTime)
+        PlayerLog.write("[切集] 载入 bvid=\(bvid) cid=\(cid) startTime=\(startTime.map { String(format: "%.1f", $0) } ?? "nil") resumeTime=\(resumeTime.map { String(format: "%.1f", $0) } ?? "nil") 来自冻结=\(frozen != nil)")
         // 逐个节点尝试；全部失败时控制器会给出错误提示。
         let loaded = await vlcController.load(
             videoURLs: candidates.video, audioURLs: candidates.audio, bvid: bvid,

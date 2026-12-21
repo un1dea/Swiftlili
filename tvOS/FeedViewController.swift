@@ -317,10 +317,7 @@ final class VideoCell: UICollectionViewCell {
         super.init(frame: frame)
         cover.contentMode = .scaleAspectFill
         // 不能开 clipsToBounds：焦点放大和视差会被裁掉。圆角交给焦点效果按内容遮罩。
-        cover.layer.cornerRadius = 12
-        cover.masksFocusEffectToContents = true
-        cover.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        cover.adjustsImageWhenAncestorFocused = true
+        CoverStyle.configure(cover, radius: 12)
         title.font = .systemFont(ofSize: 29, weight: .semibold)
         title.numberOfLines = 2
         detail.font = .systemFont(ofSize: 24)
@@ -330,7 +327,7 @@ final class VideoCell: UICollectionViewCell {
             contentView.addSubview(view)
         }
         badge.translatesAutoresizingMaskIntoConstraints = false
-        cover.overlayContentView.addSubview(badge)
+        CoverStyle.overlayHost(of: cover).addSubview(badge)
         // 观看进度条也放进浮动层，跟着封面放大；四周内缩，不被圆角切掉。
         progressTrack.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         progressFill.backgroundColor = UIColor(red: 0.98, green: 0.45, blue: 0.6, alpha: 1)
@@ -338,18 +335,18 @@ final class VideoCell: UICollectionViewCell {
             view.layer.cornerRadius = 4
             view.translatesAutoresizingMaskIntoConstraints = false
         }
-        cover.overlayContentView.addSubview(progressTrack)
+        CoverStyle.overlayHost(of: cover).addSubview(progressTrack)
         progressTrack.addSubview(progressFill)
         NSLayoutConstraint.activate([
-            progressTrack.leadingAnchor.constraint(equalTo: cover.overlayContentView.leadingAnchor, constant: 14),
-            progressTrack.trailingAnchor.constraint(equalTo: cover.overlayContentView.trailingAnchor, constant: -14),
-            progressTrack.bottomAnchor.constraint(equalTo: cover.overlayContentView.bottomAnchor, constant: -12),
+            progressTrack.leadingAnchor.constraint(equalTo: CoverStyle.overlayHost(of: cover).leadingAnchor, constant: 14),
+            progressTrack.trailingAnchor.constraint(equalTo: CoverStyle.overlayHost(of: cover).trailingAnchor, constant: -14),
+            progressTrack.bottomAnchor.constraint(equalTo: CoverStyle.overlayHost(of: cover).bottomAnchor, constant: -12),
             progressTrack.heightAnchor.constraint(equalToConstant: 8),
             progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
             progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
             progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            badge.topAnchor.constraint(equalTo: cover.overlayContentView.topAnchor, constant: 10),
-            badge.leadingAnchor.constraint(equalTo: cover.overlayContentView.leadingAnchor, constant: 10),
+            badge.topAnchor.constraint(equalTo: CoverStyle.overlayHost(of: cover).topAnchor, constant: 10),
+            badge.leadingAnchor.constraint(equalTo: CoverStyle.overlayHost(of: cover).leadingAnchor, constant: 10),
             cover.topAnchor.constraint(equalTo: contentView.topAnchor),
             cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             cover.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -368,6 +365,7 @@ final class VideoCell: UICollectionViewCell {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations { [self] in
+            CoverStyle.applyFocus(cover, focused: isFocused)
             let shift = isFocused ? CGAffineTransform(translationX: 0, y: 16) : .identity
             title.transform = shift
             detail.transform = shift
@@ -379,8 +377,11 @@ final class VideoCell: UICollectionViewCell {
 
     func configure(_ video: Video, isCurrent: Bool = false, showsCreator: Bool = true) {
         title.text = video.title
-        badge.isHidden = !video.isLive || video.liveOffline
+        // 选集里正在播的那一集：粉色角标 + 粉色描边，一眼能认出来。
+        badge.isHidden = !(isCurrent || (video.isLive && !video.liveOffline))
         badge.text = isCurrent ? "正在观看" : "直播"
+        cover.layer.borderWidth = isCurrent ? 5 : 0
+        cover.layer.borderColor = UIColor(red: 0.98, green: 0.45, blue: 0.6, alpha: 1).cgColor
         progressWidth?.isActive = false
         progressTrack.isHidden = video.watchedFraction == nil
         progressWidth = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: max(0.02, min(1, video.watchedFraction ?? 0)))

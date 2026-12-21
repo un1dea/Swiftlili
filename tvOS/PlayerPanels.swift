@@ -30,6 +30,8 @@ final class RelatedViewController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // 面板背景随画面深浅变，动态文字色会在浅色外观下变成深色字，看不清；固定深色外观。
+        overrideUserInterfaceStyle = .dark
         collection.frame = view.bounds
         collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collection.delegate = self

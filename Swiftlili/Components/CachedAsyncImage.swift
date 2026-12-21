@@ -39,7 +39,7 @@ struct CachedAsyncImage: View {
                 }
                 .buttonStyle(.plain)
             }
-            else if showsStatus, url != nil { Color.secondary.opacity(0.1).skeletonShimmer() }
+            else if showsStatus, url != nil { PulsingPlaceholder() }
             else { Image(systemName: placeholderSymbol).font(.title).foregroundStyle(.tertiary) }
         }
         .clipped()
@@ -64,5 +64,22 @@ extension CachedAsyncImage {
             placeholderSymbol: "person.fill",
             maximumPixelSize: Int((pointSize * 2).rounded(.up))
         )
+    }
+}
+
+
+/// 图片加载中的占位：灰块轻轻呼吸。
+/// 不用 `skeletonShimmer`：它每格一个 30fps 的 TimelineView，一整页海报同时在刷，滚动会卡；这里只是一个 opacity 动画。
+private struct PulsingPlaceholder: View {
+    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Color.secondary.opacity(0.14)
+            .opacity(dim ? 0.45 : 1)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
+            }
     }
 }

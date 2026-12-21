@@ -283,6 +283,7 @@ final class AVPlayerCore {
             guard !hasBecomeReady else { return }
             hasBecomeReady = true
             logStage("item readyToPlay")
+            startVideoDiagnostics(item: item, generation: gen)
             Task { @MainActor [weak self] in
                 guard let self, gen == self.generation else { return }
                 if let start = self.startTime, start > 1, abs(self.player.currentTime().seconds - start) > 1.5 {
@@ -487,6 +488,21 @@ final class AVPlayerCore {
             // 快速起播下卡住时 AVPlayer 可能直接停下（rate = 0）而不是进入 waiting，这里补一道兜底。
             if stalledNotPaused, !isPrerolling { playbackStalled(generation: generation) }
         @unknown default: break
+        }
+    }
+
+    /// 黑屏排查：就绪后每 2 秒记一行（共 6 次）——时间、速率、画面尺寸、视频轨是否启用、是否有帧输出。
+    private func startVideoDiagnostics(item: AVPlayerItem, generation gen: Int) {
+        guard PlayerLog.isEnabled else { return }
+        Task { @MainActor [weak self] in
+            for i in 0..<6 {
+                guard let self, gen == self.generation, self.player.currentItem === item else { return }
+                let video = item.tracks.filter { $0.assetTrack?.mediaType == .video }
+                let enabled = video.map { $0.isEnabled ? "on" : "off" }.joined(separator: ",")
+                let size = item.presentationSize
+                PlayerLog.write("[diag +\(i * 2)s] t=\(String(format: "%.1f", self.player.currentTime().seconds)) rate=\(self.player.rate) size=\(Int(size.width))x\(Int(size.height)) 视频轨=[\(enabled)] status=\(item.status.rawValue) state=\(self.state) 画布就绪=\((self.surface as? AVPlayerSurfaceView)?.playerLayer.isReadyForDisplay ?? false) 画布尺寸=\(Int((self.surface as? AVPlayerSurfaceView)?.bounds.width ?? 0))x\(Int((self.surface as? AVPlayerSurfaceView)?.bounds.height ?? 0)) 画布有播放器=\((self.surface as? AVPlayerSurfaceView)?.playerLayer.player === self.player) 挂载=\((self.surface as? NSView)?.superview != nil) 在窗口=\((self.surface as? NSView)?.window != nil) 隐藏=\((self.surface as? NSView)?.isHidden ?? false) frame=\((self.surface as? NSView).map { "\(Int($0.frame.width))x\(Int($0.frame.height))@\(Int($0.frame.minX)),\(Int($0.frame.minY))" } ?? "-")")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
         }
     }
 

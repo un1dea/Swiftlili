@@ -11,7 +11,7 @@ import SwiftliliKit
 struct PlayerControls: View {
     /// 控件栏从画面底部往上占用的高度（点）。手势层要把这一条让出去，否则控件点不到。
     /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。
-    static let reservedHeight: CGFloat = 108
+    static let reservedHeight: CGFloat = 116
 
     @ObservedObject var controller: PlaybackController
     var onInteractionChanged: (Bool) -> Void = { _ in }
@@ -39,19 +39,18 @@ struct PlayerControls: View {
             }
             buttonRow
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .tint(.primary)
+        .buttonStyle(PlayerChipButtonStyle())
+        .foregroundStyle(.white)
+        .tint(.white)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 16).padding(.top, 30).padding(.bottom, 10)
-        // 传统的整宽控制栏：贴在画面底边、铺满宽度，背景是自下而上渐深的黑色渐变（不做背景模糊，原因见 `PlayerControlSurface` 的旧注释：
-        // 全屏下对视频做实时模糊是整机死机的嫌疑之一）。
+        // 不用卡片 / 容器：控件直接浮在画面上，只靠底部渐变保证可读（不做背景模糊，原因见 `PlayerChrome`）。
         .frame(maxWidth: .infinity)
         // 控制栏的空白处也要"吃"掉点击：点歪了按钮不能漏到下层，被当成"点击画面 = 暂停/播放"。
         .contentShape(Rectangle())
         .onTapGesture {}
         .background(
-            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45), .black.opacity(0.82)],
+            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.5), .black.opacity(0.85)],
                            startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
         )
@@ -74,30 +73,48 @@ struct PlayerControls: View {
 
     /// 三组：播放（左）· 弹幕（中左，输入框吃掉余下宽度）· 画面（右）。组内 4pt，组间至少 20pt。
     /// 变窄时依次让位：输入框收成图标（点开盖住整行）→ 清晰度 / 倍速 / 画中画收进「⋯」。
+    /// 阈值按右侧实际有几个按钮算（番剧多了「选集」、有字幕多了字幕钮，固定阈值会让按钮挤出画面）。
+    /// 估算宽度（pt）：文字钮约 72（清晰度 88），图标钮 36，间距 8；左侧播放 + 音量 + 弹幕开关 / 设置 + 组间距约 202。
+    private func rowThresholds() -> (full: CGFloat, compact: CGFloat) {
+        var right: CGFloat = 70 + 34                                // 清晰度 + 全屏
+        var rightCount = 2
+        if !controller.episodeChoices.isEmpty { right += 52; rightCount += 1 }
+        if !controller.isLive { right += 52; rightCount += 1 }
+        if !controller.subtitleOptions.isEmpty { right += 34; rightCount += 1 }
+        if controller.isPiPAvailable { right += 34; rightCount += 1 }
+        right += CGFloat(rightCount - 1) * 8
+        let left: CGFloat = 202 + 12                               // 12：余量
+        return (left + 104 + right,                                // 发送框最窄 100 + 间距
+                left + 36 + right)                                 // 发送框收成一个铅笔图标
+    }
+
     private var buttonRow: some View {
         GeometryReader { geo in
-            let compact = geo.size.width < 480
-            let tight = geo.size.width < 380
+            let (needFull, needCompact) = rowThresholds()
+            let tight = geo.size.width < needCompact
+            let compact = tight || geo.size.width < needFull
             ZStack {
                 if composing && compact && controller.danmakuEnabled && !controller.isLive {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 8) {
                         sendField(maxWidth: .infinity)
                         iconButton("xmark", help: "收起") { composing = false; fieldFocused = false }
                     }
                     .onAppear { fieldFocused = true }
                 } else {
                     HStack(spacing: 20) {
-                        HStack(spacing: 4) {
-                            iconButton(controller.isPlaying ? "pause.fill" : "play.fill",
-                                       help: controller.isPlaying ? "暂停（空格）" : "播放（空格）") { controller.togglePlayback() }
+                        HStack(spacing: 8) {
+                            playButton
                             VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
                         }
-                        HStack(spacing: 4) { danmakuGroup(compact: compact) }
+                        HStack(spacing: 8) { danmakuGroup(compact: compact) }
                         Spacer(minLength: 0)
-                        HStack(spacing: 4) {
+                        HStack(spacing: 8) {
                             if tight {
+                                // 选集常常很长，独立成一个按钮，不放进「⋯」。
+                                if !controller.episodeChoices.isEmpty { episodeMenu }
                                 moreMenu
                             } else {
+                                if !controller.episodeChoices.isEmpty { episodeMenu }
                                 qualityMenu
                                 if !controller.isLive { speedMenu }
                                 if !controller.subtitleOptions.isEmpty { subtitleMenu }
@@ -117,23 +134,20 @@ struct PlayerControls: View {
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
         // 固定行高：开 / 关弹幕时多出的发送框（28pt）不能让整条控制栏变高变矮。
-        .frame(height: 28)
+        .frame(height: 32)
     }
 
     private var moreMenu: some View {
-        Menu {
-            Menu("清晰度") { qualityItems }
-            if !controller.isLive { Menu("播放速度") { speedItems } }
-            if !controller.subtitleOptions.isEmpty { Menu("字幕") { subtitleItems } }
-            if controller.isPiPAvailable {
-                Button(controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() }
-            }
-        } label: {
+        var items: [PopupItem] = []
+        items += [.header("清晰度")] + qualityPopupItems
+        if !controller.isLive { items += [.header("播放速度")] + speedPopupItems }
+        if !controller.subtitleOptions.isEmpty { items += [.header("字幕")] + subtitlePopupItems }
+        if controller.isPiPAvailable {
+            items.append(PopupItem(id: "pip", title: controller.isPiPActive ? "退出画中画" : "画中画") { controller.togglePictureInPicture() })
+        }
+        return PlayerPopupMenu(items: items, circle: true, trailingEdge: true, onPresentationChanged: onInteractionChanged) {
             Image(systemName: "ellipsis")
         }
-        .menuIndicator(.hidden)
-        .modifier(MontereyCompactPlayerMenu())
-        .fixedSize()
         .help("更多")
         .accessibilityLabel("更多")
     }
@@ -184,33 +198,56 @@ struct PlayerControls: View {
 
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
     private func sendField(maxWidth: CGFloat) -> some View {
-        HStack(spacing: 6) {
-            TextField(controller.canSendDanmaku ? (appState.user == nil ? "登录后发弹幕" : "发个弹幕…") : "暂不可发送",
-                      text: $draft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .focused($fieldFocused)
-                .disabled(!controller.canSendDanmaku || appState.user == nil || isSending)
-                .onSubmit { send() }
-                .onExitCommand { draft = ""; closeComposer() }
+        let canType = controller.canSendDanmaku && appState.user != nil
+        let placeholder = controller.canSendDanmaku ? (appState.user == nil ? "登录后发弹幕" : "发个弹幕…") : "暂不可发送"
+        return HStack(spacing: 6) {
+            Image(systemName: "text.bubble")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(fieldFocused ? 0.9 : 0.6))
+            // 占位符自己画：系统占位符在画面上发灰、对比不够，且颜色改不了。
+            ZStack(alignment: .leading) {
+                if draft.isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(canType ? 0.62 : 0.4))
+                        .allowsHitTesting(false)
+                }
+                TextField("", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .focused($fieldFocused)
+                    .disabled(!canType || isSending)
+                    .onSubmit { send() }
+                    .onExitCommand { draft = ""; closeComposer() }
+            }
             if isSending {
                 ProgressView().controlSize(.small)
             } else if !draft.isEmpty {
                 Text("\(draft.count)/100")
                     .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(draft.count > 100 ? .red : .secondary)
+                    .foregroundStyle(draft.count > 100 ? Color.red : Color.white.opacity(0.6))
                     .lineLimit(1).fixedSize()
                 Button { send() } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 16))
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
+                        .foregroundStyle(draft.count > 100 ? Color.white.opacity(0.4) : Color(red: 0.98, green: 0.45, blue: 0.6))
                 }
+                .buttonStyle(.plain)
                 .disabled(draft.count > 100)
                 .help("发送（回车）")
             }
         }
-        .padding(.horizontal, 10)
-        .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth, minHeight: 28, maxHeight: 28)
-        .background(Color.white.opacity(fieldFocused ? 0.16 : 0.10), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(sendError == nil ? 0.0 : 0.6), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth, minHeight: 32, maxHeight: 32)
+        // 材质仍是玻璃（统一外观），但用**不可交互**的那档：可交互玻璃会随鼠标/按压泛光，
+        // 在文字输入框上就是"发棕、发亮"。玻璃下面垫一层半透明黑，压住身后画面的颜色，保证文字对比。
+        .background(Capsule().fill(Color.black.opacity(fieldFocused ? 0.42 : 0.28)))
+        .modifier(PlayerGlass(shape: Capsule(), interactive: false))
+        .overlay(Capsule().strokeBorder(
+            sendError != nil ? Color.red.opacity(0.8)
+                : fieldFocused ? Color(red: 0.98, green: 0.45, blue: 0.6) : Color.white.opacity(0.16),
+            lineWidth: fieldFocused || sendError != nil ? 1.5 : 1))
+        .animation(.easeOut(duration: 0.15), value: fieldFocused)
         .help(sendError ?? "")
         .onChange(of: draft) { _ in sendError = nil }
     }
@@ -253,71 +290,61 @@ struct PlayerControls: View {
 
     // MARK: 菜单
 
-    private var qualityMenu: some View {
-        Menu { qualityItems } label: {
-            Text(shortQualityName).lineLimit(1).padding(.horizontal, 6).frame(height: 28)
+    /// 番剧选集：当前集打勾，点哪集播哪集。
+    private var episodeMenu: some View {
+        let items = controller.episodeChoices.map { choice in
+            PopupItem(id: "ep\(choice.id)", title: choice.title, isSelected: choice.isCurrent) {
+                controller.selectEpisodeHandler?(choice.id)
+            }
         }
-        .menuIndicator(.hidden)
-        .modifier(MontereyCompactPlayerMenu())
-        .fixedSize()
+        return PlayerPopupMenu(items: items, onPresentationChanged: onInteractionChanged) {
+            Text("选集").lineLimit(1)
+        }
+        .help("选集")
+        .accessibilityLabel("选集")
+    }
+
+    private var qualityMenu: some View {
+        PlayerPopupMenu(items: qualityPopupItems, onPresentationChanged: onInteractionChanged) {
+            Text(shortQualityName).lineLimit(1)
+        }
         .help("清晰度：\(selectedQualityName)")
     }
 
-    @ViewBuilder private var qualityItems: some View {
-        ForEach(controller.qualityOptions, id: \.0) { quality in
-            Button {
-                controller.requestQuality(quality.0)
-            } label: {
-                if quality.0 == controller.selectedQuality {
-                    Label(quality.1, systemImage: "checkmark")
-                } else if controller.vipRequiredQualities.contains(quality.0), !controller.hasVIPAccess {
-                    Label("\(quality.1) · 大会员", systemImage: "lock.fill")
-                } else { Text(quality.1) }
-            }
-            .disabled(controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess)
+    private var qualityPopupItems: [PopupItem] {
+        controller.qualityOptions.map { quality in
+            let needsVIP = controller.vipRequiredQualities.contains(quality.0) && !controller.hasVIPAccess
+            return PopupItem(id: "q\(quality.0)", title: quality.1,
+                             trailingNote: needsVIP ? "大会员" : nil,
+                             isSelected: quality.0 == controller.selectedQuality,
+                             isDisabled: needsVIP) { controller.requestQuality(quality.0) }
         }
     }
 
     private var subtitleMenu: some View {
-        Menu { subtitleItems } label: {
+        PlayerPopupMenu(items: subtitlePopupItems, circle: true, onPresentationChanged: onInteractionChanged) {
             Image(systemName: controller.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
-                .padding(.horizontal, 6).frame(height: 28)
         }
-        .menuIndicator(.hidden)
-        .modifier(MontereyCompactPlayerMenu())
-        .fixedSize()
         .help("字幕")
     }
 
-    @ViewBuilder private var subtitleItems: some View {
-        Button { controller.selectSubtitle(nil) } label: {
-            if controller.selectedSubtitle == nil { Label("关闭", systemImage: "checkmark") } else { Text("关闭") }
-        }
-        Divider()
-        ForEach(controller.subtitleOptions, id: \.id) { option in
-            Button { controller.selectSubtitle(option.id) } label: {
-                if controller.selectedSubtitle == option.id { Label(option.name, systemImage: "checkmark") } else { Text(option.name) }
-            }
+    private var subtitlePopupItems: [PopupItem] {
+        [PopupItem(id: "sub-off", title: "关闭", isSelected: controller.selectedSubtitle == nil) { controller.selectSubtitle(nil) }]
+        + controller.subtitleOptions.map { option in
+            PopupItem(id: "sub-\(option.id)", title: option.name, isSelected: controller.selectedSubtitle == option.id) { controller.selectSubtitle(option.id) }
         }
     }
 
     private var speedMenu: some View {
-        Menu { speedItems } label: {
-            Text(controller.speed == 1 ? "倍速" : PlaybackController.rateLabel(controller.speed))
-                .monospacedDigit().padding(.horizontal, 6).frame(height: 28)
+        PlayerPopupMenu(items: speedPopupItems, onPresentationChanged: onInteractionChanged) {
+            Text(controller.speed == 1 ? "倍速" : PlaybackController.rateLabel(controller.speed)).monospacedDigit()
         }
-        .menuIndicator(.hidden)
-        .modifier(MontereyCompactPlayerMenu())
-        .fixedSize()
         .help("播放速度（[ 减速 / ] 加速）")
     }
 
-    @ViewBuilder private var speedItems: some View {
-        ForEach(PlaybackController.speedChoices, id: \.self) { rate in
-            Button { controller.setRate(rate) } label: {
-                if rate == controller.speed { Label(PlaybackController.rateLabel(rate), systemImage: "checkmark") }
-                else { Text(PlaybackController.rateLabel(rate)) }
-            }
+    private var speedPopupItems: [PopupItem] {
+        PlaybackController.speedChoices.map { rate in
+            PopupItem(id: "r\(rate)", title: PlaybackController.rateLabel(rate), isSelected: rate == controller.speed) { controller.setRate(rate) }
         }
     }
 
@@ -333,6 +360,22 @@ struct PlayerControls: View {
 
     private var selectedQualityName: String {
         controller.qualityOptions.first(where: { $0.0 == controller.selectedQuality })?.1 ?? "清晰度"
+    }
+
+    /// 主按钮：品牌粉实心圆，是控制条上唯一的强调色元素。
+    private var playButton: some View {
+        Button { controller.togglePlayback() } label: {
+            Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(AppTheme.accent))
+                .shadow(color: AppTheme.accent.opacity(0.45), radius: 6, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(controller.isPlaying ? "暂停（空格）" : "播放（空格）")
+        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -543,7 +586,10 @@ struct DanmakuSettingsPopover: View {
         .padding(16)
         .frame(width: 300)
         // 控制条是深色的，弹层是独立窗口：按应用实际外观显示，别继承深色覆盖。
-        .environment(\.colorScheme, NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
+        // 和控制条按钮、菜单一样：始终深色玻璃 + 浅色字。
+        .background(DarkPopoverWindow())
+        .background(Color.black.opacity(0.42))
+        .environment(\.colorScheme, .dark)
     }
 
     private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {

@@ -100,7 +100,7 @@ final class VideoPageModel: ObservableObject {
             if MobileSettings.shared.rememberProgress, let first = data.pages.first,
                let point = await HistoryReports.resumePoint(aid: data.aid, bvid: bvid, cid: first.cid),
                let index = data.pages.firstIndex(where: { $0.cid == point.cid }),
-               point.seconds < Double(data.pages[index].duration) - 5 {
+               HistoryReports.shouldResume(seconds: point.seconds, duration: data.pages[index].duration) {
                 pageIndex = index
                 start = point.seconds
             }
@@ -176,7 +176,7 @@ final class VideoPageModel: ObservableObject {
             var start = resumeAt
             if start == nil, MobileSettings.shared.rememberProgress,
                let point = await HistoryReports.resumePoint(aid: detail.aid, bvid: bvid, cid: cid),
-               point.cid == cid, point.seconds < Double(detail.pages[index].duration) - 5 {
+               point.cid == cid, HistoryReports.shouldResume(seconds: point.seconds, duration: detail.pages[index].duration) {
                 start = point.seconds
             }
             // 换清晰度 / 换集：旧流没下完的分片作废，起播阶段不预取（开始播放后由播放器打开），别和新流抢带宽。
@@ -189,6 +189,9 @@ final class VideoPageModel: ObservableObject {
             if let stream = chosen,
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
                 aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
+                #if DEBUG
+                if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-debugAspect"), let v = Double(ProcessInfo.processInfo.arguments[i + 1]) { aspectRatio = CGFloat(v) }
+                #endif
                 isPortraitVideo = h > w
                 if UIDevice.current.userInterfaceIdiom == .phone { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
             }
@@ -654,7 +657,9 @@ struct VideoScreen: View {
                         (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom)) : AnyView(pagedTabs()))
                         .padding(.top, safeTop)
                         .padding(.trailing, right)
-                        .frame(width: paneW, height: H)
+                        // 内容（番剧的评论列表）自身高度可能超过 H：不钉住顶部的话会被居中、上下各溢出一截，标题和首条评论就顶出屏幕。
+                        .frame(width: paneW, height: H, alignment: .top)
+                        .clipped()
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
                     } else {
@@ -1366,6 +1371,10 @@ final class StatusBarStyleCenter {
 
     /// 把窗口当前的根控制器（SwiftUI 的 hosting controller）装进容器；只做一次。
     func install(in window: UIWindow?) {
+        // iPadOS 17 及以下：把根控制器挪进容器后，根上的 NavigationStack 就不再展示推入的页面
+        // （点封面 / 程序化 `path.append` 都没反应，模拟器 iPadOS 17.4 复现）。iPad 本来就能自由旋转，
+        // 用不上这个容器的"放行横屏"，所以这些系统上不装。
+        if UIDevice.current.userInterfaceIdiom == .pad, #unavailable(iOS 18) { return }
         guard let window, container == nil, let hosting = window.rootViewController,
               !(hosting is StatusBarContainer) else { return }
         let box = StatusBarContainer(child: hosting)

@@ -103,6 +103,8 @@ struct PadRoot: View {
     @State private var isProgrammaticChange = false
     /// 详情区被侧栏占掉的左侧宽度（并排时 ≈ 侧栏宽度；侧栏收起或浮在上面时为 0）。
     @State private var detailLeading: CGFloat = 0
+    /// 系统分栏控制器报告的真实状态：侧栏是否已收起（`displayMode == .secondaryOnly`）。
+    @State private var systemSidebarHidden = false
 
     init(selection: Binding<AppSection>) {
         _selection = selection
@@ -115,6 +117,12 @@ struct PadRoot: View {
         if ProcessInfo.processInfo.arguments.contains("-debugSidebar") { initial = .all }
         #endif
         _visibility = State(initialValue: initial)
+    }
+
+    /// 侧栏当前是否收起。除了绑定值 `.detailOnly`，还看 `UISplitViewController` 真实的 `displayMode`：
+    /// iPadOS 17 上用户自己收起侧栏时绑定值不会更新，只看绑定会让"展开侧栏"按钮一直不出现。
+    private var sidebarHidden: Bool {
+        visibility == .detailOnly || systemSidebarHidden
     }
 
     private func setVisibilityProgrammatically(_ target: NavigationSplitViewVisibility) {
@@ -164,13 +172,23 @@ struct PadRoot: View {
                 } detail: {
                     ZStack(alignment: .topLeading) {
                         SectionScreen(section: selection, managesVideoStack: false).id(selection)
-                            .environment(\.padSidebarButtonInset, visibility == .detailOnly ? 52 : 0)
+                            .environment(\.padSidebarButtonInset, sidebarHidden ? 52 : 0)
                             .environment(\.padDetailLeading, detailLeading)
 
-                        if visibility == .detailOnly {
+                        if sidebarHidden {
                             Button {
-                                withAnimation(.snappy(duration: 0.25)) {
-                                    visibility = .all
+                                // 我们正在把侧栏展开：先清掉"系统报告已收起"，不然展开后这颗按钮会一直留着
+                                // （系统分栏只在布局时才重新报告，展开动画期间不会马上更新）。
+                                systemSidebarHidden = false
+                                if visibility == .detailOnly {
+                                    withAnimation(.snappy(duration: 0.25)) { visibility = .all }
+                                } else {
+                                    // iPadOS 17：用户用系统手势 / 按钮收起侧栏后，绑定里的值没跟着变（仍是 .all），
+                                    // 直接赋 .all 等于没赋。先落到 .detailOnly 再展开，才会真的触发。
+                                    visibility = .detailOnly
+                                    DispatchQueue.main.async {
+                                        withAnimation(.snappy(duration: 0.25)) { visibility = .all }
+                                    }
                                 }
                             } label: {
                                 Image(systemName: "sidebar.left")
@@ -198,7 +216,8 @@ struct PadRoot: View {
                     .background(SplitBehaviorAdapter(
                         overlay: portrait,
                         hidePrimaryOnAppear: portrait,
-                        onSettled: { dismissLaunchCover() }
+                        onSettled: { dismissLaunchCover() },
+                        onSidebarHidden: { systemSidebarHidden = $0 }
                     ))
                 }
                 // 样式固定为 prominentDetail（展开时侧栏浮在内容上）；横屏并排由 `SplitBehaviorAdapter` 切到 .tile。
@@ -278,6 +297,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
     let overlay: Bool
     let hidePrimaryOnAppear: Bool
     var onSettled: () -> Void = {}
+    var onSidebarHidden: (Bool) -> Void = { _ in }
 
     final class Controller: UIViewController {
         var overlay = false { didSet { apply() } }
@@ -286,6 +306,8 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
         private var behaviorObservation: NSKeyValueObservation?
         /// 侧栏确认处于收起状态后调一次（用来撤掉冷启动时的遮罩）。
         var onSettled: (() -> Void)?
+        var onSidebarHidden: ((Bool) -> Void)?
+        private var lastReportedHidden: Bool?
         private var didSettle = false
         private weak var observedSplit: UISplitViewController?
 
@@ -323,8 +345,25 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
                     }
                 }
             }
+            // iPadOS 17 上 `displayMode` 的 KVO 不可靠（展开后仍报旧值），改成每次布局时直接读。
+            let hidden = split.displayMode == .secondaryOnly
+            if hidden != lastReportedHidden {
+                lastReportedHidden = hidden
+                DispatchQueue.main.async { [weak self] in self?.onSidebarHidden?(hidden) }
+            }
             let target: UISplitViewController.SplitBehavior = overlay ? .overlay : .tile
             if split.preferredSplitBehavior != target { split.preferredSplitBehavior = target }
+            // iPadOS 17：横屏冷启动时系统先按 overlay 摆好侧栏（浮在内容上、内容变暗），之后我们把行为改成 .tile，
+            // 它却不会重新计算显示模式，于是一直是"浮着"。行为已是 .tile 但模式还是 overlay 时，明确要求并排。
+            if !overlay, split.preferredSplitBehavior == .tile,
+               split.displayMode == .oneOverSecondary || split.displayMode == .twoOverSecondary {
+                split.preferredDisplayMode = .oneBesideSecondary
+                // 只是"推一下"让它重算；不能一直留着，否则之后旋转到竖屏（要 overlay）时
+                // 这个固定的显示模式会跟 SwiftUI 的 columnVisibility 打架，侧栏弹一下就消失、再也出不来。
+                DispatchQueue.main.async { split.preferredDisplayMode = .automatic }
+            } else if overlay, split.preferredDisplayMode != .automatic {
+                split.preferredDisplayMode = .automatic
+            }
             // 竖屏：初始收起完成（displayMode 回到 secondaryOnly）；横屏：不需要遮罩，直接算就绪。
             if !didSettle, (!hidePrimaryOnAppear) || (didInitialHide && split.displayMode == .secondaryOnly) {
                 didSettle = true
@@ -338,6 +377,7 @@ struct SplitBehaviorAdapter: UIViewControllerRepresentable {
         controller.overlay = overlay
         controller.hidePrimaryOnAppear = hidePrimaryOnAppear
         controller.onSettled = onSettled
+        controller.onSidebarHidden = onSidebarHidden
         controller.apply()
     }
 }

@@ -28,8 +28,11 @@ struct BangumiPosterCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .pointerCursor()
+        // 每张卡片一个 onHover 就够了：之前再叠一个自定义光标视图（每格多一个 NSView + 跟踪区域），整页上百格滚动时很重。
+        .onHover { inside in
+            hovering = inside
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
         .accessibilityLabel("\(card.title)，\(secondary)")
     }
 
@@ -41,7 +44,7 @@ struct BangumiPosterCard: View {
     private var poster: some View {
         // 尺寸由透明占位决定；.fill 的图片自己会撑出比提议更大的尺寸。
         Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .overlay { CachedAsyncImage(url: card.cover, maximumPixelSize: 480) }
+            .overlay { CachedAsyncImage(url: card.cover, maximumPixelSize: 480, showsStatus: true) }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
@@ -76,7 +79,13 @@ struct BangumiPosterCard: View {
                 }
             }
             .scaleEffect(hovering ? 1.035 : 1)
-            .shadow(color: .black.opacity(hovering ? 0.28 : 0), radius: 12, y: 6)
+            // 阴影只在悬停时才存在：不悬停时每格挂一个 0 透明度的阴影，滚动时照样要算。
+            .background {
+                if hovering {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.black.opacity(0.0001))
+                        .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                }
+            }
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: hovering)
     }
 }
@@ -135,29 +144,6 @@ struct BangumiPosterSkeleton: View {
         }
     }
 }
-
-/// 海报网格（索引 / 排行 / 搜索共用）。列数由宽度决定，海报把整行铺满。
-struct BangumiPosterGrid: View {
-    let cards: [BangumiCard]
-    var showsRank = false
-    var skeletonCount = 0
-    var onNearEnd: (() -> Void)?
-    var onOpen: (BangumiCard) -> Void
-
-    private let columns = [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 16, alignment: .top)]
-
-    var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
-            ForEach(cards) { card in
-                BangumiPosterCard(card: card, showsRank: showsRank) { onOpen(card) }
-                    .onAppear { if card.id == cards.last?.id { onNearEnd?() } }
-            }
-            ForEach(0..<skeletonCount, id: \.self) { _ in BangumiPosterSkeleton() }
-        }
-        .padding(.horizontal, BangumiLayout.inset)
-    }
-}
-
 
 /// 下拉筛选胶囊：图标 + 当前值 + 下拉箭头。已筛选（或作为排序）时用强调色实底，否则是淡灰底。
 struct BangumiFilterChip: View {

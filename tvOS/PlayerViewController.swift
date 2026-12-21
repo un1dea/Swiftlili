@@ -63,6 +63,12 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         }
         player?.publisher(for: \.timeControlStatus).sink { [weak self] status in
             if status == .playing { self?.spinner.stopAnimating() }
+            // 起播就上报一次（历史里立刻有这条记录），暂停时再报一次落下进度；
+            // 之前只靠 2 秒一次的 tick 里"间隔满 15 秒"才报，刚打开 / 刚暂停就退出的视频进不了历史。
+            if let self {
+                if status == .playing, self.lastHeartbeat == .distantPast { self.heartbeat() }
+                else if status == .paused, self.lastHeartbeat != .distantPast { self.heartbeat() }
+            }
             // 起播阶段不预取分片，开始播放后再打开，避免和当前分片抢带宽。
             if status == .playing { LocalHLSBridge.shared.setPrefetchEnabled(true) }
         }.store(in: &statusObservers)
@@ -148,7 +154,8 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 var index = 0, start = video.resumeSeconds.map(Double.init)
                 if let first = data.pages.first,
                    let point = await HistoryReports.resumePoint(aid: data.aid, bvid: video.bvid, cid: first.cid),
-                   let found = data.pages.firstIndex(where: { $0.cid == point.cid }) {
+                   let found = data.pages.firstIndex(where: { $0.cid == point.cid }),
+                   HistoryReports.shouldResume(seconds: point.seconds, duration: data.pages[found].duration) {
                     (index, start) = (found, point.seconds)
                 }
                 load(page: index, resumeAt: start)
@@ -203,7 +210,9 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                     Task { @MainActor in self?.fail(error) }
                 }.store(in: &statusObservers)
                 var resumeAt = resumeAt
-                if resumeAt == nil, let point = await HistoryReports.resumePoint(aid: detail.aid, bvid: video.bvid, cid: cid), point.cid == cid {
+                if resumeAt == nil, let point = await HistoryReports.resumePoint(aid: detail.aid, bvid: video.bvid, cid: cid), point.cid == cid,
+                   let page = detail.pages.first(where: { $0.cid == cid }),
+                   HistoryReports.shouldResume(seconds: point.seconds, duration: page.duration) {
                     resumeAt = point.seconds
                 }
                 guard current == generation else { return }

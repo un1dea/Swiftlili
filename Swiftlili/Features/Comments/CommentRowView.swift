@@ -7,7 +7,7 @@ struct CommentRowActions {
     var like: (Comment) -> Void = { _ in }
     var reply: (Comment) -> Void = { _ in }
     var delete: (Comment) -> Void = { _ in }
-    var picture: ([URL], Int) -> Void = { _, _ in }
+    var picture: ([URL], Int, CGRect?, NSImage?) -> Void = { _, _, _, _ in }
     var note: (String, String) -> Void = { _, _ in }
     var more: (Comment) -> Void = { _ in }
 }
@@ -255,10 +255,20 @@ final class CommentRowView: NSView {
             if urls.indices.contains(index), l.failedImages.contains(urls[index]) {
                 l.failedImages.remove(urls[index]); l.version += 1
                 loadMissing(l); needsDisplay = true
-            } else { actions.picture(urls, index) }
+            } else { let thumb = l.images.first { $0.url == urls[index] }.flatMap { ImageRepository.shared.cachedImage(for: $0.url, maximumPixelSize: $0.pixelSize) }
+                actions.picture(urls, index, mainWindowRect(of: l.hits[p].rect), thumb) }
         case .note(let cvid, let fallback): actions.note(cvid, fallback)
         case .more(let c): actions.more(c)
         }
+    }
+
+    /// 缩略图在主窗口里的位置（左上角原点）：图片预览放大 / 缩回时用。评论在 sheet 里时，按屏幕坐标折算到主窗口。
+    private func mainWindowRect(of rect: CGRect) -> CGRect? {
+        guard let window else { return nil }
+        let main = window.sheetParent ?? window
+        let screenRect = window.convertToScreen(convert(rect, to: nil))
+        return CGRect(x: screenRect.minX - main.frame.minX, y: main.frame.maxY - screenRect.maxY,
+                      width: screenRect.width, height: screenRect.height)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

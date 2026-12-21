@@ -93,6 +93,13 @@ struct VideoGrid: NSViewRepresentable {
             }
             collectionView.onHover = { [weak self] in self?.setHovered($0) }
             collectionView.onClick = { [weak self] in self?.open($0) }
+            collectionView.creatorHit = { [weak self] path, point in
+                guard let self, let owner = self.video(at: path)?.ownerID,
+                      let card = self.collectionView.item(at: path)?.view as? VideoCardView else { return false }
+                guard card.isOverCreatorName(card.convert(point, from: self.collectionView)) else { return false }
+                AppState.shared.openUser(owner)
+                return true
+            }
             collectionView.menuProvider = { [weak self] in self?.menu(for: $0) }
 
             scrollView.documentView = collectionView
@@ -438,8 +445,11 @@ final class VideoGridScrollView: NSScrollView {
 final class VideoGridCollectionView: NSCollectionView {
     var onHover: ((IndexPath?) -> Void)?
     var onClick: ((IndexPath) -> Void)?
+    /// 点击落在卡片上的 UP 主名字时返回 true（并已处理）：这时不再打开视频。
+    var creatorHit: ((IndexPath, NSPoint) -> Bool)?
     var menuProvider: ((IndexPath) -> NSMenu?)?
     private var pressed: IndexPath?
+    private weak var hoveredCreatorCard: VideoCardView?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -467,9 +477,18 @@ final class VideoGridCollectionView: NSCollectionView {
         let path = indexPath(for: event)
         onHover?(path)
         (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+        var card: VideoCardView?
+        if let path { card = item(at: path)?.view as? VideoCardView }
+        let over = card?.isOverCreatorName(card!.convert(event.locationInWindow, from: nil)) ?? false
+        if hoveredCreatorCard !== card { hoveredCreatorCard?.setCreatorHovered(false) }
+        card?.setCreatorHovered(over)
+        hoveredCreatorCard = over ? card : nil
     }
 
-    override func mouseExited(with event: NSEvent) { onHover?(nil) }
+    override func mouseExited(with event: NSEvent) {
+        onHover?(nil)
+        hoveredCreatorCard?.setCreatorHovered(false); hoveredCreatorCard = nil
+    }
 
     override func mouseDown(with event: NSEvent) {
         pressed = indexPath(for: event)
@@ -478,7 +497,9 @@ final class VideoGridCollectionView: NSCollectionView {
 
     override func mouseUp(with event: NSEvent) {
         defer { pressed = nil }
-        if let pressed, pressed == indexPath(for: event) { onClick?(pressed) }
+        guard let pressed, pressed == indexPath(for: event) else { return }
+        if creatorHit?(pressed, convert(event.locationInWindow, from: nil)) == true { return }
+        onClick?(pressed)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

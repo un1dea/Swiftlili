@@ -18,7 +18,7 @@ enum VideoGridMetrics {
     static let topInset: CGFloat = 12
     static let thumbnailRadius: CGFloat = 10
     /// 封面下面的文字区：间距 + 两行标题 + 两行副信息。
-    static let textBlockHeight: CGFloat = 82
+    static let textBlockHeight: CGFloat = 66
 }
 
 /// 自适应网格：列数由宽度决定，卡片宽度把整行铺满，间距恒定。

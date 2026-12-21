@@ -8,7 +8,11 @@ import Foundation
 enum PlayerLog {
     static let isEnabled: Bool = {
         if ProcessInfo.processInfo.environment["SWIFTLILI_PLAYER_LOG"] != nil { return true }
+        #if DEBUG
+        return true   // Debug 构建默认开：日志在 /tmp/swiftlili-player.log
+        #else
         return UserDefaults.standard.bool(forKey: "PlayerLog")
+        #endif
     }()
 
     private static let lock = NSLock()

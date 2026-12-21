@@ -663,8 +663,12 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if let host = lightboxHost { host.rootView = root; return }
         // 盖住整个窗口（含标题栏 / 工具栏），所以挂在内容视图的父视图（窗口的 frame view）上。
         let sheet = window.attachedSheet
-        guard let content = window.contentView?.superview ?? window.contentView else { return }
-        let container = LightboxContainerView(frame: content.bounds)
+        // 一律用盖在主窗口（或 sheet）上的无边框子窗口：窗口内的视图会被标题栏 / 工具栏那一条挡在下面，顶部露出一截。
+        let container = LightboxContainerView(frame: NSRect(origin: .zero, size: window.frame.size))
+        container.wantsLayer = true
+        container.layer?.masksToBounds = true
+        container.layer?.cornerCurve = .continuous
+        if #available(macOS 26.0, *) { container.layer?.cornerRadius = 26 } else { container.layer?.cornerRadius = 10 }
         container.autoresizingMask = [.width, .height]
         let host = NSHostingView(rootView: root)
         host.frame = container.bounds
@@ -673,11 +677,11 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         container.onKey = { [weak self] event in
             guard let self, let state = self.appState.lightbox else { return false }
             switch event.keyCode {
-            case 53: self.appState.lightbox = nil; return true                      // Esc
+            case 53: NotificationCenter.default.post(name: .lightboxRequestClose, object: nil); return true                      // Esc
             case 123 where state.index > 0:                                          // ←
-                self.appState.lightbox = LightboxState(urls: state.urls, index: state.index - 1); return true
+                NotificationCenter.default.post(name: .lightboxRequestStep, object: nil, userInfo: ["delta": -1]); return true
             case 124 where state.index < state.urls.count - 1:                       // →
-                self.appState.lightbox = LightboxState(urls: state.urls, index: state.index + 1); return true
+                NotificationCenter.default.post(name: .lightboxRequestStep, object: nil, userInfo: ["delta": 1]); return true
             default: return event.keyCode == 123 || event.keyCode == 124            // 到头了也吞掉，不让视频跟着快进
             }
         }
@@ -685,21 +689,17 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         lightboxHost = host
         // 浏览层打开期间：键盘归它；视频页的空格 / 方向键快捷键让开。
         appState.isTextInputFocused = true
-        if let sheet {
-            let overlay = LightboxWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            overlay.isOpaque = false
-            overlay.backgroundColor = .clear
-            overlay.hasShadow = false
-            overlay.contentView = container
-            sheet.addChildWindow(overlay, ordered: .above)
-            overlay.setFrame(window.frame, display: true)
-            overlay.makeKeyAndOrderFront(nil)
-            overlay.makeFirstResponder(container)
-            lightboxWindow = overlay
-        } else {
-            content.addSubview(container, positioned: .above, relativeTo: nil)
-            window.makeFirstResponder(container)
-        }
+        let parent = sheet ?? window
+        let overlay = LightboxWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        overlay.isOpaque = false
+        overlay.backgroundColor = .clear
+        overlay.hasShadow = false
+        overlay.contentView = container
+        parent.addChildWindow(overlay, ordered: .above)
+        overlay.setFrame(window.frame, display: true)
+        overlay.makeKeyAndOrderFront(nil)
+        overlay.makeFirstResponder(container)
+        lightboxWindow = overlay
     }
 
     // MARK: Login sheet

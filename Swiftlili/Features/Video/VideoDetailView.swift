@@ -91,6 +91,9 @@ struct VideoDetailView: View {
                 // 续播（自动连播或用户点队列选集）：必须起播，不受自动播放开关影响。
                 appState.openVideo(entry.bvid, cid: entry.cid, rememberHistory: false, continuesPlayback: true)
             }
+            model.onRequestOpenVideo = { bvid in
+                appState.openVideo(bvid, rememberHistory: false, continuesPlayback: true)
+            }
             model.vlcController.hasVIPAccess = appState.user?.isVIP == true
             model.vlcController.reportsProgress = settings.rememberProgress
             model.vlcController.danmakuEnabled = settings.defaultDanmakuEnabled && !settings.lowPowerMode

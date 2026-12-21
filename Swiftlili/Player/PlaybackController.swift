@@ -106,6 +106,20 @@ final class PlaybackController: NSObject, ObservableObject {
     var qualityChangeHandler: ((Int) -> Void)?
     /// 队列里"下一集"的标题。空字符串 = 没有下一集。
     @Published var nextEpisodeTitle = ""
+    /// 临近结尾时的"接下来播放"提示；`nil` = 不显示。由视频页的 view model 维护。
+    @Published var upNext: UpNextInfo?
+    var upNextAcceptHandler: (() -> Void)?
+    /// 选集菜单（番剧分集）：空 = 不显示入口。由视频页的 view model 维护。
+    struct EpisodeChoice: Identifiable, Equatable {
+        let id: Int          // 队列里的下标
+        let title: String
+        let isCurrent: Bool
+    }
+    @Published var episodeChoices: [EpisodeChoice] = []
+    var selectEpisodeHandler: ((Int) -> Void)?
+    var upNextCancelHandler: (() -> Void)?
+    func acceptUpNext() { upNextAcceptHandler?() }
+    func cancelUpNext() { upNextCancelHandler?() }
     var playbackEndedHandler: (() -> Void)?
 
     /// 倍速上限 2x。AVFoundation 播放 HLS 时，超过 2x 系统就改用"关键帧快进"模式，会反复暂停重评估缓冲（实测 2.5x/3x 一抽一抽、
@@ -123,7 +137,7 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     func requestNextEpisode() {
-        playbackEndedHandler?()
+        upNextAcceptHandler?()
     }
 
     // MARK: - 内部
@@ -258,6 +272,7 @@ final class PlaybackController: NSObject, ObservableObject {
         isLive = false
         errorMessage = nil
         hasReachedEnd = false
+        upNext = nil   // 换了新的一集，上一集遗留的「接下来播放」不能带过来
         self.bvid = bvid; self.title = title; self.aid = aid; self.cid = cid
         self.duration = duration; durationSeconds = Double(duration)
         startTimestamp = Int(Date().timeIntervalSince1970)
@@ -613,14 +628,36 @@ final class PlaybackController: NSObject, ObservableObject {
 
     // MARK: - 画布挂载（页面预留矩形 → 贴画布）
 
+    /// 所有还活着的画布宿主（弱引用）。页面切换时新旧页面的宿主会同时存在一小会儿，
+    /// 画布若恰好被即将销毁的那个宿主抢走，就会"有声音、能点、画面全黑"——
+    /// 宿主销毁时要把画布交给另一个还在窗口里的宿主（见 `releaseVideoHost`）。
+    private let liveVideoHosts = NSMapTable<VideoHostView, NSNumber>(keyOptions: .weakMemory, valueOptions: .strongMemory)
+
+    /// 宿主即将销毁：它若正持有画布，就转交给别的仍在窗口里、角色匹配的宿主。
+    func releaseVideoHost(_ host: VideoHostView) {
+        liveVideoHosts.removeObject(forKey: host)
+        guard activeVideoHost === host || videoSurface.superview === host else { return }
+        let candidates = (liveVideoHosts.keyEnumerator().allObjects as? [VideoHostView]) ?? []
+        for other in candidates where other.window != nil && other.superview != nil {
+            let raw = liveVideoHosts.object(forKey: other)?.intValue ?? 0
+            guard let role = VideoHostRole(rawValue: raw), shouldActivateVideoHost(role: role) else { continue }
+            PlayerLog.write("[画布] 宿主销毁，画布转交给仍在窗口里的宿主")
+            mountVideoSurface(in: other, role: role)
+            return
+        }
+        PlayerLog.write("[画布] 宿主销毁，没有可转交的宿主")
+    }
+
     @discardableResult
     func mountVideoSurface(in host: VideoHostView, role: VideoHostRole) -> Int {
+        liveVideoHosts.setObject(NSNumber(value: role.rawValue), forKey: host)
         if activeVideoHost === host, videoSurface.superview === host {
             return videoHostGeneration
         }
         videoHostGeneration += 1
         let generation = videoHostGeneration
         activeVideoHost = host
+        PlayerLog.write("[画布] 挂载到新宿主 gen=\(generation) role=\(role) 宿主frame=\(Int(host.frame.width))x\(Int(host.frame.height)) 之前挂在窗口=\(videoSurface.window != nil)")
         videoSurface.removeFromSuperview()
         host.install(videoSurface)
         return generation
@@ -774,4 +811,12 @@ final class PlaybackController: NSObject, ObservableObject {
         )
         HistoryReports.send(endpoint)
     }
+}
+
+
+/// 临近结尾的"接下来播放"：标题、封面、剩余秒数。
+struct UpNextInfo: Equatable {
+    var title: String
+    var cover: URL?
+    var seconds: Int
 }

@@ -2,7 +2,7 @@ import CoreAudio
 import SwiftUI
 import SwiftliliKit
 
-enum VideoHostRole {
+enum VideoHostRole: Int {
     case detail
     case fullscreen
     case mini
@@ -36,8 +36,7 @@ struct PlayerLoadingOverlay: View {
                     ProgressView()
                         .controlSize(.regular)
                         .frame(width: 44, height: 44)
-                        .background(Circle().fill(Color(white: 0.16, opacity: 0.92)))
-                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                        .modifier(PlayerGlass(shape: Circle(), interactive: false))
                 } else {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
@@ -45,8 +44,7 @@ struct PlayerLoadingOverlay: View {
                             .font(.system(size: 13, weight: .medium))
                     }
                     .padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(Capsule().fill(Color(white: 0.16, opacity: 0.92)))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                    .playerHUDSurface()
                 }
             }
             .environment(\.colorScheme, .dark)
@@ -135,6 +133,7 @@ struct PlayerView: NSViewRepresentable {
         var generation = 0
         var isMounted = true
         var reclaimScheduled = false
+        weak var controller: PlaybackController?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -154,6 +153,7 @@ struct PlayerView: NSViewRepresentable {
         let host = VideoHostView(frame: .zero)
         host.mouseMovedHandler = onMouseMoved
         applyCorners(to: host)
+        context.coordinator.controller = controller
         context.coordinator.generation = controller.mountVideoSurface(in: host, role: role)
         return host
     }
@@ -182,6 +182,10 @@ struct PlayerView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         coordinator.isMounted = false
+        if let host = nsView as? VideoHostView {
+            // 先等这一轮 SwiftUI 更新结束，新页面的宿主那时才已进窗口。
+            DispatchQueue.main.async { [weak controller = coordinator.controller] in controller?.releaseVideoHost(host) }
+        }
     }
 }
 
@@ -208,7 +212,7 @@ struct PlayerSpeedBoostBadge: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.black.opacity(0.62), in: Capsule())
+            .playerHUDSurface()
             .padding(.top, 18)
             .allowsHitTesting(false)
         }
@@ -299,60 +303,83 @@ struct PlaybackEndedOverlay: View {
 }
 
 
-/// 音量：喇叭按钮（点一下静音 / 取消静音）+ 悬停时向右展开的横向音量条。
-/// 和主流播放器一致，不用弹层：鼠标移上去就能直接拖，移开自动收起；拖动期间保持展开、控制栏不会自动隐藏。
+/// 音量：喇叭按钮（点一下静音 / 取消静音）+ 悬停时在按钮**上方**弹出的竖向音量条。
+/// 竖向浮层不占控制栏的横向空间（窗口窄时横向展开会把整排控件挤乱）；
+/// 鼠标移上去就能直接拖，移开稍等一下自动收起；拖动期间保持展开、控制栏不会自动隐藏。
 struct VolumeControl: View {
     @ObservedObject var controller: PlaybackController
     var onPresentationChanged: (Bool) -> Void = { _ in }
     @State private var isHovering = false
     @State private var isDragging = false
+    @State private var hideWork: DispatchWorkItem?
 
     private var expanded: Bool { isHovering || isDragging }
     private var level: Double { controller.isMuted ? 0 : Double(controller.volume) / 100 }
+    private let trackHeight: CGFloat = 96
 
     var body: some View {
-        HStack(spacing: 0) {
-            Button { controller.toggleMute() } label: {
-                Image(systemName: volumeSymbol)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .help(controller.isMuted ? "取消静音" : "静音")
-            .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
-
-            // 收起时不占位置，悬停才向右展开。
-            slider
-                .frame(width: 78, height: 28)
-                .padding(.leading, 4)
-                .frame(width: expanded ? 82 : 0, alignment: .leading)
-                .clipped()
-                .opacity(expanded ? 1 : 0)
-                .allowsHitTesting(expanded)
+        Button { controller.toggleMute() } label: {
+            Image(systemName: volumeSymbol)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .animation(.easeInOut(duration: 0.22), value: expanded)
+        .buttonStyle(.plain)
+        .help(controller.isMuted ? "取消静音" : "静音")
+        .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
+        .padding(2).playerChip(Circle())
+        .onHover { setHover($0) }
+        // 浮层的底边落在按钮上沿之上 8pt；overlay 不参与布局，不会改变控制栏的尺寸。
+        .overlay(alignment: .bottom) {
+            if expanded {
+                slider
+                    .frame(width: 28, height: trackHeight)
+                    .padding(.vertical, 10)
+                    .playerChip(Capsule())
+                    .onHover { setHover($0) }
+                    .background(bridge)
+                    .fixedSize()
+                    .offset(y: -(36 + 8))
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: expanded)
         .onChange(of: expanded) { onPresentationChanged($0) }
         .onDisappear { onPresentationChanged(false) }
     }
 
+    /// 浮层与按钮之间的缝隙也算悬停区。
+    private var bridge: some View {
+        Color.clear.frame(width: 32, height: 14).offset(y: trackHeight / 2 + 17).onHover { setHover($0) }
+    }
+
+    private func setHover(_ inside: Bool) {
+        hideWork?.cancel()
+        if inside {
+            isHovering = true
+        } else {
+            let work = DispatchWorkItem { isHovering = false }
+            hideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+    }
+
     private var slider: some View {
         GeometryReader { proxy in
-            let w = max(proxy.size.width, 1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.28)).frame(height: 4)
-                Capsule().fill(Color.white).frame(width: max(0, w * level), height: 4)
+            let h = max(proxy.size.height, 1)
+            ZStack(alignment: .bottom) {
+                Capsule().fill(Color.white.opacity(0.28)).frame(width: 4)
+                Capsule().fill(Color.white).frame(width: 4, height: max(0, h * level))
                 Circle().fill(Color.white).frame(width: 12, height: 12)
                     .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-                    .offset(x: min(max(w * level - 6, 0), w - 12))
+                    .offset(y: -min(max(h * level - 6, 0), h - 12))
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         isDragging = true
-                        controller.setVolume(Int((min(1, max(0, value.location.x / w)) * 100).rounded()))
+                        controller.setVolume(Int((min(1, max(0, 1 - value.location.y / h)) * 100).rounded()))
                     }
                     .onEnded { _ in isDragging = false }
             )
@@ -496,6 +523,9 @@ struct PlayerStage: View, Equatable {
                             // 控件栏那一整条（含进度条、清晰度、弹幕、倍速、全屏）
                             // 必须让出去，否则那些控件会全部点不到。
                             let controlsHeight = PlayerControls.reservedHeight
+                            // 菜单 / 音量浮层展开时（`controlsInteractionActive`）整块让出：浮层向上伸出控件栏，
+                            // 手势层若还盖着，浮层上半截就点不到、悬停也没有，点一下还会误触暂停。
+                            if controlsInteractionActive { return false }
                             return point.y < proxy.size.height - controlsHeight
                         }
                     )
@@ -512,7 +542,7 @@ struct PlayerStage: View, Equatable {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(.black.opacity(0.62), in: Capsule())
+                        .playerHUDSurface()
                         .padding(.top, 18)
                         .allowsHitTesting(false)
                     }
@@ -578,6 +608,7 @@ struct PlayerStage: View, Equatable {
                     LiveEndedOverlay(controller: controller)
                 } else {
                     PlaybackEndedOverlay(controller: controller)
+                    UpNextPromptView(controller: controller)
                 }
                 // 音量提示：位置、底色、字重都跟上面的"快进中"徽标一致，
                 // 同样不拦截点击。
@@ -737,7 +768,7 @@ private struct PlayerVolumeHUD: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.62), in: Capsule())
+        .playerHUDSurface()
         .animation(.easeOut(duration: 0.12), value: effectiveVolume)
     }
 }
@@ -774,5 +805,71 @@ struct LiveEndedOverlay: View {
             }
             .transition(.opacity)
         }
+    }
+}
+
+
+/// 临近结尾的"接下来播放"：封面 + 标题 + 倒计时，立即播放 / 取消。取消后这一集播完就停，不再续播。
+struct UpNextPromptView: View {
+    @ObservedObject var controller: PlaybackController
+
+    private var isShown: Bool { controller.upNext != nil && !controller.hasReachedEnd }
+
+    var body: some View {
+        // 动画必须挂在"始终存在"的容器上：挂在 `if` 里面的视图上，它出现 / 消失时没有可对比的旧值，转场不会播。
+        ZStack {
+            if let info = controller.upNext, !controller.hasReachedEnd {
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack {
+                        Spacer(minLength: 0)
+                        card(info)
+                    }
+                }
+                .padding(.trailing, 18).padding(.bottom, 76)
+                // 从右侧滑入并轻微放大、淡入；退场反向。倒计时数字变化不参与动画（只看 `isShown`）。
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.94, anchor: .bottomTrailing)),
+                    removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing))))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: isShown)
+    }
+
+    private func card(_ info: UpNextInfo) -> some View {
+        HStack(spacing: 12) {
+            if let cover = info.cover {
+                CachedAsyncImage(url: URL(string: cover.absoluteString + "@480w_270h_1c.webp"), maximumPixelSize: 240)
+                    .frame(width: 112, height: 63)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("接下来播放 · \(info.seconds) 秒")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+                Text(info.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(maxWidth: 220, alignment: .leading)
+                HStack(spacing: 8) {
+                    Button { controller.acceptUpNext() } label: {
+                        Text("立即播放").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).frame(height: 26)
+                            .background(Capsule().fill(AppTheme.accent))
+                    }
+                    Button { controller.cancelUpNext() } label: {
+                        Text("取消").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).frame(height: 26)
+                            .playerChip(Capsule())
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .modifier(PlayerGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false))
+        .environment(\.colorScheme, .dark)
     }
 }
