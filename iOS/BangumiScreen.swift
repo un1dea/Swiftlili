@@ -107,8 +107,8 @@ private struct BangumiDiscoverPage: View {
                 if !model.rank.isEmpty {
                     BangumiHero(cards: Array(model.rank.prefix(5)), open: openBangumi)
                 } else if model.isLoadingDiscover {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.secondary.opacity(0.12))
-                        .frame(height: 210).padding(.horizontal, 16)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.12))
+                        .frame(height: 200).padding(.horizontal, 16)
                 }
                 shelf("热门追番", model.hotShelf)
                 shelf("本周排行", Array(model.rank.dropFirst(5).prefix(12)), rank: true)
@@ -138,43 +138,104 @@ private struct BangumiDiscoverPage: View {
     }
 }
 
-/// 大海报轮播：系统分页，自动 7 秒翻页（手指在上面时系统分页会自己接管）。
+/// 大海报轮播：当前卡片左边与页面内容（货架标题）对齐，右侧露出下一张的一角；跟手拖动，松手按距离 / 速度翻页。
+/// 底部只铺一层短渐变托住文字，画面其余部分原样露出。每 7 秒自动翻页，手指按着时暂停。
 private struct BangumiHero: View {
     let cards: [BangumiCard]
     let open: @Sendable (Int64) -> Void
-    @State private var page = 0
+    @State private var index = 0
+    @State private var drag: CGFloat = 0
+    @State private var dragging = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let timer = Timer.publish(every: 7, on: .main, in: .common).autoconnect()
+    private static let inset: CGFloat = 16
+    private static let gap: CGFloat = 10
+    private static let peek: CGFloat = 28
+    /// 卡片宽度封顶、高度按比例：iPad 宽屏上不再拉成一条又宽又扁的横幅（封面是 16:9，扁了会被裁掉大半）。
+    private static let maxCardWidth: CGFloat = 600
+    private static let aspect: CGFloat = 0.54
+    @State private var containerWidth: CGFloat = 0
 
     var body: some View {
-        TabView(selection: $page) {
-            ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
-                Button { open(card.seasonID) } label: {
-                    ZStack(alignment: .bottomLeading) {
-                        Color.secondary.opacity(0.12)
-                            .overlay { CachedImage(url: card.horizontalCover ?? card.cover) }
-                        LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .center, endPoint: .bottom)
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !card.badge.isEmpty { BangumiBadge(text: card.badge) }
-                            Text(card.title).font(.title2.weight(.bold)).foregroundStyle(.white).lineLimit(2)
-                            Text([card.subtitle, card.score, card.follow].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                        }
-                        .padding(.horizontal, 16).padding(.bottom, 40)
+        VStack(spacing: 8) {
+            GeometryReader { geo in
+                let cardW = cardWidth(for: geo.size.width)
+                let height = cardW * Self.aspect
+                let stride = cardW + Self.gap
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
+                        page(card)
+                            .frame(width: cardW, height: height)
+                            .offset(x: Self.inset + CGFloat(i - index) * stride + drag)
+                            .onTapGesture { i == index ? open(card.seasonID) : go(i) }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .padding(.horizontal, 16)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .tag(i)
+                .frame(width: geo.size.width, height: height, alignment: .topLeading)
+                .clipped()
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance: 12)
+                    .onChanged { v in
+                        // 竖向为主时交给外层列表滚动。
+                        guard dragging || abs(v.translation.width) > abs(v.translation.height) else { return }
+                        dragging = true
+                        let x = v.translation.width
+                        let blocked = (x > 0 && index == 0) || (x < 0 && index == cards.count - 1)
+                        drag = blocked ? x * 0.3 : x
+                    }
+                    .onEnded { v in
+                        guard dragging else { return }
+                        dragging = false
+                        let predicted = v.predictedEndTranslation.width
+                        if drag < -stride * 0.18 || predicted < -stride * 0.5 { go(index + 1) }
+                        else if drag > stride * 0.18 || predicted > stride * 0.5 { go(index - 1) }
+                        else { go(index) }
+                    })
             }
+            .frame(height: cardWidth(for: containerWidth) * Self.aspect)
+            HStack(spacing: 6) {
+                ForEach(cards.indices, id: \.self) { i in
+                    Circle().fill(i == index ? Color.primary.opacity(0.7) : Color.primary.opacity(0.2)).frame(width: 6, height: 6)
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: index)
         }
-        .tabViewStyle(.page(indexDisplayMode: .always))
-        .frame(height: 230)
+        .background(GeometryReader { proxy in
+            Color.clear.onAppear { containerWidth = proxy.size.width }
+                .onChange(of: proxy.size.width) { containerWidth = $0 }
+        })
         .onReceive(timer) { _ in
-            guard cards.count > 1 else { return }
-            withAnimation(.easeInOut(duration: 0.4)) { page = (page + 1) % cards.count }
+            guard !dragging, cards.count > 1 else { return }
+            go((index + 1) % cards.count)
         }
+    }
+
+    private func cardWidth(for container: CGFloat) -> CGFloat {
+        let width = container > 0 ? container : 360
+        return min(max(width - Self.inset * 2 - Self.peek, 200), Self.maxCardWidth)
+    }
+
+    private func page(_ card: BangumiCard) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.secondary.opacity(0.12)
+                .overlay { CachedImage(url: card.horizontalCover ?? card.cover) }
+            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 3) {
+                if !card.badge.isEmpty { BangumiBadge(text: card.badge).padding(.bottom, 3) }
+                Text(card.title).font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                Text([card.subtitle, card.score, card.follow].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+            }
+            .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+            .padding(.horizontal, 14).padding(.bottom, 12)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private func go(_ i: Int) {
+        let target = min(max(i, 0), cards.count - 1)
+        if reduceMotion { index = target; drag = 0 }
+        else { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { index = target; drag = 0 } }
     }
 }
 
@@ -186,18 +247,20 @@ private struct BangumiIndexPage: View {
     @Environment(\.openBangumi) private var openBangumi
 
     var body: some View {
-        BangumiPageScroll(topInset: topInset, onRefresh: { await model.refresh() }) {
-            VStack(alignment: .leading, spacing: 12) {
-                filterBar
-                BangumiGrid(cards: model.indexCards,
-                            skeletons: model.isLoadingIndex || (model.hasMoreIndex && !model.indexCards.isEmpty) ? 6 : 0,
-                            onNearEnd: { Task { await model.loadMoreIndex() } })
-                if model.indexCards.isEmpty && !model.isLoadingIndex {
-                    BangumiMessage(text: model.indexError ?? "没有符合条件的番剧",
-                                   retry: model.indexError == nil ? nil : { Task { await model.loadMoreIndex() } })
-                }
-            }
-        }
+        // 长列表用 UICollectionView（格子复用）；筛选条作为列表头一起滚动。
+        BangumiCollection(
+            cards: model.indexCards,
+            topInset: topInset,
+            header: AnyView(filterBar),
+            footer: model.indexCards.isEmpty && !model.isLoadingIndex
+                ? AnyView(BangumiMessage(text: model.indexError ?? "没有符合条件的番剧",
+                                         retry: model.indexError == nil ? nil : { Task { await model.loadMoreIndex() } }))
+                : nil,
+            skeletonCount: model.isLoadingIndex || (model.hasMoreIndex && !model.indexCards.isEmpty) ? 6 : 0,
+            onNearEnd: { Task { await model.loadMoreIndex() } },
+            onSelect: { openBangumi($0.seasonID) },
+            onRefresh: { await model.refresh() })
+            .ignoresSafeArea(edges: .top)
     }
 
     private var filterBar: some View {
@@ -250,18 +313,22 @@ private struct BangumiIndexPage: View {
 private struct BangumiRankPage: View {
     @ObservedObject var model: BangumiViewModel
     let topInset: CGFloat
+    @Environment(\.openBangumi) private var openBangumi
 
     var body: some View {
-        BangumiPageScroll(topInset: topInset, onRefresh: { await model.loadRank() }) {
-            VStack(alignment: .leading, spacing: 12) {
-                BiliSegmentedPicker(items: [3, 7], title: { $0 == 3 ? "三日榜" : "周榜" }, selection: $model.rankDays)
-                    .padding(.horizontal, 16)
-                BangumiGrid(cards: model.rank, showsRank: true, skeletons: model.isLoadingRank && model.rank.isEmpty ? 9 : 0)
-                if let error = model.rankError, model.rank.isEmpty {
-                    BangumiMessage(text: error, retry: { Task { await model.loadRank() } })
-                }
-            }
-        }
+        BangumiCollection(
+            cards: model.rank,
+            showsRank: true,
+            topInset: topInset,
+            header: AnyView(BiliSegmentedPicker(items: [3, 7], title: { $0 == 3 ? "三日榜" : "周榜" }, selection: $model.rankDays)
+                .padding(.horizontal, 16)),
+            footer: model.rankError.flatMap { error in
+                model.rank.isEmpty ? AnyView(BangumiMessage(text: error, retry: { Task { await model.loadRank() } })) : nil
+            },
+            skeletonCount: model.isLoadingRank && model.rank.isEmpty ? 9 : 0,
+            onSelect: { openBangumi($0.seasonID) },
+            onRefresh: { await model.loadRank() })
+            .ignoresSafeArea(edges: .top)
     }
 }
 
@@ -390,32 +457,6 @@ struct BangumiPoster: View {
 }
 
 /// 海报网格：列数按宽度自适应（iPhone 3 列，iPad 更多）。
-struct BangumiGrid: View {
-    let cards: [BangumiCard]
-    var showsRank = false
-    var skeletons = 0
-    var onNearEnd: (() -> Void)?
-    @Environment(\.openBangumi) private var openBangumi
-
-    private let columns = [GridItem(.adaptive(minimum: 108, maximum: 190), spacing: 12, alignment: .top)]
-
-    var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-            ForEach(cards) { card in
-                BangumiPoster(card: card, showsRank: showsRank) { openBangumi(card.seasonID) }
-                    .onAppear { if card.id == cards.last?.id { onNearEnd?() } }
-            }
-            ForEach(0..<skeletons, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 6) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.12)).aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.12)).frame(height: 10)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-}
-
 struct BangumiMessage: View {
     let text: String
     var retry: (() -> Void)?

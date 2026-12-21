@@ -684,22 +684,21 @@ struct SearchScreen: View {
     }
 
     private var bangumiResultsScroll: some View {
-        ScrollView {
-            Color.clear.frame(height: (isPad ? 60 : 100) + SafeInsets.top)
-            if model.isLoadingBangumi && model.bangumi.isEmpty {
-                BangumiGrid(cards: [], skeletons: 9)
-            } else if let error = model.bangumiError, model.bangumi.isEmpty {
-                errorView(error) { Task { await model.retry(scope: .bangumi) } }
-            } else if model.hasLoadedBangumi, model.bangumi.isEmpty {
-                emptyResultView("没有找到与「\(model.activeQuery)」相关的番剧")
-            } else {
-                BangumiGrid(cards: model.bangumi, skeletons: model.isLoadingMoreBangumi ? 3 : 0,
-                            onNearEnd: { Task { await model.loadMoreBangumiIfNeeded() } })
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .ignoresSafeArea()
+        let loadingFirst = model.isLoadingBangumi && model.bangumi.isEmpty
+        let footer: AnyView? = {
+            guard model.bangumi.isEmpty, !loadingFirst else { return nil }
+            if let error = model.bangumiError { return AnyView(errorView(error) { Task { await model.retry(scope: .bangumi) } }) }
+            if model.hasLoadedBangumi { return AnyView(emptyResultView("没有找到与「\(model.activeQuery)」相关的番剧")) }
+            return nil
+        }()
+        return BangumiCollection(
+            cards: model.bangumi,
+            topInset: (isPad ? 60 : 100) + SafeInsets.top,
+            footer: footer,
+            skeletonCount: loadingFirst ? 9 : (model.isLoadingMoreBangumi ? 3 : 0),
+            onNearEnd: { Task { await model.loadMoreBangumiIfNeeded() } },
+            onSelect: { openBangumi($0.seasonID) })
+            .ignoresSafeArea()
     }
 
     private var liveResultsScroll: some View {
