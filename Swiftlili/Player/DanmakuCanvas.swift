@@ -123,6 +123,24 @@ final class DanmakuCanvasView: NSView {
 
     // MARK: 每个 tick
 
+    /// 点赞状态已经查到哪一段（视频时间起点）。
+    private var likeSyncedFrom = -1e9
+
+    /// 提前查接下来 30 秒弹幕的点赞状态，屏幕上的查到后原地重画。
+    private func syncLikes(at now: Double) {
+        guard let cid = controller?.cid, now < likeSyncedFrom || now > likeSyncedFrom + 20 else { return }
+        // 视频和弹幕刚加载时列表可能还是空的，有内容了才记下进度。
+        let ids = messages.filter { $0.time > now - 12 && $0.time < now + 30 }.map(\.id)
+        guard !messages.isEmpty else { return }
+        likeSyncedFrom = now                  // 这一段没有弹幕也记下，免得每帧重找
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            let changed = await DanmakuMarks.sync(ids: ids, cid: cid)
+            guard let self, !changed.isEmpty else { return }
+            self.items.filter { changed.contains($0.message.id) }.forEach(self.redraw)
+        }
+    }
+
     private func tick() {
         guard let controller, bounds.width > 10, bounds.height > 10,
               CACurrentMediaTime() - sizeChangedAt > 0.3 else { return }
@@ -134,6 +152,7 @@ final class DanmakuCanvasView: NSView {
         }
         if now < lastTime - 0.3 || now > lastTime + max(2, Double(controller.speed) * 1.5) { needsReset = true }
         if needsReset { rebuild(at: now) }
+        syncLikes(at: now)
 
         let playing = controller.isDanmakuAdvancing
         if playing {
@@ -168,6 +187,7 @@ final class DanmakuCanvasView: NSView {
 
     private func rebuild(at now: Double) {
         needsReset = false
+        likeSyncedFrom = -1e9
         removeAll()
         messages = DanmakuMarks.merged(source, cid: controller?.cid)
         nextIndex = firstIndex(after: now)

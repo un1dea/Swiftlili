@@ -149,6 +149,7 @@ final class DanmakuSession: ObservableObject {
                                  text: message, color: color, mode: mode, pool: 0, weight: 0, attr: 1)
         DanmakuMarks.addSent(own, cid: cid)
         merge([own])
+        if !DanmakuMode.isAdvanced(mode) { canvas.showNow(own) }
     }
 
     private func merge(_ new: [DanmakuMessage]) {

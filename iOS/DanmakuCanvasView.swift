@@ -58,6 +58,8 @@ final class DanmakuCanvasView: UIView {
     var specialMessages: [DanmakuMessage] = [] { didSet { special.setMessages(specialMessages) } }
     private var displayLink: CADisplayLink?
     private var nextIndex = 0
+    /// 点赞状态已经查到哪一段（视频时间起点）。
+    private var likeSyncedFrom = -1e9
     private var lastTime = 0.0
     private var needsReset = true
     private var lastSize: CGSize = .zero
@@ -124,14 +126,34 @@ final class DanmakuCanvasView: UIView {
         }
         lastTime = now
         place(at: now)
+        #if os(iOS)
+        syncLikes(at: now)
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         special.update(at: now, bounds: bounds)
         CATransaction.commit()
     }
 
+    #if os(iOS)
+    /// 提前查接下来 30 秒弹幕的点赞状态，屏幕上的查到后原地重画。
+    private func syncLikes(at now: Double) {
+        guard let cid, now < likeSyncedFrom || now > likeSyncedFrom + 20 else { return }
+        let ids = shown[firstIndex(after: now - Self.scrollDuration)..<firstIndex(after: now + 30)].map(\.id)
+        guard !shown.isEmpty else { return }
+        likeSyncedFrom = now                  // 这一段没有弹幕也记下，免得每帧重找
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            let changed = await DanmakuMarks.sync(ids: ids, cid: cid)
+            guard let self, !changed.isEmpty else { return }
+            self.items.filter { changed.contains($0.message.id) }.forEach(self.redraw)
+        }
+    }
+    #endif
+
     private func rebuild(at now: Double) {
         needsReset = false
+        likeSyncedFrom = -1e9
         shown = DanmakuMarks.merged(messages, cid: cid)
         closeBubble()
         special.clear()
@@ -153,6 +175,13 @@ final class DanmakuCanvasView: UIView {
 
     // MARK: 生成
 
+    /// 刚发出的弹幕：发送完成时视频时间已经越过它的时间点，按时间轮询不会再放它，这里直接放上屏幕。
+    func showNow(_ m: DanmakuMessage) {
+        guard isEnabled, bounds.width > 0 else { return }
+        // 滚动弹幕往前拨 1 秒：暂停着发送时也能立刻看到，不会停在画面右边外面。
+        spawn(m, at: currentTime() - (DanmakuMode.isScroll(m.mode) ? 1 : 0))
+    }
+
     private func spawn(_ m: DanmakuMessage, at time: Double) {
         let kind: Kind
         if DanmakuMode.isTop(m.mode) { kind = .top }
@@ -161,6 +190,7 @@ final class DanmakuCanvasView: UIView {
         else { return }
 
         let own = DanmakuMarks.isOwn(m, cid: cid)
+        if own, items.contains(where: { $0.message.id == m.id }) { return }
         let image = self.image(for: m, own: own)
         let size = image.size
         let duration = kind == .scroll ? Self.scrollDuration : Self.fixedDuration

@@ -18,6 +18,33 @@ public enum DanmakuMarks {
 
     public static func isLiked(_ id: UInt64) -> Bool { likedSet.contains(String(id)) }
 
+    /// 本次运行里在这里点过 / 取消过的：服务器统计有延迟，批量同步时不覆盖它们。
+    private static var touched: Set<UInt64> = []
+    private static var checked: [UInt64: Date] = [:]
+
+    /// 播放到之前批量查一遍自己点没点过（别的设备点的也能直接显示）。返回状态变了的弹幕 ID。
+    public static func sync(ids: [UInt64], cid: Int64) async -> Set<UInt64> {
+        guard csrf != nil else { return [] }
+        let now = Date()
+        let due = Array(ids.filter { isLikeable($0) && now.timeIntervalSince(checked[$0] ?? .distantPast) > 300 }.prefix(400))
+        due.forEach { checked[$0] = now }
+        var changed: Set<UInt64> = []
+        for start in stride(from: 0, to: due.count, by: 50) {
+            let batch = Array(due[start..<min(start + 50, due.count)])
+            guard let response = try? await APIClient.shared.send(DanmakuLikeStatsEndpoint(cid: cid, ids: batch)),
+                  response.code == 0, let data = response.data else {
+                due[start...].forEach { checked[$0] = nil }   // 失败的下次再查
+                break
+            }
+            for id in batch where !touched.contains(id) {
+                guard let item = data[String(id)] else { continue }
+                let mine = item.userLike == 1
+                if mine != isLiked(id) { setLiked(mine, id: id); changed.insert(id) }
+            }
+        }
+        return changed
+    }
+
     public static func setLiked(_ on: Bool, id: UInt64) {
         let key = String(id)
         guard on != likedSet.contains(key) else { return }
@@ -84,19 +111,23 @@ public enum DanmakuMarks {
     public static func like(_ on: Bool, id: UInt64, cid: Int64) async throws {
         guard let csrf else { throw APIError.server(code: -101, message: "请先登录") }
         let response = try await APIClient.shared.send(DanmakuLikeEndpoint(cid: cid, id: id, isLike: on, csrf: csrf))
-        // 65004 = 已经点过赞、65006 = 没点过赞：结果和想要的一致。
-        guard response.code == 0 || response.code == (on ? 65004 : 65006) else {
+        // 服务器说“重复点赞 / 已经点过”（取消时“没点过”）：结果和想要的一致，照样记下。
+        let alreadyDone = on
+            ? response.code == 65006 || response.message.contains("重复") || response.message.contains("已点赞") || response.message.contains("已经")
+            : response.code == 65004 || response.message.contains("重复") || response.message.contains("未")
+        guard response.code == 0 || alreadyDone else {
             throw APIError.server(code: response.code, message: response.message)
         }
+        touched.insert(id)
         setLiked(on, id: id)
     }
 
-    /// 点赞数和自己是否点过（以服务器为准，同步到本机记录）。
+    /// 点赞数和自己是否点过。服务器统计有延迟，只用它补记“点过”，不反过来抹掉本机记录。
     public static func stats(id: UInt64, cid: Int64) async -> (likes: Int, liked: Bool)? {
-        guard let response = try? await APIClient.shared.send(DanmakuLikeStatsEndpoint(cid: cid, id: id)),
+        guard let response = try? await APIClient.shared.send(DanmakuLikeStatsEndpoint(cid: cid, ids: [id])),
               response.code == 0, let item = response.data?[String(id)] else { return nil }
         let mine = item.userLike == 1
-        if csrf != nil { setLiked(mine, id: id) }
+        if mine { setLiked(true, id: id) }
         return (item.likes ?? 0, mine)
     }
 }
@@ -126,10 +157,10 @@ struct DanmakuLikeStatsResponse: Decodable, Sendable {
 
 struct DanmakuLikeStatsEndpoint: BiliEndpoint {
     typealias Response = DanmakuLikeStatsResponse
-    let cid: Int64, id: UInt64
+    let cid: Int64, ids: [UInt64]
     let host = "api.bilibili.com"
     let path = "/x/v2/dm/thumbup/stats"
-    var queryItems: [URLQueryItem] { [.init(name: "oid", value: String(cid)), .init(name: "ids", value: String(id))] }
+    var queryItems: [URLQueryItem] { [.init(name: "oid", value: String(cid)), .init(name: "ids", value: ids.map(String.init).joined(separator: ","))] }
 }
 
 public struct DanmakuSendResponse: Decodable, Sendable {
