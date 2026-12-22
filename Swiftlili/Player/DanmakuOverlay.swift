@@ -64,20 +64,11 @@ struct DanmakuOverlay: View {
     @ViewBuilder private func regularLayer(_ filtered: [DanmakuMessage]) -> some View {
         // 过滤是两种形式共同的上游；渲染默认交给自写的 `DanmakuCanvasOverlay`。
         if controller.danmakuEnabled, controller.flowingDanmaku {
-            Group {
-                if UserDefaults.standard.string(forKey: "DanmakuEngine") == "kit" {
-                    FlowingDanmakuKitOverlay(
-                        messages: filtered, controller: controller, isFullscreen: controller.isVideoFullscreen,
-                        filter: settings.danmakuFilter, fontScale: settings.danmakuFontScale, area: settings.danmakuArea)
-                        .opacity(settings.danmakuOpacity)
-                } else {
-                    // 透明度在画布里按条设置，气泡保持不透明。
-                    DanmakuCanvasOverlay(
-                        messages: filtered, controller: controller, isFullscreen: controller.isVideoFullscreen,
-                        filter: settings.danmakuFilter, fontScale: settings.danmakuFontScale, area: settings.danmakuArea,
-                        opacity: settings.danmakuOpacity)
-                }
-            }
+            // 透明度在画布里按条设置，气泡保持不透明。
+            DanmakuCanvasOverlay(
+                messages: filtered, controller: controller, isFullscreen: controller.isVideoFullscreen,
+                filter: settings.danmakuFilter, fontScale: settings.danmakuFontScale, area: settings.danmakuArea,
+                opacity: settings.danmakuOpacity)
             // 进出全屏时整个重建：字号和轨道立即生效，也不让旧图层跨过全屏切换。
             .id(controller.isVideoFullscreen)
             .clipped()

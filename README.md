@@ -232,7 +232,7 @@ xcodebuild \
 
 选择 **Swiftlili-tvOS** Scheme，在模拟器上可直接运行；装到 Apple TV 需按上文配置签名。
 
-项目不依赖额外的播放组件：播放使用系统的 AVFoundation。弹幕使用 Swift Package **DanmakuKit**，Xcode 首次打开时会自动拉取。
+项目不依赖额外的播放组件：播放使用系统的 AVFoundation。弹幕为项目自带实现，没有第三方依赖。
 
 ## 技术栈
 
@@ -243,7 +243,7 @@ xcodebuild \
 | iOS / iPadOS UI | SwiftUI + UIKit：`UICollectionView`（compositional + diffable）列表、自绘 `UIScrollView` 分页与标签轨道；iOS 26 `glassEffect`，低版本回退 `ultraThinMaterial` |
 | tvOS UI | UIKit：焦点引擎、`UICollectionView` |
 | 视频播放 | AVFoundation（`AVPlayer` + 本机 HLS 桥 `LocalHLSBridge`）；iOS 端支持画中画与 AirPlay |
-| 弹幕 | macOS：DanmakuKit（滚动 / 顶部 / 底部）+ Core Animation（高级弹幕）；iOS：时间驱动的 CALayer 弹幕层 |
+| 弹幕 | Core Animation 自研弹幕层（滚动 / 顶部 / 底部与高级弹幕） |
 | 数据来源 | 哔哩哔哩 Web API（含 WBI 签名、直播间 WebSocket） |
 | 共享层 | 本地 Swift Package `Packages/SwiftliliKit`：接口、登录、播放服务、模型、直播弹幕协议，各平台共用 |
 

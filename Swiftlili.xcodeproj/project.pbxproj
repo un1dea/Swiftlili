@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000050 /* DanmakuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000052 /* DanmakuKit */; };
 		A10000000000000000000060 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000062 /* SwiftliliKit */; };
 		A10000000000000000000075 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000076 /* SwiftliliKit */; };
 		B10000000000000000000001 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000002 /* SwiftliliKit */; };
@@ -60,7 +59,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000050 /* DanmakuKit in Frameworks */,
 				A10000000000000000000060 /* SwiftliliKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -128,7 +126,6 @@
 			);
 			name = Swiftlili;
 			packageProductDependencies = (
-				A10000000000000000000052 /* DanmakuKit */,
 				A10000000000000000000062 /* SwiftliliKit */,
 			);
 			productName = Swiftlili;
@@ -210,7 +207,6 @@
 			mainGroup = A10000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */,
 				A10000000000000000000061 /* XCLocalSwiftPackageReference "Packages/SwiftliliKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -547,23 +543,7 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/qyz777/DanmakuKit.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.6.0;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000052 /* DanmakuKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A10000000000000000000051 /* XCRemoteSwiftPackageReference "DanmakuKit" */;
-			productName = DanmakuKit;
-		};
 		A10000000000000000000062 /* SwiftliliKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SwiftliliKit;

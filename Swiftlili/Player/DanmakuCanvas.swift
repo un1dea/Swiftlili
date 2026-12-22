@@ -8,8 +8,6 @@ import SwiftliliKit
 /// 全屏安全上的约束（旧自绘引擎曾让整机卡死，原因未确认，改这里时不要破坏）：
 /// - **不改任何图层的 `speed` / `timeOffset` / `beginTime`**：暂停、变速都是逐条移除或重加动画；
 /// - 进出全屏整个视图重建（见 `DanmakuOverlay` 的 `.id`），尺寸连续变化时先清空，稳定后再摆放。
-///
-/// 出问题可以切回 DanmakuKit：`defaults write <bundle id> DanmakuEngine kit`。
 @MainActor
 final class DanmakuCanvasView: NSView {
     private enum Kind { case scroll, top, bottom }
