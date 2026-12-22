@@ -10,6 +10,9 @@ struct FeedScreen: View {
     var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
     /// 上层要往系统工具栏放按钮时（iPhone Duo 首页的搜索），保留导航栏。
     var showsNavigationBar = false
+    var home: VideoCollectionHome?
+    /// 下拉刷新时顺带刷新的东西。
+    var onExtraRefresh: (() async -> Void)?
     @Environment(\.openVideo) private var openVideo
 
     var body: some View {
@@ -20,8 +23,12 @@ struct FeedScreen: View {
             onNearEnd: { video in Task { await store.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
             onRetry: { Task { await store.retry() } },
-            onRefresh: { await store.refresh() },
-            onScrollIntent: onScrollIntent
+            onRefresh: {
+                await onExtraRefresh?()
+                await store.refresh()
+            },
+            onScrollIntent: onScrollIntent,
+            home: home
         )
         .ignoresSafeArea()
         .toolbar(showsNavigationBar ? .visible : .hidden, for: .navigationBar)

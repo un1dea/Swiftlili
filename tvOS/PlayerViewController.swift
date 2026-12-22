@@ -29,6 +29,9 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     private var relatedVideos: [Video] = []
     private let spinner = UIActivityIndicatorView(style: .large)
     private var proposalTask: Task<Void, Never>?
+    private var endObserver: AnyCancellable?
+    /// 在“即将播放”上点了取消：播完后不再自动切。
+    private var declinedNext = false
 
     init(video: Video, season: BangumiSeason? = nil) {
         self.video = video
@@ -216,6 +219,10 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                     resumeAt = point.seconds
                 }
                 guard current == generation else { return }
+                declinedNext = false
+                endObserver = NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in MainActor.assumeIsolated { self?.playNext(after: current) } }
                 player?.replaceCurrentItem(with: item)
                 selectDefaultSubtitle(in: item, subtitles: subtitles)
                 if let resumeAt, exact ? resumeAt > 0 : resumeAt > 5 && resumeAt < Double(detail.pages[index].duration) - 5 {
@@ -319,8 +326,19 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
             guard current == generation, !Task.isCancelled else { return }
             let proposal = AVContentProposal(contentTimeForTransition: CMTime(seconds: duration - 10, preferredTimescale: 600),
                                              title: next.title, previewImage: image)
-            proposal.automaticAcceptanceInterval = 10
             item.nextContentProposal = proposal
+        }
+    }
+
+    /// 播完自动切下一个。“即将播放”还在屏幕上时经由它接受，界面一起收掉。
+    /// 不用系统的 `automaticAcceptanceInterval`：它从播完才开始计时，自定义界面上又没有倒计时，看着像卡住。
+    private func playNext(after finished: Int) {
+        guard finished == generation, !declinedNext else { return }
+        if let proposal = contentProposalViewController, proposal.viewIfLoaded?.window != nil {
+            proposal.dismissContentProposal(for: .accept, animated: true, completion: nil)
+        } else {
+            canvas.isHidden = false
+            nextUp()?.play()
         }
     }
 
@@ -336,6 +354,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     }
 
     func playerViewController(_ controller: AVPlayerViewController, didReject proposal: AVContentProposal) {
+        declinedNext = true
         canvas.isHidden = false
     }
 
@@ -410,11 +429,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         let endpoint = HistoryHeartbeatEndpoint(
             aid: detail.aid, bvid: video.bvid, cid: detail.pages[pageIndex].cid, playedTime: Int(seconds),
             realTime: max(0, Int(Date().timeIntervalSince1970) - startTimestamp),
-            startTimestamp: startTimestamp, csrf: csrf,
-            episode: season.flatMap { season in
-                season.episodes.first { $0.bvid == video.bvid }
-                    .map { (epID: $0.epID, seasonID: season.seasonID, seasonType: season.type) }
-            })
+            startTimestamp: startTimestamp, csrf: csrf)
         HistoryReports.send(endpoint)
     }
 

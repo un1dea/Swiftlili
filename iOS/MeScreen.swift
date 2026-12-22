@@ -91,7 +91,11 @@ private final class MobileLibraryModel: ObservableObject {
     func videos(for tab: MeLibraryTab) -> [Video] {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-debugFakeUser") {   // DBGFAKE
-            return (0..<60).map { Video(id: "BVfake\($0)", title: "调试视频标题 \($0) 一二三四五六七八九十", creator: "UP主", views: "1万播放", published: "1小时前", duration: "10:00", thumbnailURL: nil, ownerID: nil) }
+            return (0..<60).map {
+                var v = Video(id: "BVfake\($0)", title: "调试视频标题 \($0) 一二三四五六七八九十", creator: "UP主", views: $0 % 2 == 0 ? ($0 % 6 == 4 ? "已看完" : "看到 02:15") : "1万播放", published: "1小时前", duration: "10:00", thumbnailURL: nil, ownerID: nil)
+                if $0 % 2 == 0 { v.watchedFraction = $0 % 6 == 4 ? 1 : [0.02, 0.4][$0 / 2 % 2] }   // 调试：带观看进度的卡片
+                return v
+            }
         }
         #endif
         switch tab {
@@ -255,7 +259,7 @@ private final class MobileLibraryModel: ObservableObject {
         guard resp.code == 0, let data = resp.data else {
             throw APIError.server(code: resp.code, message: resp.message)
         }
-        let mapped = data.list.compactMap { item -> Video? in
+        let mapped = await HistoryReports.resolvingEpisodes(data.list).compactMap { item -> Video? in
             // 直播记录：点开进直播间。
             if item.history.business == "live", let room = item.history.oid {
                 var live = Video(
@@ -349,6 +353,10 @@ private struct ProfileView: View {
     @State private var showLogoutConfirm = false
     @State private var showFollowings = false
     @State private var showEditProfile = false
+    @State private var showFans = false
+    @State private var showDynamics = false
+    @State private var nav: CurrentUserPayload?
+    @State private var stat: NavStatPayload?
 
     private var currentTab: MeLibraryTab {
         MeLibraryTab(rawValue: tabIndex) ?? .history
@@ -366,10 +374,13 @@ private struct ProfileView: View {
             )
             .ignoresSafeArea()
 
-            TopScrim(height: SafeInsets.top + 130)
+            TopBlurBar(height: SafeInsets.top + (UIDevice.current.userInterfaceIdiom == .pad ? 70 : 118) + ProfileStatsRow.height, solid: 0.8)
 
             VStack(spacing: 10) {
                 profileHeader
+                ProfileStatsRow(stat: stat, nav: nav,
+                                following: { showFollowings = true }, fans: { showFans = true }, dynamics: { showDynamics = true })
+                    .padding(.horizontal, 14)
                 if UIDevice.current.userInterfaceIdiom != .pad {
                     TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
                         .padding(.horizontal, 14)
@@ -381,12 +392,15 @@ private struct ProfileView: View {
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .task { await library.enter(currentTab, user: user) }
+        .task(id: user.id) { await loadStats() }
+        .sheet(isPresented: $showFans, onDismiss: { Task { await loadStats() } }) { FansScreen(mid: user.id) }
+        .sheet(isPresented: $showDynamics) { MyDynamicsScreen(mid: user.id) }
         .onChange(of: tabIndex) { next in
             if let tab = MeLibraryTab(rawValue: next) {
                 Task { await library.enter(tab, user: user) }
             }
         }
-        .sheet(isPresented: $showFollowings) { FollowingsScreen(mid: user.id) }
+        .sheet(isPresented: $showFollowings, onDismiss: { Task { await loadStats() } }) { FollowingsScreen(mid: user.id) }
         .sheet(isPresented: $showEditProfile) { EditProfileScreen().environmentObject(session) }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { session.logOut() }
@@ -423,7 +437,8 @@ private struct ProfileView: View {
             : (tab == .history ? AnyView(historyFilterStrip) : nil)
         return VideoCollection(
             videos: videos,
-            topInset: UIDevice.current.userInterfaceIdiom == .pad ? 60 + SafeInsets.top : (strip == nil ? 98 : Self.stripTopInset) + SafeInsets.top,
+            topInset: ProfileStatsRow.height + 10 + SafeInsets.top
+                + (UIDevice.current.userInterfaceIdiom == .pad ? 60 : (strip == nil ? 98 : Self.stripTopInset)),
             header: strip,
             headerHeight: strip == nil ? nil : Self.listHeaderHeight,
             footer: footer,
@@ -438,6 +453,14 @@ private struct ProfileView: View {
         .ignoresSafeArea()
     }
 
+    private func loadStats() async {
+        async let navResponse = try? APIClient.shared.send(CurrentUserEndpoint())
+        async let statResponse = try? APIClient.shared.send(NavStatEndpoint())
+        let (n, s) = await (navResponse, statResponse)
+        nav = n?.data ?? nav
+        stat = s?.data ?? stat
+    }
+
     private var profileHeader: some View {
         HStack(spacing: 12) {
             CachedImage(url: user.avatarURL, placeholder: Color.secondary.opacity(0.2))
@@ -449,10 +472,21 @@ private struct ProfileView: View {
                 .accessibilityAddTraits(.isButton)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(user.name)
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(user.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if let level = nav?.levelInfo?.currentLevel {
+                        Text("LV\(level)")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color(red: 0.95, green: 0.25, blue: 0.2), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .accessibilityLabel("等级 \(level)")
+                    }
+                }
                 // 会员：粉底胶囊（与 Mac 端一致）；普通用户仍是灰字。
+                HStack(spacing: 6) {
                 if user.isVIP {
                     Text(user.vipTitle)
                         .font(.caption2.weight(.semibold))
@@ -463,6 +497,8 @@ private struct ProfileView: View {
                     Text(user.vipTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                Text("UID \(String(user.id))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .contentShape(Rectangle())

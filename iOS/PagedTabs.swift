@@ -30,11 +30,13 @@ struct PagedTabs<First: View, Second: View>: View {
     @Binding var selection: Int
     let first: First
     let second: Second
+    var topInset: CGFloat = 0
     @StateObject private var progress: PagerProgress
 
-    init(titles: [String], selection: Binding<Int>, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
+    init(titles: [String], selection: Binding<Int>, topInset: CGFloat = 0, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
         self.titles = titles
         _selection = selection
+        self.topInset = topInset
         self.first = first()
         self.second = second()
         _progress = StateObject(wrappedValue: PagerProgress(CGFloat(selection.wrappedValue)))
@@ -44,9 +46,14 @@ struct PagedTabs<First: View, Second: View>: View {
         ZStack(alignment: .top) {
             PagerRepresentable(pages: [AnyView(first), AnyView(second)],
                                selection: $selection, progress: progress)
+            // 宽屏右栏的底色是 secondarySystemGroupedBackground。
+            AboveCapsule(capsuleTop: topInset + 8)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .frame(height: topInset + 8 + TabSwitcherView.height)
+                .allowsHitTesting(false)
             TabSwitcher(titles: titles, progress: progress) { selection = $0 }
                 .padding(.horizontal, 14)
-                .padding(.top, 8)
+                .padding(.top, topInset + 8)
         }
     }
 }
@@ -64,7 +71,6 @@ struct TabSwitcher: UIViewRepresentable {
     let titles: [String]
     let progress: PagerProgress
     let onSelect: (Int) -> Void
-
     func makeUIView(context: Context) -> TabSwitcherView {
         TabSwitcherView(titles: titles, progress: progress, onSelect: onSelect)
     }
@@ -453,16 +459,20 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
     let first: First
     let second: Second
     @StateObject private var state = PagerProgress()
+    /// 切换器滚进画面下方那一段时回调（用来收掉画面向下的微光）。
+    var onRaisedChange: (Bool) -> Void = { _ in }
 
     init(
         titles: [String],
         selection: Binding<Int>,
+        onRaisedChange: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder header: () -> Header,
         @ViewBuilder first: () -> First,
         @ViewBuilder second: () -> Second
     ) {
         self.titles = titles
         _selection = selection
+        self.onRaisedChange = onRaisedChange
         self.header = header()
         self.first = first()
         self.second = second()
@@ -474,9 +484,34 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
             selection: $selection,
             state: state,
             header: AnyView(header),
-            pages: [AnyView(first), AnyView(second)]
+            pages: [AnyView(first), AnyView(second)],
+            onRaisedChange: onRaisedChange
         )
         .onAppear { state.set(CGFloat(selection)) }
+    }
+}
+
+/// 切换器上方的底色形状：从顶部一直铺到胶囊的垂直中线，并沿胶囊上半圆弧挖开，
+/// 两个上角不会露出下面滚过的内容。`capsuleTop` 是胶囊顶边的 y，胶囊左右各缩进 `inset`。
+private struct AboveCapsule: Shape {
+    var capsuleTop: CGFloat
+    var inset: CGFloat = 14
+
+    func path(in rect: CGRect) -> Path {
+        let r = TabSwitcherView.height / 2, midY = capsuleTop + r
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: midY))
+        p.addLine(to: CGPoint(x: rect.maxX - inset, y: midY))
+        p.addArc(center: CGPoint(x: rect.maxX - inset - r, y: midY), radius: r,
+                 startAngle: .degrees(0), endAngle: .degrees(-90), clockwise: true)
+        p.addLine(to: CGPoint(x: rect.minX + inset + r, y: capsuleTop))
+        p.addArc(center: CGPoint(x: rect.minX + inset + r, y: midY), radius: r,
+                 startAngle: .degrees(-90), endAngle: .degrees(-180), clockwise: true)
+        p.addLine(to: CGPoint(x: rect.minX, y: midY))
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -491,6 +526,8 @@ struct StickyTabBarWrapper: View {
             .padding(.horizontal, 14)
             .padding(.top, 7 + topInset)
             .padding(.bottom, 7)
+            // 纯色底只铺切换器上方（含两个上角）；切换器后面和下方照常透出列表。
+            .background(AboveCapsule(capsuleTop: 7 + topInset).fill(Color(.systemBackground)))
     }
 }
 
@@ -520,10 +557,12 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     let state: PagerProgress
     let header: AnyView
     let pages: [AnyView]
+    var onRaisedChange: (Bool) -> Void = { _ in }
 
     func makeUIViewController(context: Context) -> StickyPagedTabsController {
         let vc = StickyPagedTabsController(state: state, pages: pages)
         vc.pinInset = pinInset
+        vc.onRaisedChange = onRaisedChange
         vc.onSelectTab = { index in
             if selection != index { selection = index }
         }
@@ -536,6 +575,7 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: StickyPagedTabsController, context: Context) {
         vc.pinInset = pinInset
+        vc.onRaisedChange = onRaisedChange
         vc.onSelectTab = { index in
             if selection != index { selection = index }
         }
@@ -581,7 +621,16 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     /// 吸顶后跟着滚动偏移走（始终贴在屏幕顶）。头部要继续滚到完全离开屏幕，所以滚动上限仍是 `headerHeight`。
     private var stickyY: CGFloat { max(max(headerHeight - pinInset, 0), outerScroll.contentOffset.y) }
 
+    var onRaisedChange: (Bool) -> Void = { _ in }
+    private var isRaised = false
+
     private func updateStickyFrames() {
+        // 微光向下照约 150pt：切换器进到这一段就算「升起」。
+        let raised = outerScroll.contentOffset.y > max(headerHeight - 150, 8)
+        if raised != isRaised {
+            isRaised = raised
+            DispatchQueue.main.async { [onRaisedChange] in onRaisedChange(raised) }
+        }
         let w = view.bounds.width
         tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
         pagerScroll.frame = CGRect(x: 0, y: stickyY, width: w, height: pagerScroll.bounds.height)

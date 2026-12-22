@@ -21,5 +21,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- iPhone ProMotion：没有它 CADisplayLink / 动画最高只有 60 帧（弹幕）。 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 </dict>
 </plist>

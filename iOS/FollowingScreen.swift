@@ -101,7 +101,7 @@ private struct FollowingHub: View {
                     .frame(width: 250)
                     .padding(.top, barHeight)
                 Divider().padding(.top, barHeight)
-                content(top: barHeight + (selectedUser == nil ? 0 : paneHeaderHeight))
+                content(top: barHeight + (selectedUser == nil ? 0 : paneHeaderHeight), wide: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
                         if let user = selectedUser { paneHeader(user).padding(.top, barHeight) }
@@ -221,7 +221,8 @@ private struct FollowingHub: View {
         let top = stripTop + stripHeight + (selectedUser == nil ? 0 : segmentedBlock)
         return ZStack(alignment: .top) {
             content(top: top)
-            TopBlurBar(height: top + 8)
+            // 「全部」时筛选条在动态流里，毛玻璃由动态页画在它下面（画在这一层会把筛选条一起糊住）。
+            if selection != .all { TopBlurBar(height: top + 8, solid: 0.8) }
             VStack(spacing: 8) {
                 userStrip
                 if selectedUser != nil {
@@ -279,12 +280,14 @@ private struct FollowingHub: View {
 
     // MARK: 内容
 
-    @ViewBuilder private func content(top: CGFloat) -> some View {
+    @ViewBuilder private func content(top: CGFloat, wide: Bool = false) -> some View {
         switch selection {
         case .none:
             if list.users.isEmpty { emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity) } else { Color.clear }
         case .all:
-            DynamicScreen(embeddedTop: top).id("all")
+            DynamicScreen(embeddedTop: top,
+                          backdrop: wide ? nil : AnyView(TopBlurBar(height: top + TabSwitcherView.height + 16, solid: 0.75)))
+                .id("all")
         case .user(let mid):
             if let model = videoModels[mid], let user = list.users.first(where: { $0.mid == mid }) {
                 PagerRepresentable(
@@ -346,28 +349,32 @@ private struct FollowingVideos: View {
 }
 
 
-/// 顶部头像条的背景：毛玻璃（内容从下面滚上来时被模糊），底边渐隐到透明，不留硬边。
+/// 顶部控件（头像条 / 标签切换器）的背景：毛玻璃，从上到下平滑地变透明。
 /// 原来只有一层渐变色，下面的卡片文字 / 封面直接透出来，和头像、名字叠在一起看不清。
-private struct TopBlurBar: View {
+struct TopBlurBar: View {
     var height: CGFloat
+    /// 从顶部起保持实色的比例。控件行靠下的页面（头像条、数据栏）要调大，否则内容会透到文字后面。
+    var solid: Double = 0.5
+
+    /// 实色段以下沿 S 形曲线淡出；色标取得密，才看不出分界。
+    private var fade: [Gradient.Stop] {
+        (0...24).map { i in
+            let t = Double(i) / 24
+            let x = min(max((t - solid) / (1 - solid), 0), 1)
+            return .init(color: .black.opacity(1 - x * x * x * (x * (x * 6 - 15) + 10)), location: t)
+        }
+    }
 
     var body: some View {
         Rectangle()
             .fill(.regularMaterial)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.82),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            )
+            .mask(LinearGradient(stops: fade, startPoint: .top, endPoint: .bottom))
             .overlay(Color(.systemBackground).opacity(0.25).mask(
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)))
             .frame(height: height)
             .frame(maxWidth: .infinity)
-            .ignoresSafeArea(edges: .top)
+            // 左右也铺出安全区：iPhone Duo 的系统状态栏 / 标签栏占右侧一列，背景不能在那里断开。
+            .ignoresSafeArea(edges: [.top, .horizontal])
             .allowsHitTesting(false)
     }
 }

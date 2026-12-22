@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 播放器的视觉规范（一处定义，播放器里所有控件 / 提示 / 状态共用）。
 ///
@@ -68,16 +69,48 @@ struct PlayerSpinner: View {
     }
 }
 
+/// 实时下载速度：每 0.5 秒取一次本机桥的累计字节数，按最近约 1 秒的增量算（与 Mac 端一致）。
+struct NetworkSpeedText: View {
+    @State private var samples: [(time: Date, bytes: Int64)] = []
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Text(label)
+            .font(.caption.weight(.medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.85))
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            .fixedSize()
+            .onAppear { sample(Date()) }
+            .onReceive(timer) { sample($0) }
+    }
+
+    private func sample(_ now: Date) {
+        samples.append((now, LocalHLSBridge.receivedBytes))
+        if samples.count > 3 { samples.removeFirst() }
+    }
+
+    private var label: String {
+        guard let first = samples.first, let last = samples.last,
+              last.time.timeIntervalSince(first.time) > 0.2 else { return "— KB/s" }
+        let rate = Double(last.bytes - first.bytes) / last.time.timeIntervalSince(first.time)
+        if rate >= 1_048_576 { return String(format: "%.1f MB/s", rate / 1_048_576) }
+        return String(format: "%.0f KB/s", rate / 1024)
+    }
+}
+
 /// 播放区域里的整块状态：加载中 / 出错 / 未开播，共用同一个版式（图标或转圈 + 一行说明 + 可选按钮）。
 struct PlayerStatusView: View {
     enum Kind { case loading(String?), message(symbol: String?, text: String, action: (title: String, run: () -> Void)?) }
     let kind: Kind
+    /// 加载时在转圈下面显示网速（仅点播；直播分片不经过本机桥，量不到）。
+    var showsSpeed = false
 
     var body: some View {
         VStack(spacing: 12) {
             switch kind {
             case .loading(let text):
                 PlayerSpinner(size: 34)
+                if showsSpeed { NetworkSpeedText() }
                 if let text { Text(text).font(.footnote).foregroundStyle(PlayerTheme.secondary) }
             case .message(let symbol, let text, let action):
                 if let symbol { Image(systemName: symbol).font(.system(size: 30, weight: .light)) }

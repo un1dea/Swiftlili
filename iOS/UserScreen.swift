@@ -189,6 +189,9 @@ struct UserScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
     @State private var confirmUnfollow = false
+    @StateObject private var edgeLink = ScrollEdgeLink()
+    @Environment(\.dismiss) private var dismiss
+    @State private var sideBar = SafeInsets.hasSideStatusBar
 
     init(mid: Int64) { _model = StateObject(wrappedValue: MobileUserModel(mid: mid)) }
 
@@ -201,6 +204,7 @@ struct UserScreen: View {
     var body: some View {
         VideoCollection(
             videos: model.videos,
+            edgeLink: edgeLink,
             topInset: barHeight,
             header: AnyView(headerCard),
             headerHeight: headerHeight,
@@ -212,11 +216,21 @@ struct UserScreen: View {
         )
         .ignoresSafeArea()
         .background(Color(.systemBackground))
-        // 其它页面都用 TopScrim 柔和地淡出顶部内容；这里原先是系统导航栏的硬边，头像滑到栏下面会被齐刷刷切掉。
-        .overlay(alignment: .top) { TopScrim(height: SafeInsets.top + 64) }
-        .navigationTitle(model.profile?.name ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        // 与首页同一套：iOS 26 用系统滚动边缘效果，低版本回退到毛玻璃渐变。
+        .overlay(alignment: .top) {
+            if #available(iOS 26.0, *) {
+                ScrollEdgeElement(link: edgeLink)
+                    .frame(height: barHeight + 8)
+                    .ignoresSafeArea(edges: [.top, .horizontal])
+                    .allowsHitTesting(false)
+            } else {
+                TopBlurBar(height: SafeInsets.top + 64)
+            }
+        }
+        // 返回按钮画在页面里，跟页面一起移动：系统导航栏的那个在真机上刚开始侧滑返回时会瞬移到屏幕边缘。
+        // 不放导航标题，昵称就在下面的资料卡里。iPhone Duo 侧边状态栏时仍交给系统工具栏。
+        .overlay(alignment: .topLeading) { if !sideBar { backButton } }
+        .duoSystemBack($sideBar) { dismiss() }
         .task { await model.start() }
         .confirmationDialog("确定不再关注 \(model.profile?.name ?? "TA") 吗？", isPresented: $confirmUnfollow, titleVisibility: .visible) {
             Button("取消关注", role: .destructive) { Task { await model.toggleFollow() } }
@@ -225,6 +239,21 @@ struct UserScreen: View {
         .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("好") {}
         }
+    }
+
+    private var backButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .modifier(FloatingGlassCircle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 16)
+        .padding(.top, SafeInsets.top)
+        .ignoresSafeArea(edges: .top)
+        .accessibilityLabel("返回")
     }
 
     /// 资料卡高度固定（不让列表按"估算高度"自适应）。

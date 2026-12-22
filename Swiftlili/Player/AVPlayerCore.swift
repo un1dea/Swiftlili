@@ -42,6 +42,11 @@ final class AVPlayerCore {
     let surface = AVPlayerSurfaceView()
     private let player = AVPlayer()
 
+    /// 给弹幕用的连续时间和实际状态（`onTimeChange` 只有 10Hz；缓冲时 `timeControlStatus` 不是 playing）。
+    var preciseTime: Double { player.currentTime().seconds }
+    var isAdvancing: Bool { player.timeControlStatus == .playing }
+    var actualRate: Float { player.rate }
+
     // MARK: 画中画（系统 AVPictureInPictureController，用户点按钮才进入，不自动触发）
 
     private var pip: AVPictureInPictureController?

@@ -114,6 +114,9 @@ struct DetailRoot: View {
         case .dynamic:
             if let mid = appState.user?.id { FollowingsView(mid: mid) }
             else { PlaceholderFeatureView(destination: .following) }
+        case .fans:
+            if let mid = appState.user?.id { FansView(mid: mid).id(mid) }
+            else { PlaceholderFeatureView(destination: .fans) }
         case .live: LiveView()
         case .bangumi: BangumiView()
         case .bangumiDetail:

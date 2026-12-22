@@ -155,7 +155,7 @@ struct PopularLiveScreen: View {
             )
             .ignoresSafeArea()
 
-            TopScrim(height: SafeInsets.top + 64)
+            TopBlurBar(height: SafeInsets.barTop(height: TabSwitcherView.height) + TabSwitcherView.height + 16)
 
             if UIDevice.current.userInterfaceIdiom == .pad {
                 // iPad（`toolbars.md`）：与侧栏按钮同一中线的工具栏式一行——左标题、右定宽分段。

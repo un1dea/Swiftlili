@@ -608,6 +608,8 @@ struct VideoScreen: View {
     private static let sidePaneMinWidth: CGFloat = 900
 
     @State private var safeTop: CGFloat = 0
+    /// 竖排时切换器已滚到画面下方：向下的微光会染在它和列表上，收掉。
+    @State private var tabsRaised = false
     @Environment(\.openVideo) private var openVideo
     @State private var safeBottom: CGFloat = 0
     @State private var safeRight: CGFloat = 0
@@ -654,8 +656,9 @@ struct VideoScreen: View {
                         ScrollView { infoBlock.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
                             .frame(width: pw, height: belowH)
                             .offset(y: top + ph)
-                        (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom)) : AnyView(pagedTabs()))
-                        .padding(.top, safeTop)
+                        // Duo 的状态栏在右侧，右栏顶部不留安全区；iPad 只让切换器让开状态栏，毛玻璃一直顶到屏幕顶。
+                        (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom).padding(.top, duo ? 0 : safeTop))
+                                               : AnyView(pagedTabs(topInset: duo ? 0 : safeTop)))
                         .padding(.trailing, right)
                         // 内容（番剧的评论列表）自身高度可能超过 H：不钉住顶部的话会被居中、上下各溢出一截，标题和首条评论就顶出屏幕。
                         .frame(width: paneW, height: H, alignment: .top)
@@ -685,7 +688,8 @@ struct VideoScreen: View {
 
                 // 微光：画面像光源一样向上（状态栏）和向下（标题区）晕开、逐渐消失。盖在详情上、压在播放器下。
                 if let playback = model.playback, !full, !model.isAudioOnly {
-                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph)
+                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph,
+                                showsSpill: side || model.seasonID != nil || !tabsRaised)
                 }
 
                 // 播放器：位置和大小随全屏变化（动画）。
@@ -967,13 +971,13 @@ struct VideoScreen: View {
     }
 
     /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动，顶部液态玻璃切换器悬浮在内容上方。
-    private func pagedTabs() -> some View {
+    private func pagedTabs(topInset: CGFloat) -> some View {
         let bottomInset: CGFloat = safeBottom
         let openVideo = openVideo
-        return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
+        return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, topInset: topInset) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 50)
+                    Color.clear.frame(height: 50 + topInset)
                     RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
                                 failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
                                 open: openVideo)
@@ -983,7 +987,7 @@ struct VideoScreen: View {
             .tint(Color("AccentColor"))
         } second: {
             ScrollView {
-                Color.clear.frame(height: 50)
+                Color.clear.frame(height: 50 + topInset)
                 Group {
                     if let aid = model.detail?.aid {
                         CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
@@ -1001,7 +1005,7 @@ struct VideoScreen: View {
     private var stickyPagedTabs: some View {
         let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
         let openVideo = openVideo
-        return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex) {
+        return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, onRaisedChange: { tabsRaised = $0 }) {
             infoBlock
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
@@ -1065,7 +1069,7 @@ struct VideoScreen: View {
                     ForEach(model.qualities) { Text($0.title).tag($0.qn) }
                 }
             } label: {
-                Text(short).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                Text(short).font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
                     .padding(.horizontal, 6).frame(minWidth: 42, minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("清晰度")
@@ -1083,7 +1087,7 @@ struct VideoScreen: View {
             }
             // 播放器一旦存在，加载 / 缓冲就由播放器自己的控制层表现（占用播放按钮的位置），这里不再叠第二个指示。
             if model.playback == nil, model.errorMessage == nil {
-                PlayerStatusView(kind: .loading(model.isPreparing ? "正在准备播放…" : "正在加载…"))
+                PlayerStatusView(kind: .loading(model.isPreparing ? "正在准备播放…" : "正在加载…"), showsSpeed: true)
             }
             if let message = model.errorMessage {
                 failureView(message)
@@ -1203,10 +1207,10 @@ struct DanmakuControls: View {
             // 关闭时变淡并加一道斜杠。
             ZStack {
                 Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 19, height: 19)
+                    .frame(width: 23, height: 23)
                     .opacity(danmaku.isEnabled ? 1 : 0.55)
                 if !danmaku.isEnabled {
-                    Capsule().frame(width: 2, height: 21).rotationEffect(.degrees(45))
+                    Capsule().frame(width: 2, height: 25).rotationEffect(.degrees(45))
                 }
             }
             .frame(width: 40, height: 44).contentShape(Rectangle())
@@ -1224,8 +1228,8 @@ struct DanmakuControls: View {
             } label: {
                 // 「弹」字加小齿轮：弹幕的设置，不是通用设置。
                 ZStack(alignment: .bottomTrailing) {
-                    Text("弹").font(.system(size: 16, weight: .semibold)).padding(.trailing, 4).padding(.bottom, 2)
-                    Image(systemName: "gearshape.fill").font(.system(size: 9, weight: .bold))
+                    Text("弹").font(.system(size: 19, weight: .semibold)).padding(.trailing, 4).padding(.bottom, 2)
+                    Image(systemName: "gearshape.fill").font(.system(size: 10, weight: .bold))
                 }
                 .frame(width: 40, height: 44).contentShape(Rectangle())
             }
@@ -1233,7 +1237,7 @@ struct DanmakuControls: View {
 
             if let onCompose {
                 Button(action: onCompose) {
-                    Image(systemName: "square.and.pencil").font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "square.and.pencil").font(.system(size: 20, weight: .semibold))
                         .offset(y: -1)
                         .frame(width: 40, height: 44).contentShape(Rectangle())
                 }
@@ -1778,6 +1782,7 @@ struct CrossfadingImage: UIViewRepresentable {
 private struct AmbientGlow: View {
     @ObservedObject var playback: PlaybackState
     let width: CGFloat, top: CGFloat, playerHeight: CGFloat
+    var showsSpill = true
     @Environment(\.colorScheme) private var scheme
 
     /// 向下照进详情区的距离。
@@ -1800,7 +1805,8 @@ private struct AmbientGlow: View {
                                                  .init(color: .black.opacity(0.45), location: 0.35),
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
-                    .opacity(scheme == .dark ? 0.55 : 0.32)
+                    .opacity(showsSpill ? (scheme == .dark ? 0.55 : 0.32) : 0)
+                    .animation(.easeInOut(duration: 0.25), value: showsSpill)
                     .offset(y: top + playerHeight)
             }
         }

@@ -497,7 +497,15 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         items[.account] = account
     }
 
-    @objc private func searchFieldAction() { submitSearch() }
+    @objc private func searchFieldAction() {
+        // 点叉号清除时也会走到这里，且不一定先有 `controlTextDidChange`：模型里还是旧词，直接提交就会把旧词再搜一遍。
+        appState.searchText = searchField.stringValue
+        guard !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            suggestions.textChanged()
+            return
+        }
+        submitSearch()
+    }
 
     // 搜索框文字 → 模型 → 联想
     func controlTextDidChange(_ obj: Notification) {
@@ -574,6 +582,17 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             logOut: { [weak self] in
                 self?.accountPopover.performClose(nil)
                 self?.logOut()
+            },
+            open: { [weak self] destination in
+                guard let self else { return }
+                self.accountPopover.performClose(nil)
+                // 「动态」= 个人中心里的动态标签页。
+                if destination == .dynamic {
+                    UserViewModel.model(for: user.id).tab = .dynamics
+                    self.appState.push(.profile)
+                } else {
+                    self.appState.push(destination)
+                }
             }))
         accountPopover.show(relativeTo: accountButton.bounds, of: accountButton, preferredEdge: .minY)
     }

@@ -23,6 +23,8 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .me: "SidebarProfile"
         }
     }
+    /// 选中态的实心版本（`icon` 是线框）：标签栏 / 侧栏选中时换成它，高亮更明确，和系统自带的 .fill 符号一致。
+    var iconFill: String { icon + "Fill" }
 }
 
 /// 外壳：iPhone（紧凑宽度）用底部标签栏；iPad（常规宽度）用侧栏 + 详情，
@@ -69,7 +71,7 @@ struct RootView: View {
                 // 「关注」= 原来的动态页 + 关注页：iPhone 是顶部头像条，iPad 是左右分栏。
                 ForEach(AppSection.allCases) { section in
                     SectionScreen(section: section)
-                        .tabItem { Label(section.title, image: section.icon) }
+                        .tabItem { Label(section.title, image: selection == section ? section.iconFill : section.icon) }
                         .tag(section)
                 }
             }
@@ -164,7 +166,7 @@ struct PadRoot: View {
                             if portrait { setVisibilityProgrammatically(.detailOnly) }     // 竖屏下选完栏目就把浮着的侧栏收回去
                         }
                     )) { section in
-                        Label(section.title, image: section.icon).tag(section)
+                        Label(section.title, image: selection == section ? section.iconFill : section.icon).tag(section)
                     }
                     .navigationBarTitleDisplayMode(.inline)
                     // 侧栏只有四个短菜单项：收窄到够用即可，把宽度还给内容。
@@ -528,6 +530,10 @@ struct HomeScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.padDetailLeading) private var detailLeading
     @StateObject private var model = SearchModel()
+    @StateObject private var history = HomeHistory()
+    @StateObject private var edgeLink = ScrollEdgeLink()
+    @EnvironmentObject private var session: SessionModel
+    @Environment(\.switchSection) private var switchSection
     @State private var text = ""
     @State private var isSearching = false
     /// 列表向下滚动时搜索框缩成只剩图标的圆钮；点它 / 快速上滑 / 回到顶部再展开。
@@ -540,6 +546,9 @@ struct HomeScreen: View {
 
     var body: some View {
         searchLayer
+        // 每次回到首页 / 登录状态变化都更新「继续观看」。
+        .task(id: session.user?.id) { await history.load(loggedIn: session.user != nil) }
+        .onAppear { Task { await history.load(loggedIn: session.user != nil) } }
         .animation(.easeOut(duration: 0.22), value: isSearching)
         // iPhone Duo 状态栏在侧边时，右侧系统竖栏里多给一个搜索入口；顶部搜索框照常保留。
         .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
@@ -594,10 +603,20 @@ struct HomeScreen: View {
                                guard !isPad else { return }
                                let target = (intent == .collapse)
                                guard !isSearching, isCollapsed != target else { return }
-                               withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { isCollapsed = target }
+                               withAnimation(Self.barSpring(collapsing: target)) { isCollapsed = target }
                            },
-                           showsNavigationBar: sideBar)
-                TopScrim(height: SafeInsets.top + 68)
+                           showsNavigationBar: sideBar,
+                           home: VideoCollectionHome(continueWatching: history.videos, onShowHistory: { switchSection(.me) }, edgeLink: edgeLink),
+                           onExtraRefresh: { await history.load(loggedIn: session.user != nil) })
+                if #available(iOS 26.0, *) {
+                    ScrollEdgeElement(link: edgeLink)
+                        .frame(height: SafeInsets.top + 60)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                } else {
+                    TopScrim(height: SafeInsets.top + 68)
+                }
 
                 ZStack(alignment: .top) {
                     // iPad：点面板外收起；iPhone：面板本身盖住下面，这里只负责压暗。
@@ -646,6 +665,11 @@ struct HomeScreen: View {
 
     // MARK: 搜索框
 
+    /// 收起 / 展开的弹簧：展开时明显过冲再回落；收起时过冲小一些，否则 44pt 的圆钮会被挤扁。
+    private static func barSpring(collapsing: Bool) -> Animation {
+        collapsing ? .spring(response: 0.38, dampingFraction: 0.72) : .spring(response: 0.46, dampingFraction: 0.62)
+    }
+
     private func searchBar(width: CGFloat, fixedWidth: Bool) -> some View {
         let collapsed = isCollapsed && !isSearching && !isPad
         return HStack(spacing: 10) {
@@ -676,7 +700,7 @@ struct HomeScreen: View {
             .contentShape(Capsule())
             .onTapGesture {
                 if isCollapsed {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { isCollapsed = false }
+                    withAnimation(Self.barSpring(collapsing: false)) { isCollapsed = false }
                 }
                 beginSearching()
             }

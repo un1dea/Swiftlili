@@ -146,6 +146,14 @@ final class PlaybackController: NSObject, ObservableObject {
     /// （`core.surface`），而 Swift 不允许在 `init` 里先于 `self`
     /// 使用实例属性 —— 用 static 是最干净的绕法，且天然只有一个 core。
     static let core = AVPlayerCore()
+
+    /// 弹幕时间轴。跳转刚发起时播放器还停在旧位置，这时以已经更新的 `timeSeconds` 为准。
+    var danmakuTime: Double {
+        let precise = Self.core.preciseTime
+        return precise.isFinite && abs(precise - timeSeconds) < 1 ? precise : timeSeconds
+    }
+    var isDanmakuAdvancing: Bool { isPlaying && Self.core.isAdvancing }
+    var danmakuRate: Float { Self.core.actualRate }
     private lazy var systemNowPlaying = SystemNowPlaying(controller: self)
 
     private var aid: Int64?
@@ -511,8 +519,8 @@ final class PlaybackController: NSObject, ObservableObject {
             throw APIError.server(code: response.code, message: response.message)
         }
 
-        ownDanmaku = DanmakuMessage(
-            id: UInt64(Date().timeIntervalSince1970 * 1_000_000),
+        let own = DanmakuMessage(
+            id: response.dmid ?? UInt64(Date().timeIntervalSince1970 * 1_000_000),
             time: playbackTime,
             text: message,
             color: 0xFFFFFF,
@@ -521,6 +529,8 @@ final class PlaybackController: NSObject, ObservableObject {
             weight: 0,
             attr: 1
         )
+        DanmakuMarks.addSent(own, cid: cid)
+        ownDanmaku = own
         danmakuEnabled = true
         await DanmakuService.shared.invalidate(cid: cid, at: playbackTime)
     }

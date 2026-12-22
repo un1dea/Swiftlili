@@ -25,6 +25,8 @@ struct PlayerLoadingOverlay: View {
     let message: String
     /// 已经起播过：这是一次跳转，而不是首次加载。
     var isSeek = false
+    /// 直播分片由 AVPlayer 直连 CDN、不经过本机桥，量不到，就不显示。
+    var showsSpeed = true
     @State private var visible = false
 
     var body: some View {
@@ -33,15 +35,23 @@ struct PlayerLoadingOverlay: View {
             if isSeek { Color.clear } else { Color.black.opacity(0.22) }
             Group {
                 if isSeek {
-                    ProgressView()
-                        .controlSize(.regular)
-                        .frame(width: 44, height: 44)
-                        .modifier(PlayerGlass(shape: Circle(), interactive: false))
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.regular)
+                            .frame(width: 44, height: 44)
+                            .modifier(PlayerGlass(shape: Circle(), interactive: false))
+                        if showsSpeed {
+                            NetworkSpeedText()
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .playerHUDSurface()
+                        }
+                    }
                 } else {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
                         Text(message)
                             .font(.system(size: 13, weight: .medium))
+                        if showsSpeed { NetworkSpeedText() }
                     }
                     .padding(.horizontal, 16).padding(.vertical, 11)
                     .playerHUDSurface()
@@ -64,6 +74,34 @@ struct PlayerLoadingOverlay: View {
     }
 }
 
+
+/// 实时下载速度：每 0.5 秒取一次本机桥的累计字节数，按最近约 1 秒的增量算。
+private struct NetworkSpeedText: View {
+    @State private var samples: [(time: Date, bytes: Int64)] = []
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.7))
+            .frame(minWidth: 64)
+            .onAppear { sample(Date()) }
+            .onReceive(timer) { sample($0) }
+    }
+
+    private func sample(_ now: Date) {
+        samples.append((now, LocalHLSBridge.receivedBytes))
+        if samples.count > 3 { samples.removeFirst() }
+    }
+
+    private var label: String {
+        guard let first = samples.first, let last = samples.last,
+              last.time.timeIntervalSince(first.time) > 0.2 else { return "— KB/s" }
+        let rate = Double(last.bytes - first.bytes) / last.time.timeIntervalSince(first.time)
+        if rate >= 1_048_576 { return String(format: "%.1f MB/s", rate / 1_048_576) }
+        return String(format: "%.0f KB/s", rate / 1024)
+    }
+}
 
 /// 承载画面画布的 AppKit 宿主视图。
 ///
@@ -598,7 +636,7 @@ struct PlayerStage: View, Equatable {
                     // Keep VLC, danmaku and controls in a stable ZStack. On
                     // SwiftUI 3 replacing this subtree with a scaled transition
                     // can briefly place the black AppKit surface at (0, 0).
-                    PlayerLoadingOverlay(message: controller.videoLoadingMessage, isSeek: controller.hasStartedPlayback)
+                    PlayerLoadingOverlay(message: controller.videoLoadingMessage, isSeek: controller.hasStartedPlayback, showsSpeed: !controller.isLive)
                         .transition(.opacity)
                         // 初始加载时遮罩吃掉点击没问题；seek 期间必须放行，
                         // 否则下层控件照样点不到。
@@ -869,7 +907,7 @@ struct UpNextPromptView: View {
             }
         }
         .padding(12)
-        .modifier(PlayerGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false))
+        .modifier(PlayerGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false, cornerRadius: 16))
         .environment(\.colorScheme, .dark)
     }
 }

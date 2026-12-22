@@ -588,7 +588,7 @@ struct DanmakuSettingsPopover: View {
         // 控制条是深色的，弹层是独立窗口：按应用实际外观显示，别继承深色覆盖。
         // 和控制条按钮、菜单一样：始终深色玻璃 + 浅色字。
         .background(DarkPopoverWindow())
-        .background(Color.black.opacity(0.42))
+        .modifier(PopupBackdrop())
         .environment(\.colorScheme, .dark)
     }
 

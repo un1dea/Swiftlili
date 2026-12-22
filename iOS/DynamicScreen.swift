@@ -177,7 +177,10 @@ struct DynamicScreen: View {
     /// 值 = 内容要让出的顶部高度。nil = 独占整页（原来的动态页）。
     private let embeddedTop: CGFloat?
 
-    init(hostMid: Int64? = nil, embeddedTop: CGFloat? = nil) {
+    /// 嵌入时外层给的顶部背景：要垫在筛选条下面、动态流上面，只能画在这一层。
+    private let backdrop: AnyView?
+    init(hostMid: Int64? = nil, embeddedTop: CGFloat? = nil, backdrop: AnyView? = nil) {
+        self.backdrop = backdrop
         _model = StateObject(wrappedValue: MobileDynamicModel(hostMid: hostMid))
         self.embeddedTop = embeddedTop
     }
@@ -259,6 +262,7 @@ struct DynamicScreen: View {
 
             if let embeddedTop {
                 // 嵌入：只有「全部 / 视频」筛选条（某位 UP 主自己的动态不分类），紧贴在上方页头下面。
+                backdrop
                 if model.hostMid == nil {
                     TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
                         .frame(maxWidth: isPad ? 200 : .infinity)

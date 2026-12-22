@@ -206,6 +206,37 @@ public struct FollowingsEndpoint: BiliEndpoint {
     public init(mid: Int64, page: Int) { self.mid = mid; self.page = page }
 }
 
+/// 自己的粉丝列表（按关注时间倒序）。
+public struct FansEndpoint: BiliEndpoint {
+    public typealias Response = BiliEnvelope<FansPayload>
+    public let mid: Int64
+    public let page: Int
+    public let host = "api.bilibili.com"
+    public let path = "/x/relation/fans"
+    public var queryItems: [URLQueryItem] {
+        [.init(name: "vmid", value: String(mid)), .init(name: "pn", value: String(page)),
+         .init(name: "ps", value: "50"), .init(name: "order", value: "desc")]
+    }
+    public init(mid: Int64, page: Int) { self.mid = mid; self.page = page }
+}
+
+public struct FansPayload: Decodable, Sendable {
+    public let list: [FanUser]
+    public let total: Int
+}
+
+public struct FanUser: Decodable, Sendable, Identifiable {
+    public struct VIP: Decodable, Sendable { public let vipStatus: Int? }
+    public let mid: Int64
+    public let uname: String
+    public let face: String
+    public let sign: String
+    /// 我与 TA 的关系：0 未关注，2 已关注，6 互相关注。
+    public let attribute: Int?
+    public let vip: VIP?
+    public var id: Int64 { mid }
+}
+
 public struct UserProfile: Decodable, Sendable {
     /// 官方认证信息。`role` 0 = 无认证，1/2/… = 个人/机构认证，`title` 是认证头衔。
     public struct Official: Decodable, Sendable {

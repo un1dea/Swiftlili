@@ -88,16 +88,11 @@ struct PlayerGestureLayer: View {
     @ObservedObject var playback: PlaybackState
     var allowsSeek = true
     private enum Axis { case seek, brightness, volume }
-    /// 状态条淡入需要的时间。
-    private static let hudLeadIn: TimeInterval = 0.22
-
     @State private var axis: Axis?
     @State private var baseValue: Double = 0
     @State private var baseTime: Double = 0
     /// 方向锁定那一刻的位移：之后的调节量从这里起算。否则起手的 2pt 判定距离会被一次性算进去，第一下就跳一大截。
     @State private var anchor: CGSize = .zero
-    /// 亮度 / 音量：状态条出现之前（这个时刻之前）的手指移动一律不算，以状态条出现的那一刻为起点。
-    @State private var armAt = Date.distantPast
     @State private var scrubHaptics = ScrubHaptics()
     @State private var levelHaptics = ScrubHaptics(step: 1.0 / 16)
 
@@ -107,7 +102,9 @@ struct PlayerGestureLayer: View {
                 .contentShape(Rectangle())
                 // 双击：左 1/3 快退 10 秒，右 1/3 快进 10 秒，中间暂停 / 播放。双击放在单击前面：双击时不会先触发单击的显隐。
                 .gesture(SpatialTapGesture(count: 2).onEnded { doubleTap(at: $0.location.x, width: geo.size.width) })
-                .onTapGesture { playback.toggleControls() }
+                .onTapGesture(coordinateSpace: .global) { point in
+                    if !DanmakuCanvasView.handleTap(at: point) { playback.toggleControls() }
+                }
                 .background(PlayerTouchRecognizers(
                     onBoost: { if allowsSeek { playback.setBoost($0) } },
                     onPinch: { playback.isFullscreen = $0 }))
@@ -150,32 +147,24 @@ struct PlayerGestureLayer: View {
             let dx = rawDX, dy = rawDY
             // 起手方向定性：偏横向 → 进度；偏竖向 → 看起点在左半还是右半。屏幕最左 24pt 留给系统的边缘返回手势。
             guard value.startLocation.x > 24 else { return }
-            if abs(dx) > abs(dy) * 1.2 {
+            if abs(dx) > abs(dy) {
                 guard allowsSeek else { return }
                 axis = .seek
                 baseTime = playback.currentTime
                 playback.beginScrub()
                 scrubHaptics.begin(at: baseTime)
-            } else if abs(dy) > abs(dx) * 1.2 {
+            } else if abs(dy) > abs(dx) {
                 if value.startLocation.x < size.width / 2 {
                     axis = .brightness
                     baseValue = Double(UIScreen.main.brightness)
-                    armAt = Date().addingTimeInterval(Self.hudLeadIn)
                     levelHaptics.begin(at: baseValue)
                 } else {
                     axis = .volume
                     baseValue = SystemVolume.current
-                    armAt = Date().addingTimeInterval(Self.hudLeadIn)
                     levelHaptics.begin(at: baseValue)
                 }
             } else { return }
             anchor = CGSize(width: rawDX, height: rawDY)
-        }
-        // 状态条还在出现的过程中：只显示当前值，手指走多远都不算，并且不断把起点挪到当前位置。
-        if (axis == .brightness || axis == .volume), Date() < armAt {
-            anchor = CGSize(width: rawDX, height: rawDY)
-            playback.hud = PlayerHUD(kind: axis == .brightness ? .brightness(baseValue) : .volume(baseValue))
-            return
         }
         let dx = rawDX - anchor.width, dy = rawDY - anchor.height
         switch axis {

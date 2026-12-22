@@ -10,21 +10,65 @@ enum PlayerChrome {
                                           startPoint: .top, endPoint: .bottom)
 }
 
-/// 玻璃面：支持液态玻璃就用液态玻璃，否则降级为毛玻璃。
+/// 玻璃面：支持液态玻璃就用液态玻璃，否则降级为纯毛玻璃。
+/// `cornerRadius` 只给降级路径用：nil = 完全圆角（圆 / 胶囊），否则是圆角矩形的半径。
 struct PlayerGlass<S: InsettableShape>: ViewModifier {
     let shape: S
     var interactive = true
+    var cornerRadius: CGFloat?
+    /// 固定的底色：液态玻璃默认跟随系统外观和下面画面的明暗变化，传了它就始终是深色。
+    var tint: Color?
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+            content.glassEffect(interactive ? .regular.tint(tint).interactive() : .regular.tint(tint), in: shape)
         } else {
+            // 纯毛玻璃：没有额外填充、没有投影（投影透过半透明面会在边缘内侧形成脏边）。
+            // 用 AppKit 的 NSVisualEffectView 并以 maskImage 裁出圆角——SwiftUI 的 Material 在 macOS 12 上
+            // 对形状裁剪不稳，边缘会出锯齿 / 露出矩形。
             content
-                .background(shape.fill(.ultraThinMaterial))
-                .background(shape.fill(Color.black.opacity(0.18)))
-                .overlay(shape.strokeBorder(PlayerChrome.highlight, lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.25), radius: 7, y: 3)
+                .background(FrostedGlass(cornerRadius: cornerRadius))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+        }
+    }
+}
+
+/// 毛玻璃背景（macOS 26 以下）。圆角由 `maskImage` 在 AppKit 里裁，尺寸变化时重建。
+private struct FrostedGlass: NSViewRepresentable {
+    var cornerRadius: CGFloat?
+
+    func makeNSView(context: Context) -> FrostedView {
+        let v = FrostedView()
+        v.material = .hudWindow
+        v.blendingMode = .withinWindow
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        v.cornerRadius = cornerRadius
+        return v
+    }
+
+    func updateNSView(_ v: FrostedView, context: Context) {
+        if v.cornerRadius != cornerRadius { v.cornerRadius = cornerRadius; v.needsLayout = true }
+    }
+
+    final class FrostedView: NSVisualEffectView {
+        var cornerRadius: CGFloat?
+        private var maskedSize: CGSize = .zero
+        private var maskedRadius: CGFloat = -1
+
+        override func layout() {
+            super.layout()
+            let size = bounds.size
+            guard size.width > 0, size.height > 0 else { return }
+            let r = min(cornerRadius ?? .greatestFiniteMagnitude, min(size.width, size.height) / 2)
+            guard size != maskedSize || r != maskedRadius else { return }
+            maskedSize = size; maskedRadius = r
+            maskImage = NSImage(size: size, flipped: false) { rect in
+                NSColor.black.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+                return true
+            }
         }
     }
 }
@@ -35,7 +79,10 @@ extension View {
         modifier(PlayerGlass(shape: shape)).scaleEffect(pressed ? 0.94 : 1).animation(.easeOut(duration: 0.08), value: pressed)
     }
     /// 画面上的小提示（音量、快进中、加载中）：不可交互的玻璃。
-    func playerHUDSurface() -> some View { modifier(PlayerGlass(shape: Capsule(), interactive: false)) }
+    func playerHUDSurface() -> some View {
+        modifier(PlayerGlass(shape: Capsule(), interactive: false, tint: .black.opacity(0.55)))
+            .environment(\.colorScheme, .dark)
+    }
 }
 
 /// 控制条上的默认按钮：圆形玻璃小浮片。

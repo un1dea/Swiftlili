@@ -7,6 +7,24 @@ public enum HistoryReports {
     private static var latest: [String: (seconds: Int, at: Date)] = [:]
     private static var lastSend: Task<Void, Never>?
 
+    /// 分集号 → bvid。一次请求拿到整季，同一部番剧的多条记录只查一次。
+    private static var episodeBVIDs: [Int64: String] = [:]
+
+    /// 番剧（`pgc`）历史条目只带分集号、没有 bvid，不补上的话列表里会被当成无法打开而丢掉。
+    public static func resolvingEpisodes(_ items: [HistoryItem]) async -> [HistoryItem] {
+        var items = items
+        for index in items.indices {
+            let history = items[index].history
+            guard history.business == "pgc", history.bvid?.isEmpty != false, let epid = history.epid, epid > 0 else { continue }
+            if episodeBVIDs[epid] == nil,
+               let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(episodeID: epid)).result {
+                for episode in season.episodes { episodeBVIDs[episode.epID] = episode.bvid }
+            }
+            items[index].history.bvid = episodeBVIDs[epid]
+        }
+        return items
+    }
+
     /// 账号里这个稿件上次看到哪一 P、第几秒（任何入口打开都续播）。没登录、没看过、刚开头或已看完时返回 nil。
     public static func resumePoint(aid: Int64, bvid: String, cid: Int64) async -> (cid: Int64, seconds: Double)? {
         await lastSend?.value

@@ -36,9 +36,16 @@ public enum CodecSelector {
         streams.max(by: { $0.bandwidth < $1.bandwidth })
     }
 
+    /// 本机是否有 HEVC **硬解**。有就优先 HEVC（同画质码率更低、更省流量和电）；没有就沿用 AVC，软解 HEVC 会掉帧发热。
+    /// 只在进程里查一次。
+    public static let prefersHEVC: Bool = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+
+    /// 越小越优先：硬解 HEVC 的设备是 HEVC → AVC，其余是 AVC → HEVC；AV1 永远最后。
     private static func codecRank(_ stream: DASHStream) -> Int {
-        if stream.codecid == 7 || stream.codecs.lowercased().hasPrefix("avc") { return 0 }
-        if stream.codecid == 12 || stream.codecs.lowercased().hasPrefix("hev") { return 1 }
+        let isAVC = stream.codecid == 7 || stream.codecs.lowercased().hasPrefix("avc")
+        let isHEVC = stream.codecid == 12 || stream.codecs.lowercased().hasPrefix("hev")
+        if isAVC { return prefersHEVC ? 1 : 0 }
+        if isHEVC { return prefersHEVC ? 0 : 1 }
         return 2
     }
 }

@@ -13,10 +13,13 @@ final class VideoCardView: NSView {
     private let badgeText = CATextLayer()
     private let titleLayer = CATextLayer()
     private let creatorLayer = CATextLayer()
+    private let upMark = makeUPMarkLayer()
     private let statsLayer = CATextLayer()
     // 封面左下角：▶ 播放数 + 弹幕图标 弹幕数（和 iOS 一致）。只有第一个类用，行样式仍用 statsLayer。
     private let coverScrim = CAGradientLayer()
     private let viewsIcon = CALayer(), danmakuIcon = CALayer()
+    /// 仅「历史记录」卡片（有观看进度）：数据行垫一枚深色胶囊，和时长胶囊同款，浅色封面上白字才看得清。普通卡片不加。
+    private let statsBackground = CALayer()
     private let viewsText = CATextLayer(), danmakuText = CATextLayer()
     private var viewsString = "", danmakuString = ""
     private static let coverStatFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
@@ -24,6 +27,7 @@ final class VideoCardView: NSView {
     private let progressTrack = CALayer()
     private let progressFill = CALayer()
     private var watchedFraction: CGFloat?
+    private var mergesDuration = false
     private let skeletonBars = (0..<3).map { _ in CALayer() }
     private var isSkeleton = false
 
@@ -74,7 +78,13 @@ final class VideoCardView: NSView {
         coverScrim.colors = [NSColor.clear.cgColor, NSColor.black.withAlphaComponent(0.45).cgColor]
         coverScrim.startPoint = CGPoint(x: 0.5, y: 0); coverScrim.endPoint = CGPoint(x: 0.5, y: 1)
         coverScrim.actions = noImplicitActions
-        imageContainer.addSublayer(coverScrim)
+        // 渐变必须垫在进度条下面：盖在上面会把粉色进度条压暗成一条深红 / 灰。
+        imageContainer.insertSublayer(coverScrim, below: progressTrack)
+        statsBackground.cornerCurve = .continuous
+        statsBackground.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        statsBackground.actions = noImplicitActions
+        statsBackground.isHidden = true
+        layer?.addSublayer(statsBackground)
         for icon in [viewsIcon, danmakuIcon] { icon.actions = noImplicitActions; icon.contentsGravity = .resizeAspect; layer?.addSublayer(icon) }
         for t in [viewsText, danmakuText] {
             configure(t, font: Self.coverStatFont, wrapped: false)
@@ -94,6 +104,8 @@ final class VideoCardView: NSView {
         configure(creatorLayer, font: Self.metaFont, wrapped: false)
         configure(statsLayer, font: Self.metaFont, wrapped: false)
         for l in [titleLayer, creatorLayer, statsLayer] { layer?.addSublayer(l) }
+        upMark.isHidden = true
+        layer?.addSublayer(upMark)
         for bar in skeletonBars { bar.cornerRadius = 5; bar.isHidden = true; layer?.addSublayer(bar) }
         liveBackground.cornerRadius = 10
         liveBackground.cornerCurve = .continuous
@@ -145,9 +157,9 @@ final class VideoCardView: NSView {
         setImage(nil, animated: false)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        titleLayer.string = nil; creatorLayer.string = nil; statsLayer.string = nil
+        titleLayer.string = nil; creatorLayer.string = nil; statsLayer.string = nil; upMark.isHidden = true
         badgeText.isHidden = true; badgeBackground.isHidden = true
-        for l in [coverScrim, viewsIcon, viewsText, danmakuIcon, danmakuText] { l.isHidden = true }
+        for l in [coverScrim, statsBackground, viewsIcon, viewsText, danmakuIcon, danmakuText] { l.isHidden = true }
         isLiveCard = false
         watchedFraction = nil
         progressTrack.isHidden = true; progressFill.isHidden = true
@@ -192,7 +204,8 @@ final class VideoCardView: NSView {
         guard !isLiveCard, !creatorName.isEmpty else { return false }
         let f = creatorLayer.frame
         let w = min(f.width, ceil((creatorName as NSString).size(withAttributes: [.font: Self.metaFont]).width))
-        return CGRect(x: f.minX, y: f.minY - 2, width: w, height: f.height + 4).contains(point)
+        let lead = upMark.isHidden ? 0 : f.minX - upMark.frame.minX
+        return CGRect(x: f.minX - lead, y: f.minY - 2, width: w + lead, height: f.height + 4).contains(point)
     }
     private var creatorName = ""
     private(set) var isCreatorHovered = false
@@ -214,6 +227,9 @@ final class VideoCardView: NSView {
         title = video.title; creator = video.creator
         stats = video.statsLine; duration = video.duration
         viewsString = video.views.replacingOccurrences(of: "播放", with: "")
+        // 历史记录：看到的时间和总时长合成一项（「看到 02:15 / 04:52」「已看完 · 04:52」），不再另放一枚时长。
+        mergesDuration = video.watchedFraction != nil && !video.isLive && !video.duration.isEmpty
+        if mergesDuration { viewsString += (viewsString.hasPrefix("看到") ? " / " : " · ") + video.duration }
         danmakuString = video.danmaku.replacingOccurrences(of: "弹幕", with: "")
         // UP 主和发布时间合成一行；播放 / 弹幕数放到封面上。直播卡没有这些，保持原样。
         if !video.isLive { creator = [video.creator, video.published].filter { !$0.isEmpty }.joined(separator: " · ") }
@@ -227,18 +243,28 @@ final class VideoCardView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         titleLayer.string = title; creatorLayer.string = creator
+        upMark.isHidden = video.isLive || video.creator.isEmpty
+        needsLayout = true
         statsLayer.string = video.isLive ? video.statsLine : nil; badgeText.string = duration
         creatorLayer.string = creator
-        viewsText.string = viewsString; danmakuText.string = danmakuString
+        if mergesDuration {
+            // 层次：看到的时间是主角，总时长退一档。
+            let text = NSMutableAttributedString(string: viewsString, attributes: [.font: Self.coverStatFont, .foregroundColor: NSColor.white])
+            let tail = (viewsString.hasPrefix("看到") ? " / " : " · ") + video.duration
+            text.addAttribute(.foregroundColor, value: NSColor.white.withAlphaComponent(0.62), range: NSRange(location: (viewsString as NSString).length - (tail as NSString).length, length: (tail as NSString).length))
+            viewsText.string = text
+        } else { viewsText.string = viewsString }
+        danmakuText.string = danmakuString
         isLiveCard = video.isLive
         let showsStats = !video.isLive
         coverScrim.isHidden = !showsStats
         viewsIcon.isHidden = !showsStats || viewsString.isEmpty; viewsText.isHidden = viewsIcon.isHidden
         danmakuIcon.isHidden = !showsStats || danmakuString.isEmpty; danmakuText.isHidden = danmakuIcon.isHidden
         watchedFraction = video.watchedFraction.map { CGFloat($0) }
+        statsBackground.isHidden = !showsStats || watchedFraction == nil || (viewsIcon.isHidden && danmakuIcon.isHidden)
         progressTrack.isHidden = watchedFraction == nil; progressFill.isHidden = watchedFraction == nil
         isLiveOffline = video.isLive && video.liveOffline
-        let showsDuration = !duration.isEmpty && !isLiveCard      // 直播没有时长
+        let showsDuration = !duration.isEmpty && !isLiveCard && !mergesDuration      // 直播没有时长
         badgeText.isHidden = !showsDuration; badgeBackground.isHidden = !showsDuration
         liveText.string = isLiveOffline ? "未开播" : "直播"
         liveBackground.isHidden = !isLiveCard; liveText.isHidden = !isLiveCard
@@ -289,6 +315,8 @@ final class VideoCardView: NSView {
         imageLayer.contents = image
         CATransaction.commit()
         if image != nil { stopCoverPulse() }
+        // 悬停时封面才加载好：这时再补上投影；换成没有图的状态则收掉。
+        updateHoverShadow(animated: animated)
     }
 
     // MARK: Hover
@@ -315,15 +343,25 @@ final class VideoCardView: NSView {
             animation.duration = 0.22
             animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(animation, forKey: "hover")
+        }
+        layer.transform = transform
+        updateHoverShadow(animated: animated && !reduce)
+        updateTitleColor()
+    }
+
+    /// 投影只在封面已经加载出来时才出现：封面还没出来 / 骨架屏时图层是半透明的，
+    /// 下面的投影会从里面透出来，把占位变成一块发灰发黑的方块。
+    private func updateHoverShadow(animated: Bool) {
+        let target: Float = isHovered && imageLayer.contents != nil ? 0.35 : 0
+        guard hoverShadow.shadowOpacity != target else { return }
+        if animated {
             let shadow = CABasicAnimation(keyPath: "shadowOpacity")
             shadow.fromValue = hoverShadow.presentation()?.shadowOpacity ?? hoverShadow.shadowOpacity
-            shadow.toValue = hovered ? 0.35 : 0
+            shadow.toValue = target
             shadow.duration = 0.22
             hoverShadow.add(shadow, forKey: "shadow")
         }
-        layer.transform = transform
-        hoverShadow.shadowOpacity = hovered ? 0.35 : 0
-        updateTitleColor()
+        hoverShadow.shadowOpacity = target
     }
 
     // MARK: Layout
@@ -358,8 +396,22 @@ final class VideoCardView: NSView {
         imageLayer.bounds = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
         imageLayer.position = CGPoint(x: width / 2, y: thumbHeight / 2)
 
-        progressTrack.frame = CGRect(x: 0, y: thumbHeight - 3, width: width, height: 3)
-        progressFill.frame = CGRect(x: 0, y: thumbHeight - 3, width: watchedFraction.map { min(width, max(3, width * $0)) } ?? 0, height: 3)
+        // 历史记录卡片（有观看进度）：内缩的圆头细条，数据行与时长各一枚胶囊，外缘对齐进度条两端，
+        // 数据行距进度条与进度条距封面底边都是 barGap。普通卡片保持原样。
+        let hasBar = watchedFraction != nil && !isLiveCard
+        let barInset: CGFloat = 10, barH: CGFloat = 4, barGap: CGFloat = 8
+        let barW = max(0, width - barInset * 2)
+        let barY = thumbHeight - barGap - barH
+        let rowCenter = barY - barGap - 11
+        if hasBar {
+            progressTrack.frame = CGRect(x: barInset, y: barY, width: barW, height: barH)
+            progressFill.frame = CGRect(x: barInset, y: barY, width: watchedFraction.map { min(barW, max(barH, barW * $0)) } ?? 0, height: barH)
+            progressTrack.cornerRadius = barH / 2; progressFill.cornerRadius = barH / 2
+        } else {
+            progressTrack.frame = CGRect(x: 0, y: thumbHeight - 3, width: width, height: 3)
+            progressFill.frame = CGRect(x: 0, y: thumbHeight - 3, width: watchedFraction.map { min(width, max(3, width * $0)) } ?? 0, height: 3)
+            progressTrack.cornerRadius = 0; progressFill.cornerRadius = 0
+        }
         if isLiveCard {
             // 「圆点 + 文字」作为一个整体在胶囊里水平居中：左右各留 9pt，圆点与文字间隔 5pt。
             let label = isLiveOffline ? "未开播" : "直播"
@@ -375,23 +427,34 @@ final class VideoCardView: NSView {
         if !duration.isEmpty, !isLiveCard {
             let textSize = (duration as NSString).size(withAttributes: [.font: Self.badgeFont])
             let w = ceil(textSize.width), h = ceil(textSize.height)
-            let bg = CGRect(x: width - w - 15, y: thumbHeight - h - 12, width: w + 10, height: h + 4)
+            let bg = hasBar
+                ? CGRect(x: width - barInset - (w + 10), y: rowCenter - (h + 4) / 2, width: w + 10, height: h + 4)
+                : CGRect(x: width - w - 15, y: thumbHeight - h - 12, width: w + 10, height: h + 4)
             badgeBackground.frame = bg
             badgeText.frame = CGRect(x: bg.minX + 5, y: bg.minY + 2, width: w, height: h)
         }
-        coverScrim.frame = CGRect(x: 0, y: thumbHeight - 34, width: width, height: 34)
-        var sx: CGFloat = 8
-        let sy = thumbHeight - 20
+        let scrimH: CGFloat = hasBar ? 62 : 34
+        coverScrim.frame = CGRect(x: 0, y: thumbHeight - scrimH, width: width, height: scrimH)
+        let pillPad: CGFloat = 9
+        var sx: CGFloat = hasBar ? barInset + pillPad : 8
+        let sy = hasBar ? rowCenter - 7.5 : thumbHeight - 20
         for (icon, text, str) in [(viewsIcon, viewsText, viewsString), (danmakuIcon, danmakuText, danmakuString)] where !str.isEmpty {
             icon.frame = CGRect(x: sx, y: sy + 2, width: 11, height: 11)
             let w = ceil((str as NSString).size(withAttributes: [.font: Self.coverStatFont]).width)
             text.frame = CGRect(x: sx + 15, y: sy, width: w + 2, height: 15)
             sx += 15 + w + 10
         }
+        if hasBar {
+            let pillH: CGFloat = 22
+            statsBackground.cornerRadius = pillH / 2
+            statsBackground.frame = CGRect(x: barInset, y: rowCenter - pillH / 2, width: max(0, sx - 10 - barInset + pillPad), height: pillH)
+        }
         var y = thumbHeight + 10
         titleLayer.frame = CGRect(x: 0, y: y, width: width, height: titleHeight)
         y += titleHeight + 3
-        creatorLayer.frame = CGRect(x: 0, y: y, width: width, height: 16)
+        let upInset: CGFloat = upMark.isHidden ? 0 : UPMark.size.width + 4
+        upMark.frame = CGRect(origin: CGPoint(x: 0, y: y + 1.5), size: UPMark.size)
+        creatorLayer.frame = CGRect(x: upInset, y: y, width: width - upInset, height: 16)
         y += 16
         statsLayer.frame = CGRect(x: 0, y: y, width: width, height: 16)
         if isSkeleton {
@@ -417,6 +480,7 @@ final class VideoCardView: NSView {
             imageContainer.backgroundColor = NSColor.quaternaryLabelColor.cgColor
             for bar in skeletonBars { bar.backgroundColor = NSColor.quaternaryLabelColor.cgColor }
             creatorLayer.foregroundColor = (isCreatorHovered ? NSColor.controlAccentColor : NSColor.secondaryLabelColor).cgColor
+            upMark.strokeColor = creatorLayer.foregroundColor
             statsLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
             updateTitleColor()
         }
@@ -472,6 +536,7 @@ final class VideoRowView: NSView {
     private let badgeText = CATextLayer()
     private let titleLayer = CATextLayer()
     private let creatorLayer = CATextLayer()
+    private let upMark = makeUPMarkLayer()
     private let statsLayer = CATextLayer()
     private let highlight = CALayer()
 
@@ -508,6 +573,7 @@ final class VideoRowView: NSView {
             l.actions = noImplicitActions
             layer?.addSublayer(l)
         }
+        layer?.addSublayer(upMark)
         highlight.actions = ["position": NSNull(), "bounds": NSNull()]
         badgeText.foregroundColor = NSColor.white.cgColor
         updateColors()
@@ -523,6 +589,7 @@ final class VideoRowView: NSView {
         duration = video.duration
         CATransaction.begin(); CATransaction.setDisableActions(true)
         titleLayer.string = title; creatorLayer.string = creator; statsLayer.string = stats
+        upMark.isHidden = video.isLive || creator.isEmpty
         badgeText.string = duration
         badgeText.isHidden = duration.isEmpty; badgeBackground.isHidden = duration.isEmpty
         coverImage.contents = nil
@@ -575,7 +642,9 @@ final class VideoRowView: NSView {
         let textX = pad + coverW + 10
         let textW = max(bounds.width - textX - pad, 20)
         titleLayer.frame = CGRect(x: textX, y: pad, width: textW, height: 34)
-        creatorLayer.frame = CGRect(x: textX, y: pad + 38, width: textW, height: 15)
+        let upInset: CGFloat = upMark.isHidden ? 0 : UPMark.size.width + 4
+        upMark.frame = CGRect(origin: CGPoint(x: textX, y: pad + 39), size: UPMark.size)
+        creatorLayer.frame = CGRect(x: textX + upInset, y: pad + 38, width: max(0, textW - upInset), height: 15)
         statsLayer.frame = CGRect(x: textX, y: pad + 54, width: textW, height: 15)
         CATransaction.commit()
     }
@@ -591,6 +660,7 @@ final class VideoRowView: NSView {
             cover.backgroundColor = NSColor.quaternaryLabelColor.cgColor
             titleLayer.foregroundColor = NSColor.labelColor.cgColor
             creatorLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
+            upMark.strokeColor = creatorLayer.foregroundColor
             statsLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
             CATransaction.commit()
         }
@@ -616,3 +686,14 @@ final class VideoRowItem: NSCollectionViewItem, VideoCellItem {
     "contents": NSNull(), "string": NSNull(), "position": NSNull(), "bounds": NSNull(),
     "frame": NSNull(), "hidden": NSNull(), "foregroundColor": NSNull(), "backgroundColor": NSNull(),
 ]
+
+private func makeUPMarkLayer() -> CAShapeLayer {
+    let l = CAShapeLayer()
+    l.path = UPMark.path
+    l.fillColor = nil
+    l.lineWidth = UPMark.lineWidth
+    l.lineCap = .round
+    l.lineJoin = .round
+    l.actions = ["hidden": NSNull(), "position": NSNull(), "bounds": NSNull(), "strokeColor": NSNull()]
+    return l
+}

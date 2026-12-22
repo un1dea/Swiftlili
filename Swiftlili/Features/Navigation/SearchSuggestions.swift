@@ -105,7 +105,6 @@ final class SearchSuggestionsPresenter {
         self.field = field
         self.choose = choose
         popover.behavior = .semitransient
-        popover.animates = false
         let view = SearchSuggestionsView(model: model) { [weak self] query in
             self?.appState.searchText = query
             self?.field?.stringValue = query
@@ -121,7 +120,10 @@ final class SearchSuggestionsPresenter {
             model.update(keyword: appState.searchText)
         }
         guard !popover.isShown else { return }
+        // 只让出现 / 收起带系统动画；显示之后关掉，否则边打字边换联想时弹层尺寸会跟着一直做动画。
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: field.bounds, of: field, preferredEdge: .minY)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak popover] in popover?.animates = false }
     }
 
     func textChanged() {
@@ -130,7 +132,10 @@ final class SearchSuggestionsPresenter {
     }
 
     func dismiss() {
-        if popover.isShown { popover.performClose(nil) }
+        if popover.isShown {
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            popover.performClose(nil)
+        }
         model.clear()
     }
 }

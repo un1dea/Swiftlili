@@ -37,6 +37,16 @@ public final class LocalHLSBridge: @unchecked Sendable {
         guard let logger else { return }
         logger(String(format: "[hls %.3f] ", CFAbsoluteTimeGetCurrent().truncatingRemainder(dividingBy: 1000)) + s())
     }
+    // 本机桥从 CDN 收到的累计字节数（加载提示里的网速用）。
+    private static let meterLock = NSLock()
+    nonisolated(unsafe) private static var meterTotal: Int64 = 0
+    public static var receivedBytes: Int64 {
+        meterLock.lock(); defer { meterLock.unlock() }
+        return meterTotal
+    }
+    private static func meter(_ count: Int) {
+        meterLock.lock(); meterTotal += Int64(count); meterLock.unlock()
+    }
     private var listener: NWListener?
     private var port: UInt16 = 0
     private var sessions: [String: Session] = [:]
@@ -198,6 +208,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
         let (data, response) = try await urlSession.data(for: request)
+        Self.meter(data.count)
         guard let http = response as? HTTPURLResponse, http.statusCode == 206 || http.statusCode == 200 else {
             throw Failure(message: "CDN 响应 \((response as? HTTPURLResponse)?.statusCode ?? -1)")
         }
@@ -478,6 +489,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             let id = dataTask.taskIdentifier
+            LocalHLSBridge.meter(data.count)
             bridge?.queue.async { self.bridge?.onData(id, data) }
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

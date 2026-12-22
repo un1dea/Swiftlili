@@ -171,7 +171,7 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
             let response = try await APIClient.shared.send(HistoryEndpoint(
                 max: cursor.max, viewAt: cursor.viewAt, business: cursor.business, type: "all"))
             guard response.code == 0, let data = response.data else { throw APIError.server(code: response.code, message: response.message) }
-            let list = data.list.compactMap { item -> Video? in
+            let list = await HistoryReports.resolvingEpisodes(data.list).compactMap { item -> Video? in
                 // 直播记录：点开进直播间。
                 if item.history.business == "live", let room = item.history.oid {
                     var live = Video(id: "live:\(room)", title: item.title, creator: item.authorName,

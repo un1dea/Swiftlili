@@ -30,6 +30,12 @@ struct DarkPopoverWindow: NSViewRepresentable {
     }
 }
 
+struct PopupBackdrop: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) { content.background(Color.black.opacity(0.42)) } else { content }
+    }
+}
+
 struct PopupPanel: View {
     let items: [PopupItem]
     let close: () -> Void
@@ -76,9 +82,11 @@ struct PopupPanel: View {
             }
         }
         .padding(6)
-        // 弹层本身是半透明的，背后正好是明暗不定的视频画面，文字会糊在一起：垫一层接近不透明的底。
         .background(DarkPopoverWindow())
-        .background(Color.black.opacity(0.42))
+        // 弹层本身是半透明的，背后正好是明暗不定的视频画面，文字会糊在一起：垫一层接近不透明的底。
+        // 只在 macOS 26+ 垫（那里的弹层箭头与面板同为玻璃，垫了也正常）；更低版本上垫在内容里的底盖不到系统画的
+        // 小箭头，箭头会和面板成两种颜色、出现接缝，所以不垫。
+        .modifier(PopupBackdrop())
         // 和控制条按钮一样：始终深色玻璃 + 浅色字（不跟应用外观走，背后是明暗不定的视频画面）。
         .environment(\.colorScheme, .dark)
     }

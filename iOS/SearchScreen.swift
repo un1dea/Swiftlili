@@ -400,7 +400,9 @@ struct SearchScreen: View {
                 .ignoresSafeArea()
             }
 
-            TopScrim(height: SafeInsets.top + (model.hasSearched && !isPad ? 112 : 68))
+            // 手机上有结果时切换器在搜索框（44pt）下方 10pt。
+            TopBlurBar(height: model.hasSearched && !isPad ? SafeInsets.barTop(height: 44) + 54 + TabSwitcherView.height + 16
+                                                          : SafeInsets.top + 68)
 
             searchHeader
         }

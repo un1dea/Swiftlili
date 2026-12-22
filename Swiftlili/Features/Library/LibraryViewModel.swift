@@ -152,7 +152,8 @@ final class LibraryViewModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
-            let next = data.list.compactMap(historyVideo)
+            let next = await HistoryReports.resolvingEpisodes(data.list).compactMap(historyVideo)
+            guard gen == generation else { return }
             appendUnique(next)
             historyMax = data.cursor.max
             historyViewAt = data.cursor.viewAt

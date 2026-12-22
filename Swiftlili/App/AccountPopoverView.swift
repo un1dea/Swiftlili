@@ -6,32 +6,71 @@ struct AccountPopoverView: View {
     let user: AuthenticatedUser
     let editProfile: () -> Void
     let logOut: () -> Void
+    let open: (AppDestination) -> Void
+
+    // 等级、硬币、计数每次打开弹层时现取；取到之前用占位，布局高度不变，弹层不会跳。
+    @State private var nav: CurrentUserPayload?
+    @State private var stat: NavStatPayload?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                CachedAsyncImage.avatar(url: user.avatarURL, pointSize: 44)
-                    .frame(width: 44, height: 44)
+            VStack(spacing: 8) {
+                CachedAsyncImage.avatar(url: user.avatarURL, pointSize: 64)
+                    .frame(width: 64, height: 64)
                     .clipShape(Circle())
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(user.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text("UID \(String(user.id))")
-                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    .overlay(alignment: .bottomTrailing) {
                         if user.isVIP {
-                            Text(user.vipTitle)
-                                .font(.system(size: 10, weight: .semibold))
+                            Text("大")
+                                .font(.system(size: 10, weight: .heavy))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Capsule().fill(AppTheme.accent))
+                                .frame(width: 18, height: 18)
+                                .background(Circle().fill(AppTheme.accent))
+                                .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
+                                .offset(x: 2, y: 2)
+                                .accessibilityHidden(true)
                         }
                     }
+                VStack(spacing: 2) {
+                    Text(user.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(user.isVIP ? AppTheme.accent : Color.primary)
+                        .lineLimit(1)
+                    Text("UID \(String(user.id))")
+                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
-                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    if user.isVIP {
+                        Text(user.vipTitle)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Capsule().fill(AppTheme.accent))
+                    }
+                    if let level = nav?.levelInfo?.currentLevel {
+                        Text("LV\(level)")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color(red: 0.95, green: 0.25, blue: 0.2)))
+                            .accessibilityLabel("等级 \(level)")
+                    }
+                }
+                .frame(height: 17)
+                HStack(spacing: 14) {
+                    wallet("硬币", nav?.money)
+                    wallet("B 币", nav?.wallet?.bcoinBalance)
+                }
+                HStack(spacing: 0) {
+                    CountButton(value: stat?.following, title: "关注") { open(.following) }
+                    CountButton(value: stat?.follower, title: "粉丝") { open(.fans) }
+                    CountButton(value: stat?.dynamicCount, title: "动态") { open(.dynamic) }
+                }
+                .padding(.top, 4)
             }
-            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 12)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: editProfile)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 14).padding(.top, 16).padding(.bottom, 12)
 
             Divider()
 
@@ -42,6 +81,46 @@ struct AccountPopoverView: View {
             .padding(6)
         }
         .frame(width: 260)
+        .task {
+            async let navResponse = try? APIClient.shared.send(CurrentUserEndpoint())
+            async let statResponse = try? APIClient.shared.send(NavStatEndpoint())
+            nav = await navResponse?.data
+            stat = await statResponse?.data
+        }
+    }
+
+    private func wallet(_ title: String, _ value: Double?) -> some View {
+        HStack(spacing: 4) {
+            Text(title).foregroundStyle(.secondary)
+            Text(value.map { $0.formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) } ?? "—")
+                .monospacedDigit()
+        }
+        .font(.system(size: 11))
+    }
+}
+
+private struct CountButton: View {
+    let value: Int?
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(value.map { $0 >= 10_000 ? String(format: "%.1f万", Double($0) / 10_000) : String($0) } ?? "—")
+                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.08 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
     }
 }
 

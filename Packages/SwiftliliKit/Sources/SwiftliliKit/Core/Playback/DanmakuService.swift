@@ -52,7 +52,8 @@ private enum ProtobufDanmakuParser {
         var text = ""
         // 这三个字段以前被直接 skip 掉，导致客户端没有任何可过滤维度。
         var mode: UInt64 = 1      // 字段 3：类型（1/2/3 滚动，4 底部，5 顶部，6 逆向）
-        var pool: UInt64 = 0      // 字段 6：所属池（0 普通，1 字幕，2 特殊）
+        var pool: UInt64 = 0      // 字段 11：所属池（0 普通，1 字幕，2 特殊）
+        var midHash = ""          // 字段 6：发送者 mid 的 CRC32
         var weight: UInt64 = 0    // 字段 9：权重（文档区间 [1,10]）
         var attr: UInt64 = 0      // 字段 13：属性位（bit0 保护 / bit2 高赞）
         while let tag = reader.varint() {
@@ -63,7 +64,8 @@ private enum ProtobufDanmakuParser {
             case (3, 0): mode = reader.varint() ?? mode
             case (4, 0): fontSize = reader.varint() ?? fontSize
             case (5, 0): color = reader.varint() ?? color
-            case (6, 0): pool = reader.varint() ?? pool
+            case (6, 2): if let bytes = reader.bytes() { midHash = String(data: bytes, encoding: .utf8) ?? "" }
+            case (11, 0): pool = reader.varint() ?? pool
             case (7, 2): if let bytes = reader.bytes() { text = String(data: bytes, encoding: .utf8) ?? "" }
             case (9, 0): weight = reader.varint() ?? weight
             case (13, 0): attr = reader.varint() ?? attr
@@ -80,7 +82,8 @@ private enum ProtobufDanmakuParser {
             pool: Int(pool),
             weight: Int(weight),
             attr: Int(attr),
-            fontSize: Int(truncatingIfNeeded: fontSize)
+            fontSize: Int(truncatingIfNeeded: fontSize),
+            midHash: midHash
         )
     }
 }

@@ -13,6 +13,8 @@ struct BangumiCollection: UIViewRepresentable {
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 90 : 30
     var header: AnyView?
+    /// 页头固定高度。自适应高度的托管格子滑到顶部安全区时会随安全区反复变高变矮，整个列表来回弹。
+    var headerHeight: CGFloat = 0
     var footer: AnyView?
     /// 列表末尾 / 首次加载时显示的骨架海报数量。
     var skeletonCount = 0
@@ -76,7 +78,11 @@ struct BangumiCollection: UIViewRepresentable {
                 cell.configure(card, showsRank: self.parent.showsRank)
             }
             let headerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
-                cell.contentConfiguration = UIHostingConfiguration { self?.parent.header ?? AnyView(EmptyView()) }.margins(.all, 0)
+                cell.contentConfiguration = UIHostingConfiguration {
+                    (self?.parent.header ?? AnyView(EmptyView()))
+                        .frame(height: self?.parent.headerHeight ?? 0)
+                        .ignoresSafeArea()
+                }.margins(.all, 0)
                 cell.backgroundConfiguration = .clear()
             }
             let footerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
@@ -172,7 +178,7 @@ struct BangumiCollection: UIViewRepresentable {
                 section.interGroupSpacing = rowSpacing
                 section.contentInsets = .init(top: 12, leading: 0, bottom: 8, trailing: 0)
             default:
-                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(index == 0 ? 40 : 64))
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: index == 0 ? .absolute(max(parent.headerHeight, 1)) : .estimated(64))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
                 group.contentInsets = .init(top: 0, leading: extraL, bottom: 0, trailing: extraR)
                 section = NSCollectionLayoutSection(group: group)

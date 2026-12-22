@@ -14,7 +14,7 @@ enum SearchKind: String, CaseIterable, Identifiable {
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, live, liveRoom, bangumi, bangumiDetail, profile, watchLater, favorites, history, following
+    case home, popular, search, video, user, dynamic, live, liveRoom, bangumi, bangumiDetail, profile, watchLater, favorites, history, following, fans
 
     var id: String { rawValue }
 
@@ -34,6 +34,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .favorites: "收藏"
         case .history: "历史"
         case .following: "关注"
+        case .fans: "我的粉丝"
         case .profile: "个人中心"
         }
     }
@@ -52,7 +53,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .watchLater: "clock"
         case .favorites: "star"
         case .history: "clock.arrow.circlepath"
-        case .following: "person.2"
+        case .following, .fans: "person.2"
         case .profile: "person.crop.circle"
         }
     }
@@ -79,7 +80,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .home, .popular, .live, .bangumi, .profile, .watchLater, .favorites, .history, .following:
             true
         // 「动态」已并入「关注」页。
-        case .search, .video, .user, .liveRoom, .bangumiDetail, .dynamic:
+        case .search, .video, .user, .liveRoom, .bangumiDetail, .dynamic, .fans:
             false
         }
     }
@@ -275,6 +276,13 @@ final class AppState: ObservableObject {
         navigationHistory.append(snapshot())
         selectedBangumiSeasonID = seasonID
         selection = .bangumiDetail
+    }
+
+    /// 从弹层等处跳到某个页面，并能用返回键回来。
+    func push(_ destination: AppDestination) {
+        guard selection != destination else { return }
+        navigationHistory.append(snapshot())
+        selection = destination
     }
 
     func openUser(_ mid: Int64) {

@@ -23,6 +23,21 @@ public struct CurrentUserEndpoint: BiliEndpoint {
     public init() {}
 }
 
+/// 自己的关注 / 粉丝 / 动态数。
+public struct NavStatEndpoint: BiliEndpoint {
+    public typealias Response = BiliEnvelope<NavStatPayload>
+    public let host = "api.bilibili.com"
+    public let path = "/x/web-interface/nav/stat"
+    public init() {}
+}
+
+public struct NavStatPayload: Decodable, Sendable {
+    public let following: Int
+    public let follower: Int
+    public let dynamicCount: Int
+    public enum CodingKeys: String, CodingKey { case following, follower; case dynamicCount = "dynamic_count" }
+}
+
 public struct DeviceIdentityEndpoint: BiliEndpoint {
     public typealias Response = BiliEnvelope<DeviceIdentityPayload>
     public let host = "api.bilibili.com"
@@ -62,12 +77,23 @@ public struct CurrentUserPayload: Decodable, Sendable {
     public let vipDueDate: Int64?
     /// 硬币数。`/x/web-interface/nav` 的 `data.money`（是 Double，形如 294.8）。
     public let money: Double?
+    public struct LevelInfo: Decodable, Sendable {
+        public let currentLevel: Int
+        public enum CodingKeys: String, CodingKey { case currentLevel = "current_level" }
+    }
+    public struct Wallet: Decodable, Sendable {
+        public let bcoinBalance: Double
+        public enum CodingKeys: String, CodingKey { case bcoinBalance = "bcoin_balance" }
+    }
+    public let levelInfo: LevelInfo?
+    public let wallet: Wallet?
 
     public enum CodingKeys: String, CodingKey {
         case isLogin = "isLogin"
         case mid, uname, face
         case vipStatus, vipType, vipDueDate
-        case money
+        case money, wallet
+        case levelInfo = "level_info"
     }
 }
 

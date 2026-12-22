@@ -46,6 +46,7 @@ final class DanmakuSession: ObservableObject {
         canvas.areaFraction = MobileSettings.shared.danmakuArea
         self.bvid = bvid
         self.cid = cid
+        canvas.cid = cid
         self.duration = duration
         self.player = player
         loadGeneration += 1
@@ -53,6 +54,7 @@ final class DanmakuSession: ObservableObject {
         canvas.messages = []
         canvas.currentTime = { [weak player] in player?.currentTime().seconds.finiteOrZero ?? 0 }
         canvas.isPlaying = { [weak player] in player?.timeControlStatus == .playing }
+        canvas.playbackRate = { [weak player] in Double(player?.rate ?? 1) }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 2, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.ensureLoaded(around: time.seconds.finiteOrZero) }
         }
@@ -75,10 +77,12 @@ final class DanmakuSession: ObservableObject {
         stop()
         self.player = player
         all = []
+        canvas.cid = nil
         canvas.messages = []
         canvas.specialMessages = []
         canvas.currentTime = { [weak player] in player?.currentTime().seconds.finiteOrZero ?? 0 }
         canvas.isPlaying = { [weak player] in player?.timeControlStatus == .playing }
+        canvas.playbackRate = { [weak player] in Double(player?.rate ?? 1) }
     }
 
     func appendLive(_ texts: [String]) {
@@ -141,8 +145,10 @@ final class DanmakuSession: ObservableObject {
             bvid: bvid, cid: cid, message: message, progressMilliseconds: Int(max(0, time) * 1000), csrf: csrf,
             color: Int(color), mode: mode))
         guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
-        merge([DanmakuMessage(id: UInt64(Date().timeIntervalSince1970 * 1_000_000), time: max(0, time), text: message,
-                              color: color, mode: mode, pool: 0, weight: 0, attr: 1)])
+        let own = DanmakuMessage(id: response.dmid ?? UInt64(Date().timeIntervalSince1970 * 1_000_000), time: max(0, time),
+                                 text: message, color: color, mode: mode, pool: 0, weight: 0, attr: 1)
+        DanmakuMarks.addSent(own, cid: cid)
+        merge([own])
     }
 
     private func merge(_ new: [DanmakuMessage]) {

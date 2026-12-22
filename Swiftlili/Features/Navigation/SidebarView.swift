@@ -31,7 +31,9 @@ struct SidebarView: View {
                 Section(section.title) {
                     ForEach(section.items) { item in
                         Label {
-                            Text(item.title)
+                            // 固定常规字重：系统侧栏的选中 / 失焦状态切换时，旧选中行偶尔会残留「加粗」样式，
+                            // 显式指定后不再依赖 AppKit 的行样式，文字始终是常规字重。
+                            Text(item.title).fontWeight(.regular)
                         } icon: {
                             if let icon = item.sidebarIcon {
                                 Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)

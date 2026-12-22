@@ -172,9 +172,9 @@ public struct HistoryPayload: Decodable, Sendable {
     public let list: [HistoryItem]
 }
 public struct HistoryItem: Decodable, Sendable {
-    public struct Identity: Decodable, Sendable { public let bvid: String?; public let business: String; public let oid: Int64? }
+    public struct Identity: Decodable, Sendable { public var bvid: String?; public let business: String; public let oid: Int64?; public let epid: Int64? }
     public let title: String; public let cover: String; public let authorName: String; public let authorMid: Int64
-    public let duration: Int; public let progress: Int; public let viewAt: Int; public let history: Identity
+    public let duration: Int; public let progress: Int; public let viewAt: Int; public var history: Identity
     /// 直播记录：1 直播中，0 未开播，2 轮播。
     public let liveStatus: Int?
     public enum CodingKeys: String, CodingKey {

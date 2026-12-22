@@ -68,7 +68,7 @@ public struct CoinVideoEndpoint: BiliEndpoint {
 }
 
 public struct SendDanmakuEndpoint: BiliEndpoint {
-    public typealias Response = VideoActionResponse
+    public typealias Response = DanmakuSendResponse
     public let bvid: String
     public let cid: Int64
     public let message: String

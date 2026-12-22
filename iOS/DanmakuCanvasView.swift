@@ -4,14 +4,18 @@ import SwiftliliKit
 
 /// iOS 版弹幕画布：滚动 / 顶部 / 底部弹幕。
 ///
-/// 位置是**视频时间的函数**（不用 CAAnimation）：暂停就停、拖动进度就重排、倍速自然跟着变，
-/// 不需要额外同步。每一帧由 `CADisplayLink` 按当前播放时间摆放图层。
+/// 位置是**视频时间的函数**。播放中滚动弹幕交给 Core Animation（渲染进程逐帧移动，主线程忙也不掉帧）；
+/// `CADisplayLink` 只负责发射、回收，以及在暂停 / 缓冲 / 跳转 / 变速时按视频时间重新对齐。
 @MainActor
 final class DanmakuCanvasView: UIView {
     // MARK: 输入
 
+    var cid: Int64?
+    /// 实际摆放用的列表 = 传进来的弹幕 + 本机记录的自己的弹幕。
+    private var shown: [DanmakuMessage] = []
     var messages: [DanmakuMessage] = [] {
         didSet {
+            shown = DanmakuMarks.merged(messages, cid: cid)
             // 追加新分段：只重算发射下标；变短 / 换视频才重建。
             if messages.count >= oldValue.count, !needsReset { nextIndex = firstIndex(after: lastTime + 0.05) }
             else { needsReset = true }
@@ -19,6 +23,7 @@ final class DanmakuCanvasView: UIView {
     }
     var currentTime: () -> Double = { 0 }
     var isPlaying: () -> Bool = { false }
+    var playbackRate: () -> Double = { 1 }
     var isEnabled = true { didSet { if isEnabled != oldValue { needsReset = true; isHidden = !isEnabled } } }
     var displayOpacity: Double = 0.9 { didSet { alpha = CGFloat(displayOpacity) } }
     /// 显示区域：滚动弹幕占画面高度的比例（0.25 / 0.5 / 0.75 / 1）。
@@ -30,14 +35,20 @@ final class DanmakuCanvasView: UIView {
     private enum Kind { case scroll, top, bottom }
 
     private final class Item {
+        let message: DanmakuMessage
+        let own: Bool
+        /// 被点中停住时的视频时间。
+        var heldAt: Double?
         let layer: CALayer
         let kind: Kind
-        let start: Double           // 视频时间
-        let width: CGFloat
+        var start: Double           // 视频时间；变速 / 暂停时按屏幕上的实际位置微调
+        var width: CGFloat
         let track: Int
         let duration: Double        // 视频时间里的停留长度
-        init(layer: CALayer, kind: Kind, start: Double, width: CGFloat, track: Int, duration: Double) {
-            self.layer = layer; self.kind = kind; self.start = start; self.width = width; self.track = track; self.duration = duration
+        /// 正在跑的滚动动画是从哪一刻、哪个进度、什么倍速开始的；nil = 没有动画。
+        var anchor: (host: CFTimeInterval, elapsed: Double, rate: Double)?
+        init(message: DanmakuMessage, own: Bool, layer: CALayer, kind: Kind, start: Double, width: CGFloat, track: Int, duration: Double) {
+            self.message = message; self.own = own; self.layer = layer; self.kind = kind; self.start = start; self.width = width; self.track = track; self.duration = duration
         }
     }
 
@@ -64,6 +75,9 @@ final class DanmakuCanvasView: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         backgroundColor = .clear
+        #if os(iOS)
+        Self.instances.add(self)
+        #endif
         alpha = CGFloat(displayOpacity)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -73,6 +87,8 @@ final class DanmakuCanvasView: UIView {
         displayLink?.invalidate(); displayLink = nil
         guard window != nil else { return }
         let link = CADisplayLink(target: DisplayLinkProxy { [weak self] in self?.tick() }, selector: #selector(DisplayLinkProxy.fire))
+        // 高刷屏按 120 帧摆放弹幕；系统在低电量模式 / 发热时仍会自行降档。
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
         needsReset = true
@@ -99,8 +115,8 @@ final class DanmakuCanvasView: UIView {
         if needsReset { rebuild(at: now) }
 
         if isPlaying() {
-            while nextIndex < messages.count, messages[nextIndex].time <= now + 0.03 {
-                let m = messages[nextIndex]
+            while nextIndex < shown.count, shown[nextIndex].time <= now + 0.03 {
+                let m = shown[nextIndex]
                 nextIndex += 1
                 guard m.time >= lastTime - 0.1 else { continue }
                 spawn(m, at: max(m.time, now - 0.3))
@@ -116,20 +132,22 @@ final class DanmakuCanvasView: UIView {
 
     private func rebuild(at now: Double) {
         needsReset = false
+        shown = DanmakuMarks.merged(messages, cid: cid)
+        closeBubble()
         special.clear()
         items.forEach { $0.layer.removeFromSuperlayer() }
         items.removeAll()
         nextIndex = firstIndex(after: now)
         // 把"此刻应该还在屏幕上"的弹幕按各自的发射时间补出来，位置由时间函数算出。
         var start = nextIndex
-        while start > 0, messages[start - 1].time > now - Self.scrollDuration { start -= 1 }
-        for i in start..<nextIndex { spawn(messages[i], at: messages[i].time) }
+        while start > 0, shown[start - 1].time > now - Self.scrollDuration { start -= 1 }
+        for i in start..<nextIndex { spawn(shown[i], at: shown[i].time) }
         lastTime = now
     }
 
     private func firstIndex(after time: Double) -> Int {
-        var lo = 0, hi = messages.count
-        while lo < hi { let mid = (lo + hi) / 2; if messages[mid].time <= time { lo = mid + 1 } else { hi = mid } }
+        var lo = 0, hi = shown.count
+        while lo < hi { let mid = (lo + hi) / 2; if shown[mid].time <= time { lo = mid + 1 } else { hi = mid } }
         return lo
     }
 
@@ -142,10 +160,18 @@ final class DanmakuCanvasView: UIView {
         else if DanmakuMode.isScroll(m.mode) { kind = .scroll }
         else { return }
 
-        let image = Self.render(m.text, color: m.color, fontSize: fontSize, lineHeight: lineHeight)
+        let own = DanmakuMarks.isOwn(m, cid: cid)
+        let image = self.image(for: m, own: own)
         let size = image.size
         let duration = kind == .scroll ? Self.scrollDuration : Self.fixedDuration
-        guard let track = freeTrack(kind: kind, width: size.width, at: time, duration: duration) else { return }
+        var free = freeTrack(kind: kind, width: size.width, at: time, duration: duration)
+        // 自己发的弹幕轨道满了也要显示：放到弹幕最少的一行。
+        if free == nil, own {
+            free = (0..<(kind == .scroll ? scrollTrackCount : fixedTrackCount)).min { a, b in
+                items.filter { $0.track == a }.count < items.filter { $0.track == b }.count
+            }
+        }
+        guard let track = free else { return }
 
         let layer = CALayer()
         layer.contents = image.cgImage
@@ -153,7 +179,7 @@ final class DanmakuCanvasView: UIView {
         layer.bounds = CGRect(origin: .zero, size: size)
         layer.anchorPoint = .zero
         self.layer.addSublayer(layer)
-        items.append(Item(layer: layer, kind: kind, start: time, width: size.width, track: track, duration: duration))
+        items.append(Item(message: m, own: own, layer: layer, kind: kind, start: time, width: size.width, track: track, duration: duration))
     }
 
     private func trackY(_ kind: Kind, _ track: Int) -> CGFloat {
@@ -226,13 +252,17 @@ final class DanmakuCanvasView: UIView {
     // MARK: 摆放
 
     private func place(at now: Double) {
+        let playing = isPlaying()
+        let rate = max(playbackRate(), 0.1)
+        let host = CACurrentMediaTime()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let w = bounds.width
         var alive: [Item] = []
         alive.reserveCapacity(items.count)
         for item in items {
-            let elapsed = now - item.start
+            if item.heldAt != nil { alive.append(item); continue }
+            var elapsed = now - item.start
             if elapsed >= item.duration { item.layer.removeFromSuperlayer(); continue }
             alive.append(item)
             if elapsed < 0 { item.layer.isHidden = true; continue }
@@ -241,7 +271,32 @@ final class DanmakuCanvasView: UIView {
             switch item.kind {
             case .scroll:
                 let speed = (w + item.width) / CGFloat(item.duration)
-                item.layer.position = CGPoint(x: w - CGFloat(elapsed) * speed, y: y)
+                // 动画还在且与视频时间对得上就不动它。
+                if playing, let a = item.anchor, a.rate == rate, item.layer.animation(forKey: "scroll") != nil,
+                   abs(a.elapsed + (host - a.host) * a.rate - elapsed) < 0.1 { continue }
+                var x = w - CGFloat(elapsed) * speed
+                // 正在飘的弹幕要改速度或停下时，从屏幕上现在的位置接着走；按视频时间重算会差几个像素，看起来是一跳。
+                if item.anchor != nil, item.layer.animation(forKey: "scroll") != nil,
+                   let shown = item.layer.presentation()?.position.x {
+                    x = shown
+                    elapsed = Double((w - x) / speed)
+                    item.start = now - elapsed
+                }
+                guard playing else {
+                    item.layer.removeAnimation(forKey: "scroll")
+                    item.anchor = nil
+                    item.layer.position = CGPoint(x: x, y: y)
+                    continue
+                }
+                let move = CABasicAnimation(keyPath: "position.x")
+                move.fromValue = x
+                move.toValue = -item.width
+                move.duration = (item.duration - elapsed) / rate
+                move.timingFunction = CAMediaTimingFunction(name: .linear)
+                move.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+                item.layer.position = CGPoint(x: -item.width, y: y)
+                item.layer.add(move, forKey: "scroll")
+                item.anchor = (host, elapsed, rate)
             case .top, .bottom:
                 item.layer.position = CGPoint(x: (w - item.width) / 2, y: y)
             }
@@ -250,11 +305,164 @@ final class DanmakuCanvasView: UIView {
         CATransaction.commit()
     }
 
+    // MARK: 气泡（点中弹幕：停住并弹出点赞 / 复制）
+
+    private var held: Item?
+    private var bubble: CALayer?
+    private var likeWidth: CGFloat = 0
+    private var likeCount: Int?
+    private var bubbleToken = 0
+
+    private func image(for m: DanmakuMessage, own: Bool) -> UIImage {
+        Self.render(m.text, color: m.color, fontSize: fontSize, lineHeight: lineHeight,
+                    hot: m.isHighLiked, liked: DanmakuMarks.isLiked(m.id), own: own)
+    }
+
+    #if os(iOS)
+    private static let instances = NSHashTable<DanmakuCanvasView>.weakObjects()
+
+    /// 播放器单击先交给这里（`point` 是窗口坐标）；返回 true 表示点在弹幕或气泡上。
+    static func handleTap(at point: CGPoint) -> Bool {
+        instances.allObjects.contains { $0.window != nil && !$0.isHidden && $0.tap($0.convert(point, from: nil)) }
+    }
+
+    private func frame(of item: Item) -> CGRect {
+        CGRect(origin: (item.layer.presentation() ?? item.layer).position, size: item.layer.bounds.size)
+    }
+
+    private func tap(_ p: CGPoint) -> Bool {
+        if let held, let bubble, bubble.frame.insetBy(dx: -4, dy: -6).contains(p) {
+            if p.x - bubble.frame.minX < likeWidth { toggleLike() }
+            else { UIPasteboard.general.string = held.message.text; closeBubble() }
+            return true
+        }
+        let wasOpen = held != nil
+        closeBubble()
+        guard bounds.contains(p),
+              let item = items.last(where: { !$0.layer.isHidden && frame(of: $0).insetBy(dx: -4, dy: -2).contains(p) })
+        else { return wasOpen }
+        open(item)
+        return true
+    }
+
+    private func open(_ item: Item) {
+        let position = frame(of: item).origin
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        item.layer.removeAnimation(forKey: "scroll")
+        item.layer.position = position
+        item.anchor = nil
+        CATransaction.commit()
+        item.heldAt = lastTime
+        held = item
+        likeCount = nil
+        showBubble()
+        scheduleClose()
+        guard let cid, DanmakuMarks.isLikeable(item.message.id) else { return }
+        Task { [weak self] in
+            guard let stats = await DanmakuMarks.stats(id: item.message.id, cid: cid),
+                  let self, self.held === item else { return }
+            self.likeCount = stats.likes
+            self.redraw(item)
+            self.showBubble()
+        }
+    }
+
+    private func scheduleClose() {
+        bubbleToken += 1
+        let token = bubbleToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if self?.bubbleToken == token { self?.closeBubble() }
+        }
+    }
+
+    private func toggleLike() {
+        guard let item = held, let cid, DanmakuMarks.isLikeable(item.message.id) else { return }
+        let on = !DanmakuMarks.isLiked(item.message.id)
+        scheduleClose()
+        Task { [weak self] in
+            do {
+                try await DanmakuMarks.like(on, id: item.message.id, cid: cid)
+                let stats = await DanmakuMarks.stats(id: item.message.id, cid: cid)
+                guard let self, self.held === item else { return }
+                self.likeCount = stats?.likes
+                self.redraw(item)
+                self.showBubble()
+            } catch {
+                guard let self, self.held === item else { return }
+                self.showBubble(failure: error.localizedDescription)
+            }
+        }
+    }
+
+    private func redraw(_ item: Item) {
+        let image = image(for: item.message, own: item.own)
+        item.width = image.size.width
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        item.layer.contents = image.cgImage
+        item.layer.bounds = CGRect(origin: .zero, size: image.size)
+        CATransaction.commit()
+    }
+
+    private func showBubble(failure: String? = nil) {
+        guard let item = held else { return }
+        let font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        let liked = DanmakuMarks.isLiked(item.message.id)
+        let likeable = cid != nil && DanmakuMarks.isLikeable(item.message.id)
+        let title = failure ?? (!likeable ? "不可点赞" : (liked ? "已赞" : "点赞") + (likeCount.map { $0 > 0 ? " \($0)" : "" } ?? ""))
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        let icon = UIImage(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                           withConfiguration: UIImage.SymbolConfiguration(font: font))?
+            .withTintColor(liked ? UIColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1) : .white, renderingMode: .alwaysOriginal)
+        let titleWidth = ceil((title as NSString).size(withAttributes: attributes).width)
+        let copyWidth = ceil(("复制" as NSString).size(withAttributes: attributes).width)
+        likeWidth = 14 + (icon?.size.width ?? 0) + 5 + titleWidth + 12
+        let size = CGSize(width: likeWidth + 1 + 12 + copyWidth + 14, height: 36)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor.black.withAlphaComponent(0.92).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 18).fill()
+            icon?.draw(at: CGPoint(x: 14, y: (36 - (icon?.size.height ?? 0)) / 2))
+            let y = (36 - font.lineHeight) / 2
+            (title as NSString).draw(at: CGPoint(x: likeWidth - 12 - titleWidth, y: y), withAttributes: attributes)
+            UIColor.white.withAlphaComponent(0.25).setFill()
+            UIRectFill(CGRect(x: likeWidth, y: 9, width: 1, height: 18))
+            ("复制" as NSString).draw(at: CGPoint(x: likeWidth + 13, y: y), withAttributes: attributes)
+        }
+        let target = frame(of: item)
+        var origin = CGPoint(x: min(max(8, target.midX - size.width / 2), bounds.width - size.width - 8), y: target.maxY + 4)
+        if origin.y + size.height > bounds.height - 4 { origin.y = target.minY - size.height - 4 }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let bubbleLayer = bubble ?? CALayer()
+        bubbleLayer.contents = image.cgImage
+        bubbleLayer.contentsScale = image.scale
+        bubbleLayer.frame = CGRect(origin: origin, size: size)
+        bubbleLayer.zPosition = 10
+        if bubble == nil { layer.addSublayer(bubbleLayer); bubble = bubbleLayer }
+        CATransaction.commit()
+    }
+    #endif
+
+    private func closeBubble() {
+        bubbleToken += 1
+        bubble?.removeFromSuperlayer(); bubble = nil
+        guard let item = held else { return }
+        held = nil
+        guard let heldAt = item.heldAt else { return }
+        item.heldAt = nil
+        if item.kind == .scroll {
+            // 从停住的位置接着走。
+            let speed = (bounds.width + item.width) / CGFloat(item.duration)
+            item.start = lastTime - Double((bounds.width - item.layer.position.x) / speed)
+        } else {
+            item.start += lastTime - heldAt
+        }
+    }
+
     // MARK: 渲染（描边文字位图，按 文字+颜色+字号 缓存）
 
-    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, lineHeight: CGFloat) -> UIImage {
+    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, lineHeight: CGFloat,
+                               hot: Bool, liked: Bool, own: Bool) -> UIImage {
         let scale = UIScreen.main.scale
-        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))" as NSString
+        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))|\(hot)|\(liked)|\(own)" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
         let fill = UIColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
@@ -262,11 +470,40 @@ final class DanmakuCanvasView: UIView {
         let outline: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: UIColor.black.withAlphaComponent(0.85), .strokeWidth: 5]
         let body: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fill]
         let textSize = (text as NSString).size(withAttributes: [.font: font])
-        let size = CGSize(width: ceil(textSize.width) + 4, height: lineHeight)
+        // 高赞弹幕：文字前加一个带描边的火焰图标（点赞手势容易被看成“我赞过”）。
+        let thumb = hot ? UIImage(systemName: "flame.fill",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)) : nil
+        let lead = thumb.map { ceil($0.size.width) + 5 } ?? 0
+        // 我点过赞：文字后面加一个粉色点赞手势（和前面的高赞火焰可以同时出现）。
+        let mine = liked ? UIImage(systemName: "hand.thumbsup.fill",
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.75, weight: .semibold)) : nil
+        let tail = mine.map { ceil($0.size.width) + 5 } ?? 0
+        let pad: CGFloat = own ? 8 : 0
+        let size = CGSize(width: ceil(textSize.width) + 4 + lead + tail + pad * 2, height: lineHeight)
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            let origin = CGPoint(x: 2, y: (lineHeight - textSize.height) / 2)
+            if own {
+                // 自己发的：半透明黑底 + 白色圆角描边。
+                let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1),
+                                        cornerRadius: size.height / 2)
+                UIColor.black.withAlphaComponent(0.45).setFill(); path.fill()
+                UIColor.white.setStroke(); path.lineWidth = 1.5; path.stroke()
+            }
+            if let thumb {
+                let at = CGPoint(x: 2 + pad, y: (lineHeight - thumb.size.height) / 2)
+                let edge = thumb.withTintColor(UIColor.black.withAlphaComponent(0.85), renderingMode: .alwaysOriginal)
+                for (dx, dy) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                    edge.draw(at: CGPoint(x: at.x + CGFloat(dx), y: at.y + CGFloat(dy)))
+                }
+                thumb.withTintColor(UIColor(red: 1, green: 149 / 255, blue: 0, alpha: 1),
+                                    renderingMode: .alwaysOriginal).draw(at: at)
+            }
+            if let mine {
+                mine.withTintColor(UIColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1), renderingMode: .alwaysOriginal)
+                    .draw(at: CGPoint(x: 2 + pad + lead + ceil(textSize.width) + 5, y: (lineHeight - mine.size.height) / 2))
+            }
+            let origin = CGPoint(x: 2 + pad + lead, y: (lineHeight - textSize.height) / 2)
             (text as NSString).draw(at: origin, withAttributes: outline)
             (text as NSString).draw(at: origin, withAttributes: body)
         }

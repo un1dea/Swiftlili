@@ -23,8 +23,18 @@ enum VideoCollectionContext: Equatable {
     case favorites(folderID: Int64)
 }
 
+/// 首页专用版面：「继续观看」横排 + 「为你推荐」网格中穿插通栏大卡。
+struct VideoCollectionHome {
+    var continueWatching: [Video] = []
+    var onShowHistory: () -> Void = {}
+    /// 顶部浮层接系统滚动边缘效果时，用它拿到列表。
+    var edgeLink: ScrollEdgeLink?
+}
+
 struct VideoCollection: UIViewRepresentable {
     let videos: [Video]
+    /// 首页以外也要接系统滚动边缘效果时传它（首页走 `home.edgeLink`）。
+    var edgeLink: ScrollEdgeLink?
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20
     var header: AnyView?
@@ -40,6 +50,8 @@ struct VideoCollection: UIViewRepresentable {
     var onRemoved: (Video) -> Void = { _ in }
     /// 只在意图**变化**时回调一次。
     var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
+    /// nil = 普通网格。
+    var home: VideoCollectionHome?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -57,6 +69,10 @@ struct VideoCollection: UIViewRepresentable {
         view.alwaysBounceVertical = true
         view.delegate = coordinator
         coordinator.configure(view)
+        if #available(iOS 26.0, *), let link = edgeLink ?? home?.edgeLink {
+            view.topEdgeEffect.style = .soft
+            link.scrollView = view
+        }
         if onRefresh != nil {
             let refresh = UIRefreshControl()
             refresh.addTarget(coordinator, action: #selector(Coordinator.didPullToRefresh(_:)), for: .valueChanged)
@@ -73,12 +89,14 @@ struct VideoCollection: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
-        enum Item: Hashable { case header, video(String), footer, skeleton(Int) }
+        enum Item: Hashable { case header, shelf(String), video(String), hero(String), footer, skeleton(Int) }
+        enum Section: Hashable { case header, shelf, grid(Int), hero(Int), footer }
 
         var parent: VideoCollection!
-        private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
+        private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
         private var byID: [String: Video] = [:]
         private var order: [String] = []
+        private var shelfByID: [String: Video] = [:]
         private var lastInsets: (CGFloat, CGFloat) = (-1, -1)
         private weak var collection: UICollectionView?
 
@@ -103,7 +121,23 @@ struct VideoCollection: UIViewRepresentable {
             let videoCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
                 if let video = self?.byID[id] { cell.configure(video) }
             }
-            let headerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
+            let shelfCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
+                if let video = self?.shelfByID[id] { cell.configure(video) }
+            }
+            let heroCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
+                if let video = self?.byID[id] { cell.configure(video, large: true) }
+            }
+            let titleView = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] cell, _, indexPath in
+                let isShelf = self?.dataSource.sectionIdentifier(for: indexPath.section) == .shelf
+                let showAll = self?.parent.home?.onShowHistory
+                cell.contentConfiguration = UIHostingConfiguration {
+                    HomeSectionTitle(title: isShelf ? "继续观看" : "为你推荐", action: isShelf ? showAll : nil)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .margins(.all, 0)
+                cell.backgroundConfiguration = .clear()
+            }
+            let headerCell = UICollectionView.CellRegistration<UnshiftedHostingCell, Int> { [weak self] cell, _, _ in
                 cell.contentConfiguration = UIHostingConfiguration { self?.parent.header ?? AnyView(EmptyView()) }
                     .margins(.all, 0)
                 cell.backgroundConfiguration = .clear()
@@ -113,13 +147,23 @@ struct VideoCollection: UIViewRepresentable {
                 guard let self else { return }
                 cell.apply(self.parent.footer, retry: { [weak self] in self?.parent.onRetry() })
             }
-            dataSource = UICollectionViewDiffableDataSource<Int, Item>(collectionView: view) { view, indexPath, item in
+            dataSource = UICollectionViewDiffableDataSource<Section, Item>(collectionView: view) { view, indexPath, item in
                 switch item {
                 case .header: return view.dequeueConfiguredReusableCell(using: headerCell, for: indexPath, item: 0)
                 case .video(let id): return view.dequeueConfiguredReusableCell(using: videoCell, for: indexPath, item: id)
+                case .shelf(let id): return view.dequeueConfiguredReusableCell(using: shelfCell, for: indexPath, item: id)
+                case .hero(let id): return view.dequeueConfiguredReusableCell(using: heroCell, for: indexPath, item: id)
                 case .footer: return view.dequeueConfiguredReusableCell(using: footerCell, for: indexPath, item: 0)
                 case .skeleton(let n): return view.dequeueConfiguredReusableCell(using: skeletonCell, for: indexPath, item: n)
                 }
+            }
+            dataSource.supplementaryViewProvider = { view, _, indexPath in
+                view.dequeueConfiguredReusableSupplementary(using: titleView, for: indexPath)
+            }
+            // 首页的分段依赖列数：宽度变了（旋转 / 折叠展开）要重新分一次。
+            (view as? TopAnchoredCollectionView)?.onWidthChange = { [weak self, weak view] in
+                guard let self, let view, self.parent?.home != nil else { return }
+                DispatchQueue.main.async { self.update(self.parent, view: view) }
             }
         }
 
@@ -147,9 +191,21 @@ struct VideoCollection: UIViewRepresentable {
                 if first, let top = view as? TopAnchoredCollectionView { top.anchorsToTopOnFirstLayout = true }
             }
 
-            var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
-            snapshot.appendSections([0, 1, 2])
-            if new.header != nil { snapshot.appendItems([.header], toSection: 0) }
+            var shelfMap: [String: Video] = [:]
+            var shelfIDs: [String] = []
+            for video in new.home?.continueWatching ?? [] where shelfMap[video.id] == nil { shelfMap[video.id] = video; shelfIDs.append(video.id) }
+            let shelfChanged = shelfMap.filter { id, video in shelfByID[id].map { $0 != video } ?? false }.map(\.key)
+            shelfByID = shelfMap
+
+            var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+            if new.header != nil {
+                snapshot.appendSections([.header])
+                snapshot.appendItems([.header], toSection: .header)
+            }
+            if !shelfIDs.isEmpty {
+                snapshot.appendSections([.shelf])
+                snapshot.appendItems(shelfIDs.map { .shelf($0) }, toSection: .shelf)
+            }
             // 首次加载（还没有任何条目）：用骨架卡片代替页脚转圈。
             var showsSkeleton = ids.isEmpty && new.footer == .loading
             #if DEBUG
@@ -159,21 +215,43 @@ struct VideoCollection: UIViewRepresentable {
             #else
             let forceSkeleton = false
             #endif
-            if showsSkeleton { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: 1) }
-            if !forceSkeleton { snapshot.appendItems(ids.map { .video($0) }, toSection: 1) }
+            var chunk = 0
+            var rest = forceSkeleton ? [] : ids[...]
+            if new.home != nil {
+                // 每段：几行网格 + 一张通栏大卡（4 列及以上放两张并排）。凑不满一段的留在最后的网格里。
+                // 和排版用同一个宽度：要扣掉左右安全区（Duo 右侧的状态栏竖列），否则列数算多、网格末行空一半。
+                let usable = view.bounds.width - view.safeAreaInsets.left - view.safeAreaInsets.right
+                let columns = self.columns(forWidth: usable > 0 ? usable : 390)
+                let perGrid = columns * (columns <= 2 ? 3 : 2), perHero = columns >= 4 ? 2 : 1
+                while rest.count >= perGrid + perHero {
+                    snapshot.appendSections([.grid(chunk), .hero(chunk)])
+                    snapshot.appendItems(rest.prefix(perGrid).map { .video($0) }, toSection: .grid(chunk))
+                    snapshot.appendItems(rest.dropFirst(perGrid).prefix(perHero).map { .hero($0) }, toSection: .hero(chunk))
+                    rest = rest.dropFirst(perGrid + perHero)
+                    chunk += 1
+                }
+            }
+            let tail = Section.grid(chunk)
+            snapshot.appendSections([tail, .footer])
+            if showsSkeleton { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: tail) }
+            snapshot.appendItems(rest.map { .video($0) }, toSection: tail)
             // 翻页加载：在末尾追加一排骨架卡片，代替页脚转圈（加载完被真实卡片顶替）。
             let showsMoreSkeleton = !ids.isEmpty && new.footer == .loading
-            if showsMoreSkeleton { snapshot.appendItems((100..<104).map { .skeleton($0) }, toSection: 1) }
-            if new.footer != .none, !showsSkeleton, !showsMoreSkeleton { snapshot.appendItems([.footer], toSection: 2) }
-            let idsChanged = ids != order
+            if showsMoreSkeleton { snapshot.appendItems((100..<104).map { .skeleton($0) }, toSection: tail) }
+            if new.footer != .none, !showsSkeleton, !showsMoreSkeleton { snapshot.appendItems([.footer], toSection: .footer) }
             order = ids
             // 内容变了才应用；只是页脚 / 头部状态变了也要刷新对应格子。
             // 同一个视频的内容变了（历史进度）也要重新配置，否则静默刷新后封面进度条不动。
             let shown = Set(dataSource.snapshot().itemIdentifiers)
-            let stale = Set(changed.map { Item.video($0) })
+            let stale = Set(changed.flatMap { [Item.video($0), .hero($0)] } + shelfChanged.map { .shelf($0) })
             snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || $0 == .header || (stale.contains($0) && shown.contains($0)) })
+            let hadShelf = dataSource.snapshot().sectionIdentifiers.contains(.shelf)
             dataSource.apply(snapshot, animatingDifferences: false)
-            _ = idsChanged
+            // 「继续观看」是后到的：本来停在顶部就保持在顶部，让它露出来。
+            if hadShelf != !shelfIDs.isEmpty {
+                view.collectionViewLayout.invalidateLayout()
+                if view.contentOffset.y + view.contentInset.top < 2 { view.contentOffset.y = -view.contentInset.top }
+            }
         }
 
         // MARK: 版面
@@ -192,6 +270,21 @@ struct VideoCollection: UIViewRepresentable {
             return nil
         }
 
+        /// iPad 封面放大：按宽度定列数——横屏（不管侧栏开没开）4 列，竖屏 3 列；iPhone 按最小列宽自适应。
+        private func columns(forWidth width: CGFloat) -> Int {
+            UIDevice.current.userInterfaceIdiom == .pad
+                ? (width >= 960 ? 4 : (width >= 640 ? 3 : 2))
+                : max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
+        }
+
+        /// `gap` = 标题上方额外的留白（标题贴底）。
+        private func sectionTitle(gap: CGFloat = 0) -> NSCollectionLayoutBoundarySupplementaryItem {
+            let height = ceil(UIFont.preferredFont(forTextStyle: .title3).lineHeight) + 4 + gap
+            return NSCollectionLayoutBoundarySupplementaryItem(
+                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+                elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
+        }
+
         func layoutSection(_ index: Int, _ env: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
             // 系统会按这一页自己的安全区（own）缩进每个 section；分页里再补上「分页器的安全区 − 自己的」，
             // 合计恒等于分页器的安全区，页与页之间不再有差别。
@@ -201,12 +294,13 @@ struct VideoCollection: UIViewRepresentable {
             let extraR = pager.map { $0.right - own.right } ?? 0
             let width = env.container.effectiveContentSize.width - extraL - extraR
             let section: NSCollectionLayoutSection
-            switch index {
-            case 1:
-                // iPad 封面放大：按宽度定列数——横屏（不管侧栏开没开）4 列，竖屏 3 列；iPhone 按最小列宽自适应。
-                let columns: Int = UIDevice.current.userInterfaceIdiom == .pad
-                    ? (width >= 960 ? 4 : (width >= 640 ? 3 : 2))
-                    : max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
+            let identifier = dataSource?.sectionIdentifier(for: index)
+            let hasShelf = dataSource?.snapshot().sectionIdentifiers.contains(.shelf) ?? false
+            switch identifier {
+            case .grid(let n)?, .hero(let n)?:
+                let isHero: Bool
+                if case .hero? = identifier { isHero = true } else { isHero = false }
+                let columns = isHero ? (self.columns(forWidth: width) >= 4 ? 2 : 1) : self.columns(forWidth: width)
                 let itemW = (width - 2 * margin - CGFloat(columns - 1) * spacing) / CGFloat(columns)
                 let itemH = VideoCardCell.height(forWidth: itemW)
                 let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(itemW), heightDimension: .absolute(itemH)))
@@ -218,8 +312,26 @@ struct VideoCollection: UIViewRepresentable {
                 section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = rowSpacing
                 // 顶部控件到第一行封面的距离 = 行与行之间的距离（rowSpacing），所有页面一致。
-                section.contentInsets = .init(top: rowSpacing, leading: 0, bottom: 8, trailing: 0)
-            case 0:
+                section.contentInsets = .init(top: rowSpacing, leading: 0, bottom: parent.home == nil ? 8 : 0, trailing: 0)
+                if hasShelf, !isHero, n == 0 {
+                    let title = sectionTitle()
+                    title.contentInsets = .init(top: 0, leading: margin + extraL, bottom: 0, trailing: margin + extraR)
+                    section.boundarySupplementaryItems = [title]
+                    section.supplementaryContentInsetsReference = .none
+                    section.contentInsets.top = 12
+                }
+            case .shelf?:
+                let itemW: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 240 : 196
+                let size = NSCollectionLayoutSize(widthDimension: .absolute(itemW), heightDimension: .absolute(VideoCardCell.height(forWidth: itemW)))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
+                section = NSCollectionLayoutSection(group: group)
+                section.interGroupSpacing = spacing
+                section.orthogonalScrollingBehavior = .continuous
+                section.contentInsets = .init(top: 12, leading: margin + extraL, bottom: 20, trailing: margin + extraR)
+                let title = sectionTitle(gap: 16)
+                section.boundarySupplementaryItems = [title]
+                section.contentInsets.top = 12
+            case .header?:
                 let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
                                                   heightDimension: parent.headerHeight.map { .absolute($0) } ?? .estimated(40))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
@@ -274,15 +386,23 @@ struct VideoCollection: UIViewRepresentable {
         // MARK: 代理
 
         func collectionView(_ view: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-            guard case .video(let id)? = dataSource.itemIdentifier(for: indexPath), let video = byID[id] else { return }
+            guard let video = video(at: indexPath) else { return }
             parent.onSelect(video)
+        }
+
+        private func video(at indexPath: IndexPath) -> Video? {
+            switch dataSource.itemIdentifier(for: indexPath) {
+            case .video(let id)?, .hero(let id)?: return byID[id]
+            case .shelf(let id)?: return shelfByID[id]
+            default: return nil
+            }
         }
 
         // MARK: 长按菜单（与 macOS 右键菜单一致）
 
         func collectionView(_ view: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-            guard case .video(let id)? = dataSource.itemIdentifier(for: indexPath), let video = byID[id] else { return nil }
-            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+            guard let video = video(at: indexPath) else { return nil }
+            return UIContextMenuConfiguration(identifier: indexPath as NSIndexPath, previewProvider: nil) { [weak self] _ in
                 guard let self else { return nil }
                 var actions: [UIMenuElement] = [
                     UIAction(title: "打开", image: UIImage(systemName: "play.rectangle")) { _ in self.parent.onSelect(video) }
@@ -317,7 +437,7 @@ struct VideoCollection: UIViewRepresentable {
         /// 长按时被「托起」的预览：只托起封面（和封面同一圆角，透明底），文字留在原处。
         /// 之前托起的是整张卡片（封面 + 文字），文字区会带着一块灰底，圆角也和封面对不上。
         func collectionView(_ view: UICollectionView, previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
-            guard let id = configuration.identifier as? String, let indexPath = dataSource.indexPath(for: .video(id)),
+            guard let indexPath = configuration.identifier as? NSIndexPath as IndexPath?,
                   let cell = view.cellForItem(at: indexPath) as? VideoCardCell else { return nil }
             let cover = cell.coverView
             let params = UIPreviewParameters()
@@ -343,8 +463,12 @@ struct VideoCollection: UIViewRepresentable {
         }
 
         func collectionView(_ view: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-            guard indexPath.section == 1, case .video(let id)? = dataSource.itemIdentifier(for: indexPath),
-                  let position = order.firstIndex(of: id), position >= order.count - 6,
+            let id: String
+            switch dataSource.itemIdentifier(for: indexPath) {
+            case .video(let value)?, .hero(let value)?: id = value
+            default: return
+            }
+            guard let position = order.firstIndex(of: id), position >= order.count - 6,
                   let last = order.last, let video = byID[last] else { return }
             parent.onNearEnd(video)
         }
@@ -363,8 +487,16 @@ struct VideoCollection: UIViewRepresentable {
 /// 第一次有了尺寸之后，把内容顶对齐到 `-contentInset.top`（否则列表会从第一行的中间开始）。
 final class TopAnchoredCollectionView: UICollectionView {
     var anchorsToTopOnFirstLayout = false
+    var onWidthChange: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
+        let usable = bounds.width - safeAreaInsets.left - safeAreaInsets.right
+        if usable != lastWidth { lastWidth = usable; onWidthChange?() }
         guard anchorsToTopOnFirstLayout, bounds.height > 0 else { return }
         anchorsToTopOnFirstLayout = false
         contentOffset = CGPoint(x: 0, y: -contentInset.top)
@@ -384,6 +516,8 @@ final class VideoCardCell: UICollectionViewCell {
     private let scrim = GradientView()
     private let statsLabel = UILabel()
     private let durationLabel = UILabel()
+    /// 仅「历史记录」卡片（有观看进度）：数据 / 时长各垫一枚深色胶囊。普通卡片不加，封面保持原样。
+    private let statsPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark)), durationPill = UIView()
     private let liveBadge = InsetLabel()
     private let liveDot = UIView()
     private var liveIsOffline = false
@@ -436,6 +570,15 @@ final class VideoCardCell: UICollectionViewCell {
             label.layer.shadowOffset = CGSize(width: 0, height: 0.5)
         }
 
+        for pill in [statsPill, durationPill] {
+            let tint = UIColor.black.withAlphaComponent(pill === statsPill ? 0.30 : 0.72)
+            if let glass = pill as? UIVisualEffectView { glass.contentView.backgroundColor = tint } else { pill.backgroundColor = tint }
+            pill.clipsToBounds = true
+            pill.layer.cornerCurve = .continuous
+            pill.isUserInteractionEnabled = false
+            pill.isHidden = true
+        }
+
         liveBadge.text = "直播"
         liveBadge.font = .systemFont(ofSize: 11, weight: .bold)
         liveBadge.textColor = .white
@@ -451,10 +594,15 @@ final class VideoCardCell: UICollectionViewCell {
 
         contentView.addSubview(cover)
         cover.addSubview(scrim)
+        cover.addSubview(statsPill)
+        cover.addSubview(durationPill)
         cover.addSubview(statsLabel)
         cover.addSubview(durationLabel)
         cover.addSubview(liveBadge)
         progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        progressTrack.layer.cornerRadius = 2
+        progressTrack.layer.cornerCurve = .continuous
+        progressTrack.clipsToBounds = true
         progressTrack.isUserInteractionEnabled = false
         progressFill.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
         progressTrack.addSubview(progressFill)
@@ -488,31 +636,80 @@ final class VideoCardCell: UICollectionViewCell {
         y += fit + Self.titleToByline      // 紧跟实际行数；格子总高度仍固定，空白留在底部
         bylineLabel.frame = CGRect(x: 1, y: y, width: w - 2, height: ceil(Self.bylineFont.lineHeight))
 
-        // 封面底部一行：左 = 播放 / 弹幕，右 = 时长（时长优先保证完整显示）。
-        let inset: CGFloat = 9
-        let rowH: CGFloat = 16, rowY = coverH - rowH - 8
-        durationLabel.sizeToFit()
-        let dw = durationLabel.isHidden ? 0 : ceil(durationLabel.bounds.width)
-        durationLabel.frame = CGRect(x: w - inset - dw, y: rowY, width: dw, height: rowH)
-        let sx = inset
-        statsLabel.frame = CGRect(x: sx, y: rowY, width: max(0, w - inset * 2 - dw - 6), height: rowH)
+        let hasBar = !progressTrack.isHidden
+        let barInset: CGFloat = 10, barH: CGFloat = 4, barGap: CGFloat = 8
+        statsPill.isHidden = !hasBar || (statsLabel.attributedText?.string.isEmpty ?? true)
+        durationPill.isHidden = !hasBar || durationLabel.isHidden
+        if hasBar {
+            // 历史记录：内缩圆头进度条；数据行 / 时长各一枚胶囊，共用水平中线，外缘与进度条两端对齐，
+            // 数据行距进度条与进度条距封面底边都是 barGap。
+            let barW = max(0, w - barInset * 2)
+            let barY = coverH - barGap - barH
+            let pillH: CGFloat = 22, pad: CGFloat = 9
+            let rowY = barY - barGap - pillH
+            durationLabel.sizeToFit()
+            let dw = durationLabel.isHidden ? 0 : ceil(durationLabel.bounds.width)
+            let dPillW = dw + pad * 2
+            durationPill.frame = CGRect(x: w - barInset - dPillW, y: rowY, width: dPillW, height: pillH)
+            durationLabel.frame = CGRect(x: durationPill.frame.minX + pad, y: rowY, width: dw, height: pillH)
+            statsLabel.sizeToFit()
+            let maxStatsW = max(0, w - barInset * 2 - (dw > 0 ? dPillW + 6 : 0) - pad * 2)
+            let sw = min(ceil(statsLabel.bounds.width), maxStatsW)
+            statsPill.frame = CGRect(x: barInset, y: rowY, width: sw + pad * 2, height: pillH)
+            statsPill.layer.cornerRadius = pillH / 2
+            durationPill.layer.cornerRadius = pillH / 2
+            statsLabel.frame = CGRect(x: barInset + pad, y: rowY, width: sw, height: pillH)
+            progressTrack.frame = CGRect(x: barInset, y: barY, width: barW, height: barH)
+            progressFill.frame = CGRect(x: 0, y: 0, width: watchedFraction > 0 ? min(barW, max(barH, barW * watchedFraction)) : 0, height: barH)
+        } else {
+            // 封面底部一行：左 = 播放 / 弹幕，右 = 时长（时长优先保证完整显示）。
+            let inset: CGFloat = 9
+            let rowH: CGFloat = 16, rowY = coverH - rowH - 8
+            durationLabel.sizeToFit()
+            let dw = durationLabel.isHidden ? 0 : ceil(durationLabel.bounds.width)
+            durationLabel.frame = CGRect(x: w - inset - dw, y: rowY, width: dw, height: rowH)
+            let sx = inset
+            statsLabel.frame = CGRect(x: sx, y: rowY, width: max(0, w - inset * 2 - dw - 6), height: rowH)
+        }
         liveBadge.frame = CGRect(x: 8, y: 8, width: liveIsOffline ? 52 : 50, height: 20)
         liveBadge.layer.cornerRadius = 10
-        progressTrack.frame = CGRect(x: 0, y: coverH - 3, width: w, height: 3)
-        progressFill.frame = CGRect(x: 0, y: 0, width: watchedFraction > 0 ? min(w, max(3, w * watchedFraction)) : 0, height: 3)
         liveDot.frame = CGRect(x: 9, y: 7.5, width: 5, height: 5)
     }
 
-    func configure(_ video: Video) {
+    private static let upMarkImage = UIGraphicsImageRenderer(size: UPMark.size).image { context in
+        let g = context.cgContext
+        g.addPath(UPMark.path)
+        g.setLineWidth(UPMark.lineWidth)
+        g.setLineCap(.round)
+        g.setLineJoin(.round)
+        g.setStrokeColor(UIColor.black.cgColor)
+        g.strokePath()
+    }.withRenderingMode(.alwaysTemplate)
+
+    /// 「UP」小标 + 间隔，随字号（动态字体）等比缩放，相对大写字母高度垂直居中。
+    private static func upMarkText(font: UIFont) -> NSAttributedString {
+        let k = font.pointSize / 12.5
+        let size = CGSize(width: UPMark.size.width * k, height: UPMark.size.height * k)
+        let attachment = NSTextAttachment(image: upMarkImage)
+        attachment.bounds = CGRect(x: 0, y: (font.capHeight - size.height) / 2, width: size.width, height: size.height)
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.append(NSAttributedString(string: "\u{2009}\u{2009}"))
+        text.addAttributes([.font: font, .foregroundColor: UIColor.secondaryLabel], range: NSRange(location: 0, length: text.length))
+        return text
+    }
+
+    func configure(_ video: Video, large: Bool = false) {
         applyFonts()
         titleLabel.text = video.title
         let isLive = video.liveRoomID != nil
 
         // UP 主（略重）· 发布时间（常规）：同一行、同一灰度，靠字重分主次。
-        let byline = NSMutableAttributedString(string: video.creator,
-            attributes: [.font: UIFont.systemFont(ofSize: Self.bylineFont.pointSize, weight: .medium)])
+        let byline = NSMutableAttributedString()
+        if !isLive, !video.creator.isEmpty { byline.append(Self.upMarkText(font: Self.bylineFont)) }
+        byline.append(NSAttributedString(string: video.creator,
+            attributes: [.font: UIFont.systemFont(ofSize: Self.bylineFont.pointSize, weight: .medium)]))
         if !video.published.isEmpty {
-            byline.append(NSAttributedString(string: " · \(video.published)", attributes: [.font: Self.bylineFont]))
+            byline.append(NSAttributedString(string: video.creator.isEmpty ? video.published : " · \(video.published)", attributes: [.font: Self.bylineFont]))
         }
         bylineLabel.attributedText = byline
 
@@ -526,15 +723,16 @@ final class VideoCardCell: UICollectionViewCell {
         liveDot.isHidden = offline
         liveIsOffline = offline
         liveBadge.leftInset = offline ? 0 : 10
-        durationLabel.isHidden = isLive || video.duration.isEmpty
+        durationLabel.isHidden = isLive || video.duration.isEmpty || video.watchedFraction != nil   // 历史记录的时长并进了数据项
         durationLabel.text = video.duration
         statsLabel.attributedText = Self.statsText(video, isLive: isLive)
+        setNeedsLayout()   // 有无观看进度会改变底部一行的布局
         accessibilityLabel = [isLive ? "直播" : nil, video.title, video.creator, video.views, video.danmaku]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         accessibilityTraits = .button
         setNeedsLayout()
 
-        let url = Self.thumbnailURL(video.thumbnailURL)
+        let url = Self.thumbnailURL(video.thumbnailURL, large: large)
         imageURL = url
         loadTask?.cancel()
         cover.layer.removeAllAnimations()
@@ -588,7 +786,17 @@ final class VideoCardCell: UICollectionViewCell {
             if let icon = icon(symbol) { result.append(icon) }
             result.append(NSAttributedString(string: " " + text, attributes: white))
         }
-        item("play.fill", video.views, unit: "播放")
+        // 历史记录：看到的时间和总时长合成一项（「看到 02:15 / 04:52」「已看完 · 04:52」），不再另放一枚时长。
+        var views = video.views
+        if video.watchedFraction != nil, !video.duration.isEmpty {
+            views += (views.hasPrefix("看到") ? " / " : " · ") + video.duration
+        }
+        item("play.fill", views, unit: "播放")
+        // 层次：看到的时间是主角，总时长退一档。
+        if video.watchedFraction != nil, !video.duration.isEmpty,
+           let r = result.string.range(of: (views.hasPrefix("看到") ? " / " : " · ") + video.duration, options: .backwards) {
+            result.addAttribute(.foregroundColor, value: UIColor.white.withAlphaComponent(0.62), range: NSRange(r, in: result.string))
+        }
         item("IconDanmaku", video.danmaku, unit: "弹幕")
         return result
     }
@@ -622,11 +830,12 @@ final class VideoCardCell: UICollectionViewCell {
     }
 
     /// B 站图床支持按尺寸裁剪缩小（`@宽w_高h_1c.webp`）：列表里只要 ~2× 的小图，不要几百 KB 的原图。
-    static func thumbnailURL(_ url: URL?) -> URL? {
+    static func thumbnailURL(_ url: URL?, large: Bool = false) -> URL? {
         guard let url, let host = url.host, host.hasSuffix("hdslb.com") else { return url }
         let s = url.absoluteString
         guard !s.contains("@") else { return url }
-        return URL(string: s + MobileCoverAspect.current.thumbnailSuffix) ?? url
+        let suffix = MobileCoverAspect.current.thumbnailSuffix
+        return URL(string: s + (large ? suffix.replacingOccurrences(of: "480w_270h", with: "960w_540h").replacingOccurrences(of: "480w_360h", with: "960w_720h") : suffix)) ?? url
     }
 }
 
@@ -753,3 +962,9 @@ final class ScrollBench: NSObject {
     }
 }
 #endif
+
+/// 页头单元格不参与安全区避让：`UIHostingConfiguration` 默认会在单元格滑进状态栏区域时把内容往下顶，
+/// 页头文字就跟着手指移位、压到下面的卡片上。
+private final class UnshiftedHostingCell: UICollectionViewCell {
+    override var safeAreaInsets: UIEdgeInsets { .zero }
+}

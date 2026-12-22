@@ -61,7 +61,8 @@ struct PlayerControlsView: View {
             // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
             // 两者永远不会同时出现、也不会叠在一起。
             if playback.isBuffering, !shown {
-                PlayerSpinner(size: 36)
+                PlayerSpinner(size: 40)
+                    .overlay(alignment: .bottom) { if !isLive { NetworkSpeedText().offset(y: 24) } }
                     .allowsHitTesting(false).transition(.opacity)
             }
 
@@ -76,16 +77,16 @@ struct PlayerControlsView: View {
                 topBar.foregroundStyle(.white)
                     // 摄像头在角上时：顶栏与摄像头同一条水平中线（距屏幕边 48pt），两端按钮也距屏幕边 48pt；
                     // 左端是摄像头时，返回按钮排在它右侧。顶部右端没有遮挡，不需要让整段安全区。
-                    .padding(.leading, isFullscreen ? (cornerCamera ? max(safe.left, 20) : safe.left) : 0)
-                    .padding(.trailing, isFullscreen ? (cornerCamera ? 20 : safe.right) : topBarTrailing)
+                    .padding(.leading, topLead)
+                    .padding(.trailing, topTrail)
                     .padding(.top, isFullscreen ? (cornerCamera ? 24 : SafeInsets.top) : 0)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
                 Spacer(minLength: 0)
                 // 底栏铺满整个宽度；只有摄像头落在右下角的那个横屏方向，右端才让开它。
                 bottomBar.foregroundStyle(.white)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
-                    .padding(.leading, isFullscreen && !cornerCamera ? safe.left : 0)
-                    .padding(.trailing, isFullscreen ? safe.right : 0)
+                    .padding(.leading, bottomLead)
+                    .padding(.trailing, bottomTrail)
                     .padding(.bottom, isFullscreen ? safe.bottom : 0)
             }
             .opacity(shown ? 1 : 0)
@@ -105,6 +106,12 @@ struct PlayerControlsView: View {
         .animation(.easeOut(duration: 0.2), value: playback.isBuffering)
     }
 
+    // 顶栏 / 底栏两端让开的安全区（全屏时）。
+    private var topLead: CGFloat { isFullscreen ? (cornerCamera ? max(safe.left, 20) : safe.left) : 0 }
+    private var topTrail: CGFloat { isFullscreen ? (cornerCamera ? 20 : safe.right) : topBarTrailing }
+    private var bottomLead: CGFloat { isFullscreen && !cornerCamera ? safe.left : 0 }
+    private var bottomTrail: CGFloat { isFullscreen ? safe.right : 0 }
+
     /// 全屏时外层忽略了安全区（画面要铺满），控制按钮自己避开刘海 / 灵动岛 / Home 指示条。
     private var safe: UIEdgeInsets {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets ?? .zero
@@ -120,17 +127,25 @@ struct PlayerControlsView: View {
 
     private var topBar: some View {
         HStack(spacing: 4) {
-            roundButton(isFullscreen ? "chevron.down" : "chevron.left", label: isFullscreen ? "退出全屏" : "返回", action: onLeading)
+            Button(action: onLeading) {
+                Image(systemName: isFullscreen ? "chevron.down" : "chevron.left")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44)
+                    .modifier(PlayerGlassChip())
+            }
+            .buttonStyle(PlayerPressStyle())
+            .accessibilityLabel(isFullscreen ? "退出全屏" : "返回")
                 .opacity(hidesLeading ? 0 : 1)
                 .disabled(hidesLeading)
                 .accessibilityHidden(hidesLeading)
             Spacer(minLength: 0)
             // 右上角一组：同一种玻璃按钮（34pt 外观 / 44pt 热区），视觉间距一致。
-            HStack(spacing: 0) {
+            HStack(spacing: 8) {
                 if playback.isPiPSupported, !isAudioOnly {
                     Button { playback.togglePiP() } label: {
                         Image(systemName: playback.isPiPActive ? "pip.exit" : "pip.enter")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 20, weight: .semibold))
                             .modifier(PlayerGlassChip())
                     }
                     .buttonStyle(PlayerPressStyle())
@@ -140,8 +155,8 @@ struct PlayerControlsView: View {
                     // 带文字：单一个耳机图标看不出功能。位置和听视频页的「看视频」一致，来回切换手指不用移动。
                     Button(action: onToggleAudio) {
                         HStack(spacing: 5) {
-                            Image(systemName: "headphones").font(.system(size: 14, weight: .semibold))
-                            Text("听视频").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                            Image(systemName: "headphones").font(.system(size: 17, weight: .semibold))
+                            Text("听视频").font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
                         }
                         .padding(.horizontal, 12)
                         .modifier(PlayerGlassChip())
@@ -150,32 +165,35 @@ struct PlayerControlsView: View {
                     .accessibilityLabel("听视频")
                 }
                 AirPlayButton().frame(width: 44, height: 44)
-                    .background(Color.clear.frame(width: 34, height: 34).modifier(PlayerGlassChip()).allowsHitTesting(false))
+                    .background(Color.clear.frame(width: 44, height: 44).modifier(PlayerGlassChip()).allowsHitTesting(false))
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.top, topInset + 2)
+        // 玻璃外观与热区同为 44pt：视觉边距 12，和底栏一致。
+        .padding(.horizontal, 12)
+        .padding(.top, topInset + 8)
     }
 
     // MARK: 中间
 
     private var centerButtons: some View {
         HStack(spacing: 28) {
-            if !isLive { chipButton("gobackward.10", label: "后退 10 秒", size: 20, diameter: 48) { impact(.medium); playback.skip(-10) } }
+            if !isLive { chipButton("gobackward.10", label: "后退 10 秒", size: 24, diameter: 52) { impact(.medium); playback.skip(-10) } }
             ZStack {
                 // 转圈和播放键占同一个位置、瞬间互换（`.identity` 转场：不淡入淡出）。
                 // 不能用 `.transaction { animation = nil }` 去关动画：它会连带关掉这个按钮自身的位移动画，
                 // 全屏切换时播放键就会先于左右两个键跳到终点。
                 if playback.isBuffering {
-                    PlayerSpinner(size: 36).transition(.identity)
+                    PlayerSpinner(size: 32)
+                        .overlay(alignment: .bottom) { if !isLive { NetworkSpeedText().offset(y: 24) } }
+                        .transition(.identity)
                 } else {
                     chipButton(playback.isPlaying ? "pause.fill" : "play.fill",
-                               label: playback.isPlaying ? "暂停" : "播放", size: 26, diameter: 64) { impact(.light); playback.togglePlay() }
+                               label: playback.isPlaying ? "暂停" : "播放", size: 30, diameter: 64) { impact(.light); playback.togglePlay() }
                         .transition(.identity)
                 }
             }
             .frame(width: 64, height: 64)
-            if !isLive { chipButton("goforward.10", label: "快进 10 秒", size: 20, diameter: 48) { impact(.medium); playback.skip(10) } }
+            if !isLive { chipButton("goforward.10", label: "快进 10 秒", size: 24, diameter: 52) { impact(.medium); playback.skip(10) } }
         }
         // 拖动进度（手势或进度条）时，中间按钮整体隐藏，只留拖动状态指示。
         .opacity(playback.isScrubbing ? 0 : 1)
@@ -218,7 +236,7 @@ struct PlayerControlsView: View {
                 }
             } label: {
                 Image(systemName: playback.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .padding(.horizontal, 6).frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("字幕")
@@ -252,7 +270,7 @@ struct PlayerControlsView: View {
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.top, 2)
                 // 进度条热区上下有留白，往下收一点让文字靠近轨道。
                 .padding(.bottom, -8)
@@ -260,7 +278,8 @@ struct PlayerControlsView: View {
                 .opacity(playback.isScrubbing ? 0 : 1)
             Scrubber(playback: playback)
                 .overlay(alignment: .top) { SeekPreviewCard(playback: playback, maxWidth: isFullscreen ? 224 : 152) }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
+            // 玻璃外观与热区同为 44pt，相邻按钮间距 8pt。
             HStack(alignment: .center, spacing: 8) {
                 barGroup { DanmakuControls(danmaku: danmaku) { playback.isComposing = true } }
                 Spacer(minLength: 0)
@@ -269,7 +288,7 @@ struct PlayerControlsView: View {
                 barSolo(circle: true) { rateMenu }
                 if !isPanel { barSolo(circle: true) { fullscreenButton } }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             // 拖动时按钮行让位给预览卡（只隐藏、不移除，进度条位置不动）。
             .opacity(playback.isScrubbing ? 0 : 1)
         }
@@ -288,7 +307,7 @@ struct PlayerControlsView: View {
                     Color.black.opacity(0.28)
                         .clipShape(Circle())
                         .modifier(FloatingGlassCircle(clear: true))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .allowsHitTesting(false)
                 )
         } else {
@@ -299,7 +318,7 @@ struct PlayerControlsView: View {
                     Color.black.opacity(0.28)
                         .clipShape(Capsule())
                         .modifier(FloatingGlassCapsule(clear: true))
-                        .frame(height: 34)
+                        .frame(height: 44)
                         .allowsHitTesting(false)
                 )
         }
@@ -314,7 +333,7 @@ struct PlayerControlsView: View {
                 Color.black.opacity(0.28)
                     .clipShape(Capsule())
                     .modifier(FloatingGlassCapsule(clear: true))
-                    .frame(height: 34)
+                    .frame(height: 44)
                     .allowsHitTesting(false)
             )
     }
@@ -327,9 +346,9 @@ struct PlayerControlsView: View {
         } label: {
             Group {
                 if playback.rate == 1 {
-                    Image(systemName: "speedometer").font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "speedometer").font(.system(size: 20, weight: .semibold))
                 } else {
-                    Text(rateText(playback.rate)).font(.footnote.weight(.bold).monospacedDigit())
+                    Text(rateText(playback.rate)).font(.subheadline.weight(.bold).monospacedDigit())
                 }
             }
             .frame(width: 42, height: 44)
@@ -347,7 +366,7 @@ struct PlayerControlsView: View {
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 19, weight: .semibold))
                 .frame(width: 42, height: 44)
                 .contentShape(Rectangle())
         }
@@ -454,7 +473,7 @@ private struct Scrubber: View {
 struct PlayerGlassChip: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .frame(minWidth: 34, minHeight: 34, maxHeight: 34)
+            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
             // 亮画面上也要看得清：玻璃下面垫一层淡黑。
             .background(Color.black.opacity(0.28), in: Capsule())
             .modifier(FloatingGlassCapsule(interactive: true, clear: true))
