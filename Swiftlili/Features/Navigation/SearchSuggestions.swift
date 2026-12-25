@@ -2,11 +2,14 @@ import AppKit
 import SwiftUI
 import SwiftliliKit
 
-/// 工具栏里的搜索框。比 `NSSearchField` 多两件事：
+/// 工具栏里的搜索框。比 `NSSearchField` 多三件事：
 /// 1. 取得焦点时通知外部（弹出历史 / 联想）；已有焦点时再点一下也通知，因为弹层可能已被系统收起。
 /// 2. 暴露“正在编辑”状态，避免刷新时覆盖用户正在输入的文字。
+/// 3. 叉号自己处理：macOS 12 上系统的清除不一定通知到外部，旧词会被刷新填回来。
 final class SuggestingSearchField: NSSearchField {
     var onFocus: (() -> Void)?
+    /// 点叉号清空后。
+    var onClear: (() -> Void)?
 
     var isEditing: Bool { currentEditor() != nil }
 
@@ -43,10 +46,27 @@ final class SuggestingSearchField: NSSearchField {
             guard let self, event.window === self.window, self.window != nil else { return event }
             let point = self.convert(event.locationInWindow, from: nil)
             if self.bounds.contains(point) {
+                // 叉号在右端一个正方形区域里（有内容时文字不会排到这里）。
+                if !self.stringValue.isEmpty, point.x > self.bounds.maxX - max(self.bounds.height, 24) {
+                    self.clear()
+                    return nil
+                }
                 DispatchQueue.main.async { [weak self] in self?.onFocus?() }
             }
             return event
         }
+    }
+
+    /// 清空并留在输入状态，可以接着打字。
+    private func clear() {
+        if let editor = currentEditor() as? NSTextView {
+            editor.inputContext?.discardMarkedText()
+            editor.unmarkText()
+            editor.string = ""
+        }
+        stringValue = ""
+        if !isEditing { focus() }
+        onClear?()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -178,15 +198,16 @@ private struct SearchSuggestionsView: View {
         .padding(.vertical, 6)
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
+        .glassPopover()
     }
 
     private func header(_ title: String) -> some View {
-        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(Color.glassSecondary)
             .padding(.horizontal, 12).padding(.vertical, 5)
     }
 
     private func empty(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(.secondary)
+        Text(text).font(.callout).foregroundStyle(Color.glassSecondary)
             .frame(maxWidth: .infinity).padding(.vertical, 14)
     }
 
@@ -205,15 +226,15 @@ private struct SuggestionRow<T: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(hovering ? Color.white : Color.secondary).frame(width: 16)
+            Image(systemName: symbol).foregroundStyle(hovering ? Color.glassOnHighlight : Color.glassSecondary).frame(width: 16)
             Text(title).lineLimit(1)
             Spacer(minLength: 8)
-            trailing.foregroundStyle(hovering ? Color.white : Color.secondary.opacity(0.7))
+            trailing.foregroundStyle(hovering ? Color.glassOnHighlight : Color.glassSecondary)
         }
-        .foregroundStyle(hovering ? Color.white : Color.primary)
+        .foregroundStyle(hovering ? Color.glassOnHighlight : Color.glassPrimary)
         .padding(.horizontal, 8).frame(height: 28)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(hovering ? Color.accentColor : Color.clear))
+            .fill(hovering ? Color.glassHighlight : Color.clear))
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

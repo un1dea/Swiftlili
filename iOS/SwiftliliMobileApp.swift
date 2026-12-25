@@ -72,6 +72,9 @@ final class SessionModel: ObservableObject {
     func restore() async {
         defer { isRestoring = false }
         #if DEBUG
+        await DebugSlowLoad.wait()
+        #endif
+        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-debugFakeUser") {   // DBGFAKE
             user = AuthenticatedUser(id: 1, name: "调试用户", avatarURL: nil, vipStatus: 1, vipType: 2, vipDueDate: nil)
             return

@@ -447,8 +447,19 @@ struct SectionScreen: View {
                       path.isEmpty else { return }
                 let bvid = args[i + 1]
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    path.append(Video(id: bvid, title: "", creator: "", views: "", published: "",
-                                      duration: "", thumbnailURL: nil, ownerID: nil))
+                    var v = Video(id: bvid, title: "", creator: "", views: "", published: "",
+                                  duration: "", thumbnailURL: nil, ownerID: nil)
+                    // 调试：再加 `-debugSeason 番剧ID` 就按番剧分集打开。
+                    if let s = args.firstIndex(of: "-debugSeason"), args.indices.contains(s + 1) { v.seasonID = Int64(args[s + 1]) }
+                    // 调试：`-debugHistoryEpisode 分集号` 走历史记录的路径（只给分集号，不带番剧信息）。
+                    if let e = args.firstIndex(of: "-debugHistoryEpisode"), args.indices.contains(e + 1), let ep = Int64(args[e + 1]) {
+                        let json = #"{"title":"调试历史","cover":"","author_name":"","author_mid":0,"duration":600,"progress":60,"view_at":0,"history":{"bvid":"","business":"pgc","epid":\#(ep)}}"#
+                        Task {
+                            guard let item = try? JSONDecoder().decode(HistoryItem.self, from: Data(json.utf8)),
+                                  let found = await HistoryReports.resolvingEpisodes([item]).first?.history.bvid else { return }
+                            path.append(Video(id: found, title: "调试历史", creator: "", views: "", published: "", duration: "", thumbnailURL: nil, ownerID: nil))
+                        }
+                    } else { path.append(v) }
                 }
             }
             #endif

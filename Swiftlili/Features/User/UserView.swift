@@ -83,35 +83,25 @@ struct UserView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var videoOrder: Binding<UserVideoOrder> {
+        Binding(get: { model.videoOrder }, set: { order in
+            Task { await model.changeVideoOrder(order) }
+        })
+    }
+
     /// 投稿视频的搜索和排序（只在「投稿视频」标签下出现，放在标签条同一行右侧）。
     private var videoControls: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("在 TA 的投稿中搜索", text: $videoKeywordInput)
-                    .textFieldStyle(.plain)
-                    .onSubmit { Task { await model.searchVideos(keyword: videoKeywordInput) } }
-                if !videoKeywordInput.isEmpty {
-                    Button {
-                        videoKeywordInput = ""
-                        Task { await model.searchVideos(keyword: "") }
-                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清空搜索")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(width: 220, height: 28)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            AppTextField(placeholder: "在 TA 的投稿中搜索", text: $videoKeywordInput, systemImage: "magnifyingglass",
+                         onClear: {
+                             videoKeywordInput = ""
+                             Task { await model.searchVideos(keyword: "") }
+                         },
+                         onSubmit: { Task { await model.searchVideos(keyword: videoKeywordInput) } })
+                .frame(width: 220)
 
-            Picker("排序", selection: Binding(
-                get: { model.videoOrder },
-                set: { order in Task { await model.changeVideoOrder(order) } }
-            )) {
-                ForEach(UserVideoOrder.allCases) { Text($0.title).tag($0) }
-            }
-            .labelsHidden()
-            .fixedSize()
+            FilterMenu(name: "排序", options: UserVideoOrder.allCases.map { ($0.title, $0) }, selection: videoOrder,
+                       symbol: "arrow.up.arrow.down")
         }
     }
 
@@ -282,12 +272,12 @@ struct UserView: View {
                     Button { Task { await model.toggleFollow() } } label: {
                         Label("已关注", systemImage: "checkmark").frame(width: 76)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.pill)
                 } else {
                     Button { Task { await model.toggleFollow() } } label: {
                         Label("关注", systemImage: "plus").frame(width: 76)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pillProminent)
                 }
             }
             .controlSize(.large)

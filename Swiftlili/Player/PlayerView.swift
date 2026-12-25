@@ -8,12 +8,40 @@ enum VideoHostRole: Int {
     case mini
 }
 
-private struct MiniPlayerCloseSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .environment(\.colorScheme, .dark)
-            .background(Circle().fill(Color.black.opacity(0.72)))
-            .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
+/// 起播前的底图：封面放大后模糊。
+struct PlayerCoverBackdrop: View {
+    let url: URL?
+    @State private var loaded: NSImage?
+
+    /// 列表页解码过的那张（各列表用的尺寸不同），在内存里就同步取到，不等异步加载。
+    private var image: NSImage? {
+        guard let url else { return nil }
+        for size in [720, 480, 320, 960] {
+            if let cached = ImageRepository.shared.cachedImage(for: url, maximumPixelSize: size) { return cached }
+        }
+        return loaded
+    }
+
+    var body: some View {
+        Color.black
+            .overlay {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .blur(radius: 30, opaque: true)
+                        .overlay(Color.black.opacity(0.3))
+                        .transition(.opacity)
+                }
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: url) {
+                loaded = nil
+                guard let url, image == nil else { return }
+                let result = try? await ImageRepository.shared.image(for: url, maximumPixelSize: 720)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.2)) { loaded = result }
+            }
     }
 }
 
@@ -39,25 +67,21 @@ struct PlayerLoadingOverlay: View {
                         ProgressView()
                             .controlSize(.regular)
                             .frame(width: 44, height: 44)
-                            .modifier(PlayerGlass(shape: Circle(), interactive: false))
+                            .glassSurface(.panel, in: .circle)
                         if showsSpeed {
-                            NetworkSpeedText()
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .playerHUDSurface()
+                            NetworkSpeedText(capsule: true)
                         }
                     }
                 } else {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(message)
-                            .font(.system(size: 13, weight: .medium))
+                    // 首次加载只放圆环和网速，让模糊封面做主角；文字说明留给旁白。
+                    VStack(spacing: 10) {
+                        LoadingRing()
                         if showsSpeed { NetworkSpeedText() }
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 11)
-                    .playerHUDSurface()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(message)
                 }
             }
-            .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
             .opacity(visible ? 1 : 0)
             .animation(.easeOut(duration: 0.18), value: visible)
@@ -77,14 +101,20 @@ struct PlayerLoadingOverlay: View {
 
 /// 实时下载速度：每 0.5 秒取一次本机桥的累计字节数，按最近约 1 秒的增量算。
 private struct NetworkSpeedText: View {
+    var capsule = false
     @State private var samples: [(time: Date, bytes: Int64)] = []
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        Text(label)
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.7))
-            .frame(minWidth: 64)
+        Group {
+            if capsule {
+                text.padding(.horizontal, 10).padding(.vertical, 5).glassSurface(.panel, in: .capsule)
+            } else {
+                text.shadow(color: .black.opacity(0.5), radius: 2)
+            }
+        }
+            // 还没量到或没有流量时不显示（仍占位，圆环不跳动）。
+            .opacity(label == nil ? 0 : 1)
             .onAppear { sample(Date()) }
             .onReceive(timer) { sample($0) }
     }
@@ -94,12 +124,76 @@ private struct NetworkSpeedText: View {
         if samples.count > 3 { samples.removeFirst() }
     }
 
-    private var label: String {
+    private var text: some View {
+        Text(label ?? "0 KB/s")
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.75))
+            .frame(minWidth: 64)
+    }
+
+    private var label: String? {
         guard let first = samples.first, let last = samples.last,
-              last.time.timeIntervalSince(first.time) > 0.2 else { return "— KB/s" }
+              last.time.timeIntervalSince(first.time) > 0.2 else { return nil }
         let rate = Double(last.bytes - first.bytes) / last.time.timeIntervalSince(first.time)
+        if rate < 1024 { return nil }
         if rate >= 1_048_576 { return String(format: "%.1f MB/s", rate / 1_048_576) }
         return String(format: "%.0f KB/s", rate / 1024)
+    }
+}
+
+/// 白色细圆环。转动交给 Core Animation，不占主线程。
+private struct LoadingRing: View {
+    var diameter: CGFloat = 28
+
+    var body: some View {
+        Layer().frame(width: diameter, height: diameter)
+    }
+
+    private struct Layer: NSViewRepresentable {
+        func makeNSView(context: Context) -> RingView { RingView() }
+        func updateNSView(_ nsView: RingView, context: Context) {}
+    }
+
+    final class RingView: NSView {
+        private let track = CAShapeLayer()
+        private let arc = CAShapeLayer()
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            for (shape, alpha) in [(track, 0.22), (arc, 1.0)] {
+                shape.fillColor = nil
+                shape.strokeColor = NSColor.white.withAlphaComponent(alpha).cgColor
+                shape.lineWidth = 2.5
+                shape.lineCap = .round
+                layer?.addSublayer(shape)
+            }
+            arc.strokeEnd = 0.25
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            let path = CGPath(ellipseIn: bounds.insetBy(dx: 1.25, dy: 1.25), transform: nil)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for shape in [track, arc] { shape.frame = bounds; shape.path = path }
+            CATransaction.commit()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = -2 * Double.pi
+            spin.duration = 0.9
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            arc.add(spin, forKey: "spin")
+        }
     }
 }
 
@@ -247,10 +341,9 @@ struct PlayerSpeedBoostBadge: View {
                 Text("\(PlaybackController.rateLabel(PlayerKeyMonitor.boostRate)) 快进中")
             }
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.white)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .playerHUDSurface()
+            .glassSurface(.panel, in: .capsule)
             .padding(.top, 18)
             .allowsHitTesting(false)
         }
@@ -298,10 +391,8 @@ struct PlaybackEndedOverlay: View {
                             } label: {
                                 Image(systemName: "arrow.counterclockwise")
                                     .font(.system(size: 22, weight: .medium))
-                                    .foregroundStyle(.white)
                                     .frame(width: 56, height: 56)
-                                    .background(Circle().fill(Color.white.opacity(0.16)))
-                                    .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                                    .glassSurface(.control, in: .circle, interactive: true)
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
@@ -319,7 +410,7 @@ struct PlaybackEndedOverlay: View {
                                         .font(.system(size: 22, weight: .medium))
                                         .foregroundStyle(.white)
                                         .frame(width: 56, height: 56)
-                                        .background(Circle().fill(Color.biliPink))
+                                        .background(Circle().fill(Color.glassHighlight))
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
@@ -364,7 +455,7 @@ struct VolumeControl: View {
         .buttonStyle(.plain)
         .help(controller.isMuted ? "取消静音" : "静音")
         .accessibilityLabel(controller.isMuted ? "取消静音" : "静音")
-        .padding(2).playerChip(Circle())
+        .padding(2).playerChip(.circle)
         .onHover { setHover($0) }
         // 浮层的底边落在按钮上沿之上 8pt；overlay 不参与布局，不会改变控制栏的尺寸。
         .overlay(alignment: .bottom) {
@@ -372,7 +463,7 @@ struct VolumeControl: View {
                 slider
                     .frame(width: 28, height: trackHeight)
                     .padding(.vertical, 10)
-                    .playerChip(Capsule())
+                    .playerChip(.capsule)
                     .onHover { setHover($0) }
                     .background(bridge)
                     .fixedSize()
@@ -405,8 +496,8 @@ struct VolumeControl: View {
         GeometryReader { proxy in
             let h = max(proxy.size.height, 1)
             ZStack(alignment: .bottom) {
-                Capsule().fill(Color.white.opacity(0.28)).frame(width: 4)
-                Capsule().fill(Color.white).frame(width: 4, height: max(0, h * level))
+                Capsule().fill(Color.glassFill).frame(width: 4)
+                Capsule().fill(Color.glassPrimary).frame(width: 4, height: max(0, h * level))
                 Circle().fill(Color.white).frame(width: 12, height: 12)
                     .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                     .offset(y: -min(max(h * level - 6, 0), h - 12))
@@ -525,6 +616,11 @@ struct PlayerStage: View, Equatable {
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
                 onMouseMoved: revealControls
             )
+            // 起播前用模糊封面代替纯黑画面。
+            if !controller.isLive, !controller.hasStartedPlayback {
+                PlayerCoverBackdrop(url: controller.loadingCover)
+                    .transition(.opacity)
+            }
             // 手势层放在**最上层**：它自己按 `isPointInteractive` 把控件栏那块
             // 让出去，所以控件依旧可点，而画面上的单击/双击/按住都由它统一判定。
             //
@@ -577,10 +673,9 @@ struct PlayerStage: View, Equatable {
                             Text("\(PlaybackController.rateLabel(controller.speed)) 快进中")
                         }
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .playerHUDSurface()
+                        .glassSurface(.panel, in: .capsule)
                         .padding(.top, 18)
                         .allowsHitTesting(false)
                     }
@@ -595,15 +690,20 @@ struct PlayerStage: View, Equatable {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { openPlayingVideo() }
+                if controller.showsBlockingLoadingOverlay {
+                    LoadingRing(diameter: 24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("正在加载视频")
+                }
                 VStack {
                     HStack {
                         Spacer()
-                        Button { controller.stop() } label: {
+                        Button { controller.close() } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
-                                .modifier(MiniPlayerCloseSurface())
+                                .glassSurface(.control, in: .circle, interactive: true)
                         }
                         .buttonStyle(.plain).padding(8).help("关闭 Mini Player")
                     }
@@ -612,8 +712,13 @@ struct PlayerStage: View, Equatable {
             } else {
                 // 诊断：全屏时不放弹幕图层（怀疑它与全屏死机有关）。
                 if controller.hasStartedPlayback, !(controller.isVideoFullscreen && !PlaybackController.showsDanmakuInFullscreen) {
-                    DanmakuOverlay(messages: controller.danmakuMessages, controller: controller)
+                    DanmakuOverlay(messages: controller.danmakuMessages, controller: controller,
+                                   bottomInset: controlsVisible ? PlayerControls.reservedHeight : 0)
                         .opacity(controller.isLoadingVideo ? 0 : 1)
+                }
+                if controller.hasStartedPlayback, !controller.isLive {
+                    CommandDanmakuOverlay(controller: controller,
+                                          bottomInset: controlsVisible ? PlayerControls.reservedHeight : 0)
                 }
                 if controlsVisible || keepsControlsMounted {
                     PlayerControls(
@@ -696,7 +801,7 @@ struct PlayerStage: View, Equatable {
         guard isMini, let bvid = controller.bvid else { return }
         // 直播的 bvid 是 "live:房间号"，要回直播间，不能当视频打开（会报“请求错误”）。
         if bvid.hasPrefix("live:"), let room = Int64(bvid.dropFirst(5)) { appState.openLiveRoom(room) }
-        else { appState.openVideo(bvid) }
+        else { appState.openVideo(bvid, cover: controller.loadingCover) }
     }
 
     private func scheduleControlsHide() {
@@ -768,10 +873,6 @@ private struct PlayerStageShape: Shape {
 
 
 
-/// 把承载它的窗口（NSPopover 的窗口）固定成深色外观。
-///
-/// SwiftUI 的 `.environment(\.colorScheme, .dark)` 只改 SwiftUI 的取色，
-/// 弹层背后那层系统材质仍按窗口外观渲染，所以浅色系统下会是一块白玻璃。
 /// 键盘调音量时浮在画面顶部的小提示：喇叭图标 + 细进度条 + 百分比。
 private struct PlayerVolumeHUD: View {
     let volume: Int
@@ -792,21 +893,20 @@ private struct PlayerVolumeHUD: View {
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 16)
             Capsule()
-                .fill(.white.opacity(0.22))
+                .fill(Color.glassFill)
                 .frame(width: 84, height: 4)
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(.white)
+                        .fill(Color.glassPrimary)
                         .frame(width: 84 * CGFloat(effectiveVolume) / 100, height: 4)
                 }
             Text("\(effectiveVolume)%")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .frame(minWidth: 34, alignment: .trailing)
         }
-        .foregroundStyle(.white)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .playerHUDSurface()
+        .glassSurface(.panel, in: .capsule)
         .animation(.easeOut(duration: 0.12), value: effectiveVolume)
     }
 }
@@ -835,7 +935,7 @@ struct LiveEndedOverlay: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 18)
                             .frame(height: 34)
-                            .background(Color.biliPink, in: Capsule())
+                            .background(Color.glassHighlight, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .pointerCursor()
@@ -885,29 +985,27 @@ struct UpNextPromptView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("接下来播放 · \(info.seconds) 秒")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(Color.glassSecondary)
                 Text(info.title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
                     .lineLimit(2)
                     .frame(maxWidth: 220, alignment: .leading)
                 HStack(spacing: 8) {
                     Button { controller.acceptUpNext() } label: {
-                        Text("立即播放").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        Text("立即播放").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.glassOnHighlight)
                             .padding(.horizontal, 12).frame(height: 26)
-                            .background(Capsule().fill(AppTheme.accent))
+                            .background(Capsule().fill(Color.glassHighlight))
                     }
                     Button { controller.cancelUpNext() } label: {
-                        Text("取消").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                        Text("取消").font(.system(size: 12, weight: .medium))
                             .padding(.horizontal, 12).frame(height: 26)
-                            .playerChip(Capsule())
+                            .glassSurface(.fill, in: .capsule)
                     }
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(12)
-        .modifier(PlayerGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false, cornerRadius: 16))
-        .environment(\.colorScheme, .dark)
+        .glassSurface(.panel, in: .rounded(16))
     }
 }

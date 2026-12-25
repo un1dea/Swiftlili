@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import SwiftliliKit
 
-/// 简洁弹幕：画面右侧的安静弹幕流 —— 只占约 30% 宽，最多 5 行小胶囊，新的淡入、旧的淡出，不遮挡画面中心；
-/// 弹幕高峰自动限流到可读的速度（1 秒最多 3 条）。
+/// 简洁弹幕：画面右侧的安静弹幕流 —— 只占约 30% 宽，铺满整个画面高度，不遮挡画面中心；
+/// 新的从底部进来、把整列往上推，最旧的从顶部推出去。弹幕高峰自动限流到可读的速度（1 秒最多 3 条）。
 ///
 /// 时间基准是视频时间：跳转 / 暂停 / 倍速都自然正确。滚动弹幕不在这里 —— 见 `DanmakuCanvas`。
 @MainActor
@@ -23,6 +23,9 @@ final class SimpleDanmakuView: NSView {
     var opacity: Double = 0.9 { didSet { layer?.opacity = Float(opacity) } }
     var fontScale: Double = 1 { didSet { if fontScale != oldValue { needsReset = true } } }
     var isFullscreen = false { didSet { if isFullscreen != oldValue { needsReset = true } } }
+    /// 控制栏露出时要让开的高度；整列跟着平滑上移 / 落回。
+    var bottomInset: CGFloat = 0 { didSet { if bottomInset != oldValue { layoutRows(animated: true) } } }
+    private var baseline: CGFloat { bounds.height - max(12, bottomInset) }
     var currentTime: () -> Double = { 0 }
     private var lastOwnID: UInt64?
     var ownDanmaku: () -> DanmakuMessage? = { nil }
@@ -32,7 +35,9 @@ final class SimpleDanmakuView: NSView {
     // MARK: 内部状态
 
     private struct Live { let layer: CALayer; let endTime: Double; var isOwn = false }
-    private var items: [Live] = []             // 从新到旧（下标 0 在最上面）
+    private var items: [Live] = []             // 从新到旧（下标 0 在最下面）
+    /// 没被推出去的弹幕最多留这么久，免得冷场时旧的一直挂着。到期的总是最上面那几条。
+    private static let lifetime: Double = 12
     private var recentTimes: [Double] = []     // 限流用：最近显示过的视频时间
     private var timer: Timer?
     private var nextIndex = 0
@@ -109,23 +114,21 @@ final class SimpleDanmakuView: NSView {
         while lo < hi { let mid = (lo + hi) / 2; if messages[mid].time <= now { lo = mid + 1 } else { hi = mid } }
         nextIndex = lo
         var start = lo
-        while start > 0, messages[start - 1].time > now - 3 { start -= 1 }
-        for i in start..<lo { spawn(messages[i], now: now) }
+        while start > 0, messages[start - 1].time > now - Self.lifetime { start -= 1 }
+        for i in start..<lo { spawn(messages[i], now: now, animated: false) }
         lastTime = now
     }
 
     private func expire(at now: Double) {
         guard !items.isEmpty else { return }
-        let before = items.count
         for item in items where now >= item.endTime { fade(item.layer, remove: true) }
         items.removeAll { now >= $0.endTime }
-        if items.count != before, let h = items.first?.layer.bounds.height { layoutRows(step: h + 6) }
     }
 
     // MARK: 生成与排布
 
-    /// `own`：自己发的弹幕，不受限流 / 上限约束，白色描边，停留更久。
-    private func spawn(_ m: DanmakuMessage, now: Double, own: Bool = false) {
+    /// `own`：自己发的弹幕，不受限流约束，白色描边。
+    private func spawn(_ m: DanmakuMessage, now: Double, own: Bool = false, animated: Bool = true) {
         if !own {
             guard m.mode >= 1, m.mode <= 6 else { return }
             recentTimes.removeAll { $0 < m.time - 1 }
@@ -133,34 +136,64 @@ final class SimpleDanmakuView: NSView {
             recentTimes.append(m.time)
         }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        guard let image = Self.render(m.text, color: m.color, fontSize: max(13, fontSize * 0.72), scale: scale, own: own) else { return }
+        guard let image = Self.render(m.text, color: m.color, fontSize: max(13, fontSize * 0.72), maxWidth: floor(bounds.width * 0.3), scale: scale, own: own) else { return }
         let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let layer = CALayer()
         layer.contents = image
         layer.contentsScale = scale
-        let w = min(size.width, bounds.width * 0.3)
-        layer.bounds = CGRect(x: 0, y: 0, width: w, height: size.height)
-        layer.contentsRect = CGRect(x: 0, y: 0, width: w / size.width, height: 1)     // 太长的文字只显示前面一段
+        layer.bounds = CGRect(origin: .zero, size: size)
         layer.anchorPoint = CGPoint(x: 1, y: 0)
-        layer.position = CGPoint(x: bounds.width - 12, y: 12)
-        layer.opacity = 0
-        self.layer?.addSublayer(layer)
-        items.insert(Live(layer: layer, endTime: now + (own ? 7 : 5), isOwn: own), at: 0)
-        while items.count > 5, let i = items.lastIndex(where: { !$0.isOwn }) { fade(items.remove(at: i).layer, remove: true) }
-        layoutRows(step: size.height + 6)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.25)
-        layer.opacity = 1
+        CATransaction.setDisableActions(true)
+        // 先放在最终位置下面一行，和整列用同样的动画一起上移。
+        layer.position = CGPoint(x: bounds.width - 12, y: baseline + Self.spacing)
+        self.layer?.addSublayer(layer)
         CATransaction.commit()
+        items.insert(Live(layer: layer, endTime: (own ? now : min(now, m.time)) + Self.lifetime, isOwn: own), at: 0)
+        layoutRows(animated: animated)
+        if animated {
+            let appear = CABasicAnimation(keyPath: "opacity")
+            appear.fromValue = 0
+            appear.duration = Self.moveDuration
+            layer.add(appear, forKey: "appear")
+        }
     }
 
-    private func layoutRows(step: CGFloat) {
+    private static let spacing: CGFloat = 6
+    private static let moveDuration = 0.25
+
+    /// 从底部往上排；顶到画面上沿放不下的推出去。
+    private func layoutRows(animated: Bool) {
+        var bottom = baseline
+        var kept = items.count
         for (i, item) in items.enumerated() {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.22)
-            item.layer.position = CGPoint(x: item.layer.position.x, y: 12 + CGFloat(i) * step)
-            CATransaction.commit()
+            let y = bottom - item.layer.bounds.height
+            move(item.layer, to: y, animated: animated)
+            bottom = y - Self.spacing
+            if y < 12, i < kept { kept = i }
         }
+        for item in items[kept...] {
+            if animated { fade(item.layer, remove: true) } else { item.layer.removeFromSuperlayer() }
+        }
+        items.removeSubrange(kept...)
+    }
+
+    private func move(_ layer: CALayer, to y: CGFloat, animated: Bool) {
+        let from = (layer.presentation() ?? layer).position
+        let to = CGPoint(x: layer.position.x, y: y)
+        guard to != layer.position else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.position = to
+        if animated {
+            let slide = CABasicAnimation(keyPath: "position")
+            slide.fromValue = NSValue(point: from)
+            slide.toValue = NSValue(point: to)
+            slide.duration = Self.moveDuration
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(slide, forKey: "slide")
+        }
+        CATransaction.commit()
     }
 
     private func fade(_ layer: CALayer, remove: Bool) {
@@ -171,17 +204,17 @@ final class SimpleDanmakuView: NSView {
         CATransaction.commit()
     }
 
-    // MARK: 渲染（胶囊底的位图，按 文字+颜色+字号 缓存）
+    // MARK: 渲染（胶囊底的位图，按 文字+颜色+字号+限宽 缓存；超长的文字末尾用省略号）
 
-    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, scale: CGFloat, own: Bool = false) -> CGImage? {
-        let key = "\(own)|\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))" as NSString
+    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, maxWidth: CGFloat, scale: CGFloat, own: Bool = false) -> CGImage? {
+        let key = "\(own)|\(text)|\(color)|\(Int(fontSize * 10))|\(Int(maxWidth))|\(Int(scale))" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let fill = NSColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                            blue: CGFloat(color & 255) / 255, alpha: 1)
         let textSize = (text as NSString).size(withAttributes: [.font: font])
         let padX: CGFloat = 10, padY: CGFloat = 5
-        let w = ceil(textSize.width) + padX * 2, h = ceil(textSize.height) + padY * 2
+        let w = min(ceil(textSize.width) + padX * 2, maxWidth), h = ceil(textSize.height) + padY * 2
         let pw = Int(ceil(w * scale)), ph = Int(ceil(h * scale))
         guard pw > 0, ph > 0, pw < 8000,
               let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
@@ -199,7 +232,10 @@ final class SimpleDanmakuView: NSView {
             let ring = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: w - 2, height: h - 2), xRadius: (h - 2) / 2, yRadius: (h - 2) / 2)
             ring.lineWidth = 1.5; ring.stroke()
         }
-        (text as NSString).draw(at: CGPoint(x: padX, y: padY), withAttributes: [.font: font, .foregroundColor: fill])
+        let truncating = NSMutableParagraphStyle()
+        truncating.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(in: CGRect(x: padX, y: padY, width: w - padX * 2, height: ceil(textSize.height)),
+                                withAttributes: [.font: font, .foregroundColor: fill, .paragraphStyle: truncating])
         guard let image = ctx.makeImage() else { return nil }
         imageCache.setObject(image, forKey: key)
         return image
@@ -212,6 +248,7 @@ struct SimpleDanmaku: NSViewRepresentable {
     let messages: [DanmakuMessage]
     let controller: PlaybackController
     let settings: SettingsStore
+    var bottomInset: CGFloat = 0
 
     func makeNSView(context: Context) -> SimpleDanmakuView {
         let view = SimpleDanmakuView(frame: .zero)
@@ -229,6 +266,7 @@ struct SimpleDanmaku: NSViewRepresentable {
         view.fontScale = settings.danmakuFontScale
         view.ownDanmaku = { [weak controller] in controller?.ownDanmaku }
         view.isFullscreen = controller.isVideoFullscreen
+        view.bottomInset = bottomInset
         if view.messages.count != messages.count || view.messages.first?.id != messages.first?.id
             || view.messages.last?.id != messages.last?.id { view.messages = messages }
     }

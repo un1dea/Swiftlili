@@ -191,7 +191,7 @@ struct LiveRoomView: View {
             Text(message).font(.system(size: 13)).foregroundStyle(.red)
             Spacer()
             Button("重试") { Task { await model.reconnect() } }
-                .buttonStyle(.bordered)
+                .buttonStyle(.pill)
         }
         .padding(12)
         .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))

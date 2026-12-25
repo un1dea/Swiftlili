@@ -33,6 +33,13 @@ public enum APIError: LocalizedError {
     case invalidResponse
     case httpStatus(Int)
     case server(code: Int, message: String)
+    /// 番剧在当前地区没有版权。
+    case regionLocked
+
+    public static func isRegionLocked(_ error: Error) -> Bool {
+        if case APIError.regionLocked = error { return true }
+        return false
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -41,6 +48,7 @@ public enum APIError: LocalizedError {
         case .httpStatus(412): "请求过于频繁，请稍后重试"
         case let .httpStatus(status): "服务器返回 HTTP \(status)"
         case let .server(_, message): message
+        case .regionLocked: "因版权限制，该内容在你所在的地区无法播放。"
         }
     }
 }

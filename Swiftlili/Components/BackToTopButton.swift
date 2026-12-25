@@ -6,8 +6,7 @@ import SwiftUI
 /// 设计要点：
 /// - macOS 没有系统自带的回顶按钮，系统的做法是键盘（⌘↑ / Home）。所以按钮只是**补充**，同一个动作
 ///   也放进菜单栏「导航 › 回到顶部」（⌘↑），菜单栏要能找到每一个命令。
-/// - 它是浮在内容之上的功能层控件：macOS 26 用 Liquid Glass（`NSGlassEffectView`），更早的系统用 `NSVisualEffectView`
-///   材质；不上品牌色，保持单色，避免和封面抢眼。
+/// - 它是浮在内容之上的功能层控件：表面和颜色用公共玻璃（`Theme/Glass.swift`）；不上品牌色，保持单色，避免和封面抢眼。
 /// - 只在离开顶部一屏半以上才出现，淡入淡出；到顶部就收起，不常驻占位。
 /// - 36pt 的圆形点击区（≥ 28pt 的桌面最小尺寸），有悬停提示和 VoiceOver 标签；
 ///   滚动用缓动动画，开了「减少动态效果」就直接跳。
@@ -27,28 +26,14 @@ final class BackToTopButton: NSObject {
         let symbol = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "回到顶部")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))
         button.image = symbol
-        button.contentTintColor = .labelColor
+        button.contentTintColor = .glassPrimary
         button.toolTip = "回到顶部（⌘↑）"
         button.setAccessibilityLabel("回到顶部")
         button.frame = NSRect(x: 0, y: 0, width: size, height: size)
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: size, height: size))
-            glass.cornerRadius = size / 2
-            glass.contentView = button
-            container = glass
-        } else {
-            let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: size, height: size))
-            effect.material = .menu
-            effect.blendingMode = .withinWindow
-            effect.state = .active
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = size / 2
-            effect.layer?.borderWidth = 0.5
-            effect.layer?.borderColor = NSColor.separatorColor.cgColor
-            effect.layer?.masksToBounds = true
-            effect.addSubview(button)
-            container = effect
-        }
+        let glass = FloatingGlassView(cornerRadius: size / 2, underlaid: false)
+        glass.frame = NSRect(x: 0, y: 0, width: size, height: size)
+        glass.contentView.addSubview(button)
+        container = glass
         super.init()
         button.target = self
         button.action = #selector(scrollToTop)

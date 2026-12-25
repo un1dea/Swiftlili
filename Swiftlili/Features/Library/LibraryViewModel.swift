@@ -10,13 +10,24 @@ final class LibraryViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published private(set) var hasMore = true
-    /// 浏览记录搜索关键词。
-    ///
-    /// 历史是**消费端**记录，没有可靠的"搜索历史"接口（在 API 上找这个参数
-    /// 等于赌一个可能不存在的东西），所以这里做**本地过滤已加载的记录** ——
-    /// 确定能用，而且历史列表本来就是按时间倒序、翻页加载的。
-    /// 收藏夹有服务端的 `keyword` 参数，所以搜索框只在历史模式下出现。
-    @Published var searchText = ""
+    /// 浏览记录搜索关键词：停止输入片刻后用 B 站的历史搜索接口查全部记录。
+    @Published var searchText = "" { didSet { if searchText != oldValue { scheduleSearch() } } }
+    private var searchTask: Task<Void, Never>?
+    /// 当前列表对应的关键词（空 = 普通历史列表）。
+    private var activeKeyword = ""
+    private var trimmedSearchText: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        let keyword = trimmedSearchText
+        guard keyword != activeKeyword else { return }
+        searchTask = Task { [weak self] in
+            // 清空时立即恢复，打字时防抖。
+            if !keyword.isEmpty { try? await Task.sleep(nanoseconds: 350_000_000) }
+            guard !Task.isCancelled else { return }
+            await self?.load(user: nil)
+        }
+    }
 
     /// 历史记录的类型过滤（对应接口的 `type`）。
     enum HistoryFilter: String, CaseIterable { case all, archive, live
@@ -24,19 +35,8 @@ final class LibraryViewModel: ObservableObject {
     }
     @Published var historyFilter: HistoryFilter = .all
 
-    /// 过滤后的列表。无关键词时就是原列表。
-    var filteredVideos: [Video] {
-        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !keyword.isEmpty else { return videos }
-        return videos.filter {
-            $0.title.lowercased().contains(keyword) || $0.creator.lowercased().contains(keyword)
-        }
-    }
-
-    /// 过滤后是否一条都没匹配上（用于"继续加载更多"和空态提示）。
-    var hasNoMatches: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filteredVideos.isEmpty
-    }
+    /// 搜索没有任何结果（空态提示用）。
+    var hasNoMatches: Bool { !activeKeyword.isEmpty && videos.isEmpty }
     let mode: Mode
     private var historyMax: Int64 = 0
     private var historyViewAt = 0
@@ -64,6 +64,7 @@ final class LibraryViewModel: ObservableObject {
         generation += 1
         let gen = generation
         resetPagination()
+        activeKeyword = mode == .history ? trimmedSearchText : ""
         replaceOnNextPage = true
         isLoading = true; errorMessage = nil
         defer { if gen == generation { isLoading = false } }
@@ -137,6 +138,20 @@ final class LibraryViewModel: ObservableObject {
 
     private func fetchNextPage(user: AuthenticatedUser?, generation gen: Int) async throws {
         switch mode {
+        case .history where !activeKeyword.isEmpty:
+            let nextPage = page + 1
+            let response = try await APIClient.shared.send(HistorySearchEndpoint(
+                keyword: activeKeyword, page: nextPage, business: historyFilter.rawValue))
+            guard gen == generation else { return }
+            guard response.code == 0, let data = response.data else {
+                throw APIError.server(code: response.code, message: response.message)
+            }
+            let next = await HistoryReports.resolvingEpisodes(data.list ?? []).compactMap(historyVideo)
+            guard gen == generation else { return }
+            appendUnique(next)
+            page = nextPage
+            hasMore = data.hasMore && !(data.list ?? []).isEmpty
+
         case .history:
             let oldMax = historyMax
             let oldViewAt = historyViewAt
@@ -169,10 +184,12 @@ final class LibraryViewModel: ObservableObject {
                 throw APIError.server(code: response.code, message: response.message)
             }
             appendUnique(data.list.map { item in
-                Video(id: item.bvid, title: item.title, creator: item.owner.name,
+                var video = Video(id: item.bvid, title: item.title, creator: item.owner.name,
                       views: "\(Formatters.count(item.stat.view))播放", published: "",
                       duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.pic),
                       ownerID: item.owner.mid, danmaku: item.stat.danmaku, comments: item.stat.reply)
+                video.aspect = item.dimension?.aspect
+                return video
             })
             page = 1
             hasMore = false

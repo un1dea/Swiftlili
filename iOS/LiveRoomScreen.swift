@@ -18,6 +18,9 @@ final class LiveRoomModel: ObservableObject {
     @Published private(set) var qualities: [LiveQuality] = []
     @Published private(set) var currentQN = 0
     @Published var isFullscreen = false
+    /// 竖屏直播（宽 < 高）：不自动全屏，手动全屏也不旋转。先按接口标记，画面出来后以实际尺寸为准。
+    private(set) var isPortraitVideo = false
+    private var sizeObserver: AnyCancellable?
 
     private var desiredQN = 10000
     private var isStarting = false
@@ -93,6 +96,7 @@ final class LiveRoomModel: ObservableObject {
             }
             qualities = play.qualities
             currentQN = play.currentQN
+            if playback == nil, let portrait = payload.isPortrait { setPortraitVideo(portrait) }
             errorMessage = nil
             // AVFoundation 只认 HLS：依次试每个候选地址，第一个能起播的就用。
             for url in play.candidateURLs where url.pathExtension != "flv" {
@@ -150,13 +154,38 @@ final class LiveRoomModel: ObservableObject {
     }
 
     private func attach(_ player: AVPlayer) {
+        // 换清晰度会重建播放器：原来在全屏就留在全屏。
+        let wasFullscreen = playback?.isFullscreen ?? false
         playback?.pause(); playback?.tearDown()
         let state = PlaybackState(player: player, fallbackDuration: 0)
         state.onFullscreenChange = { [weak self] full in self?.setFullscreen(full) }
         playback = state
         danmaku.startLive(player: player)
-        if wantsFullscreen { state.isFullscreen = true }
+        // 连麦、换推流设备会在直播途中改变画面方向，所以一直观察。
+        sizeObserver = player.currentItem?.publisher(for: \.presentationSize)
+            .filter { $0.width > 0 && $0.height > 0 }
+            .map { $0.width < $0.height }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] portrait in MainActor.assumeIsolated { self?.setPortraitVideo(portrait) } }
+        if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
         state.play()
+    }
+
+    private func setPortraitVideo(_ portrait: Bool) {
+        guard portrait != isPortraitVideo else { return }
+        isPortraitVideo = portrait
+        guard orientationObserver != nil else { return }
+        OrientationPolicy.shared.setPortraitLocked(portrait)
+        guard let playback, playback.isFullscreen else {
+            // 横握着等到的是横屏画面：补上自动全屏。
+            if !portrait, wantsFullscreen, playback != nil { setAuto(true) }
+            return
+        }
+        // 变成竖屏：横握带来的全屏退出来，手动全屏的转回竖屏。
+        // 变成横屏：保持现在的方向，手机横过来时系统自己会转（中途强行转屏很突兀）。
+        guard portrait else { return }
+        if heldLandscape { heldLandscape = false; playback.isFullscreen = false } else { OrientationRequest.portrait() }
     }
 
     // MARK: 离开 / 回来
@@ -168,6 +197,8 @@ final class LiveRoomModel: ObservableObject {
     }
 
     func resume() {
+        // 从别的页面返回：按本页画面重新设定是否锁竖屏。
+        if UIDevice.current.userInterfaceIdiom == .phone, playback != nil { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
         guard shouldResume else { return }
         shouldResume = false
         playback?.play()
@@ -176,6 +207,7 @@ final class LiveRoomModel: ObservableObject {
     func stop() {
         chat.onDanmakuTexts = nil; chat.onRoomStatusChange = nil
         chat.stop()
+        sizeObserver = nil
         danmaku.stop()
         playback?.pause()
         if isFullscreen { setFullscreen(false) }
@@ -188,6 +220,7 @@ final class LiveRoomModel: ObservableObject {
     func startOrientationTracking() {
         guard UIDevice.current.userInterfaceIdiom == .phone, orientationObserver == nil else { return }
         OrientationPolicy.shared.retainLandscape()
+        OrientationPolicy.shared.setPortraitLocked(isPortraitVideo)
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
@@ -200,6 +233,7 @@ final class LiveRoomModel: ObservableObject {
         NotificationCenter.default.removeObserver(token)
         orientationObserver = nil
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        OrientationPolicy.shared.setPortraitLocked(false)
         if OrientationPolicy.shared.releaseLandscape() { OrientationRequest.portrait() }
     }
 
@@ -209,7 +243,7 @@ final class LiveRoomModel: ObservableObject {
         applyDeviceOrientation()
         // 在内屏进的全屏没有转过屏：合上后补上横屏。等根控制器按小屏更新完方向限制再请求。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.isFullscreen else { return }
+            guard let self, self.isFullscreen, !self.isPortraitVideo else { return }
             OrientationRequest.landscape()
         }
     }
@@ -217,7 +251,7 @@ final class LiveRoomModel: ObservableObject {
     /// 直板 iPhone 的规则：界面是横的就全屏。只靠设备转动通知会漏掉"本来就横着"的情况
     /// （横着打开视频页、横着合上 iPhone Duo）。
     func matchInterfaceShape() {
-        guard orientationObserver != nil, DeviceLayout.isSmallPhone,
+        guard orientationObserver != nil, DeviceLayout.isSmallPhone, !isPortraitVideo,
               let size = DeviceLayout.window?.bounds.size, size.width > size.height, !isFullscreen else { return }
         setAuto(true)
     }
@@ -227,26 +261,33 @@ final class LiveRoomModel: ObservableObject {
         OrientationRequest.relaxIfSatisfied()
         switch UIDevice.current.orientation {
         case .landscapeLeft, .landscapeRight: setAuto(true)
-        case .portrait: setAuto(false)
+        // 只撤销"横握"带来的全屏：手动全屏时手机本来就是竖着的，晃一下不该退出。
+        case .portrait: if heldLandscape { setAuto(false) } else { wantsFullscreen = false }
         default: break
         }
     }
 
+    private var heldLandscape = false
+
     private func setAuto(_ value: Bool) {
         wantsFullscreen = value
+        // 竖屏画面：横握手机也不自动全屏。
+        if isPortraitVideo, value { return }
+        heldLandscape = value
         if let playback, playback.isFullscreen != value { playback.isFullscreen = value }
     }
 
     private func setFullscreen(_ full: Bool) {
-        if !DeviceLayout.isSmallPhone {
-            withAnimation(.easeInOut(duration: 0.3)) { isFullscreen = full }
+        if !DeviceLayout.isSmallPhone || isPortraitVideo {
+            // 竖屏画面全屏不转屏，没有系统转屏动画：自己做"原位置 → 铺满"的布局动画。
+            withAnimation(.easeInOut(duration: 0.35)) { isFullscreen = full }
         } else {
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) { isFullscreen = full }
         }
         FullscreenCoordinator.shared.isFullscreen = full
         StatusBarStyleCenter.shared.setHidden(full)
-        if full { OrientationRequest.landscape() } else { OrientationRequest.portrait() }
+        if full { if !isPortraitVideo { OrientationRequest.landscape() } } else { OrientationRequest.portrait() }
     }
 }
 
@@ -317,8 +358,8 @@ struct LiveRoomScreen: View {
                     .offset(y: top)
             }
             .frame(width: W, height: H, alignment: .topLeading)
-            .transaction { t in if DeviceLayout.isSmallPhone { t.animation = nil } }
-            .animation(!DeviceLayout.isSmallPhone ? .easeInOut(duration: 0.35) : nil, value: full)
+            .transaction { t in if DeviceLayout.isSmallPhone && !model.isPortraitVideo { t.animation = nil } }
+            .animation(!DeviceLayout.isSmallPhone || model.isPortraitVideo ? .easeInOut(duration: 0.35) : nil, value: full)
             .onAppear { refreshInsets() }
             .onChange(of: geo.size) { _ in refreshInsets(); model.matchInterfaceShape() }
             .onChange(of: min(geo.size.width, geo.size.height) >= 600) { _ in model.screenSizeChanged() }
@@ -459,45 +500,44 @@ struct LiveRoomScreen: View {
 struct LiveChatList: View {
     @ObservedObject var chat: LiveChatModel
     @State private var stickToBottom = true
+    /// 加一就滚到最新一条。
+    @State private var jump = 0
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(chat.items) { item in
-                        LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).id(item.id)
-                    }
-                    // 锚点连同给标签栏让位的留白：滚到底时最后一条停在标签栏上方。
-                    Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 80 : 12).id("bottom")
-                        .onAppear { stickToBottom = true }
-                        .onDisappear { stickToBottom = false }
-                }
-                .padding(.horizontal, 14).padding(.top, 8)
-            }
-            .overlay(alignment: .center) {
-                if chat.items.isEmpty {
-                    VStack(spacing: 6) {
-                        if chat.state == .connected { Text("还没有人说话").font(.footnote).foregroundStyle(.secondary) }
-                        else { ProgressView(); Text("正在连接弹幕…").font(.footnote).foregroundStyle(.secondary) }
-                    }
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if !stickToBottom, !chat.items.isEmpty {
-                    Button {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } label: {
-                        Label("回到最新", systemImage: "arrow.down")
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 14).frame(height: 34)
-                            .modifier(FloatingGlassCapsule(interactive: true))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 86 : 16)
+        // 末尾留白给标签栏让位：滚到底时最后一条停在标签栏上方。
+        RowCollection(items: chat.items, key: { item in
+            guard case .gift(let gift) = item.kind else { return 0 }
+            return chat.giftIcons[gift.giftID]
+        }, margin: 14, rowSpacing: 6, estimatedHeight: 22, contentTop: 8, bottomInset: isPhone ? 86 : 18,
+                      tail: RowCollectionTail(isAtEnd: $stickToBottom, jump: jump)) { item in
+            LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #if DEBUG
+        // 调试：`-debugChatFlood` 灌假消息，看排版、裁剪和跟随。
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-debugChatFlood") else { return }
+            for _ in 0..<12 { chat.debugFlood(30); try? await Task.sleep(for: .seconds(1)) }
+        }
+        #endif
+        .overlay(alignment: .center) {
+            if chat.items.isEmpty {
+                VStack(spacing: 6) {
+                    if chat.state == .connected { Text("还没有人说话").font(.footnote).foregroundStyle(.secondary) }
+                    else { ProgressView(); Text("正在连接弹幕…").font(.footnote).foregroundStyle(.secondary) }
                 }
             }
-            .onChange(of: chat.items.last?.id) { _ in
-                if stickToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+        .overlay(alignment: .bottom) {
+            if !stickToBottom, !chat.items.isEmpty {
+                Button { jump += 1 } label: {
+                    Label("回到最新", systemImage: "arrow.down")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .modifier(FloatingGlassCapsule(interactive: true))
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, isPhone ? 86 : 16)
             }
         }
     }

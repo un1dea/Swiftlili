@@ -99,6 +99,8 @@ struct PlayerControlsView: View {
             centerButtons
                 // Duo 合上非全屏：右侧被系统按钮占着，三键在剩下的左侧区域里居中。
                 .padding(.trailing, hidesLeading ? topBarTrailing : 0)
+                // 内联画面矮：有章节时信息行会伸到中间，三键上移让开章节名。
+                .offset(y: !isFullscreen && !isPanel && !playback.chapters.isEmpty ? -16 : 0)
                 .opacity(shown ? 1 : 0)
                 .allowsHitTesting(shown)
         }
@@ -265,17 +267,25 @@ struct PlayerControlsView: View {
     /// 进度条在按钮上方：按钮行贴近拇指和 Home 指示条，进度条留在画面里便于拖动。
     private var vodBottomBar: some View {
         VStack(spacing: 0) {
-            // 时间是只读信息，不占按钮行：贴在进度条左上方。
-            Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.top, 2)
-                // 进度条热区上下有留白，往下收一点让文字靠近轨道。
-                .padding(.bottom, -8)
-                .allowsHitTesting(false)
-                .opacity(playback.isScrubbing ? 0 : 1)
+            // 时间（有章节时接当前章节名）不占按钮行：贴在进度条左上方。
+            HStack(spacing: 6) {
+                Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
+                    .monospacedDigit()
+                    .allowsHitTesting(false)
+                if let current = playback.chapters.chapter(at: playback.currentTime) {
+                    Text("·").opacity(0.5).accessibilityHidden(true)
+                    chapterMenu(current)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .frame(height: playback.chapters.isEmpty ? nil : 28)
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            // 进度条热区上下有留白，往下收一点让文字靠近轨道。
+            .padding(.bottom, -8)
+            .opacity(playback.isScrubbing ? 0 : 1)
             Scrubber(playback: playback)
                 .overlay(alignment: .top) { SeekPreviewCard(playback: playback, maxWidth: isFullscreen ? 224 : 152) }
                 .padding(.horizontal, 12)
@@ -385,6 +395,33 @@ struct PlayerControlsView: View {
         .accessibilityLabel(label)
     }
 
+    /// 当前章节名，点开选章节跳转。
+    private func chapterMenu(_ current: VideoChapter) -> some View {
+        Menu {
+            ForEach(playback.chapters) { chapter in
+                Button {
+                    playback.seek(to: chapter.start, precise: true)
+                    playback.showControls()
+                } label: {
+                    let title = "\(chapter.title)　\(timeText(chapter.start))"
+                    if chapter == current { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(current.title).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).opacity(0.7)
+            }
+            .foregroundStyle(.white)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        // 章节是有先后的：菜单向上弹时也保持 1→N 从上往下。
+        .menuOrder(.fixed)
+        .simultaneousGesture(TapGesture().onEnded { playback.holdControls() })
+        .accessibilityLabel("章节：\(current.title)")
+    }
+
     private func timeText(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let s = Int(seconds)
@@ -405,6 +442,19 @@ private struct SeekPreviewCard: View {
 
     var body: some View {
         GeometryReader { geo in
+            if playback.isScrubbing, let chapter = playback.chapters.chapter(at: playback.scrubTime) {
+                // 章节名在缩略图上方；没有缩略图时单独显示。
+                let image = preview.image(at: playback.scrubTime)
+                let cardHeight = image.map { maxWidth * CGFloat($0.height) / CGFloat(max($0.width, 1)) + 8 } ?? 0
+                let width = max(maxWidth, 200)
+                let x = geo.size.width * CGFloat(min(max(playback.scrubTime / max(playback.duration, 0.001), 0), 1))
+                Text(chapter.title)
+                    .font(.caption.weight(.semibold)).lineLimit(1)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+                    .frame(width: width, height: 26)
+                    .offset(x: min(max(x - width / 2, 0), max(geo.size.width - width, 0)), y: -cardHeight - 30)
+            }
             if playback.isScrubbing, let image = preview.image(at: playback.scrubTime) {
                 let height = maxWidth * CGFloat(image.height) / CGFloat(max(image.width, 1))
                 let x = geo.size.width * CGFloat(min(max(playback.scrubTime / max(playback.duration, 0.001), 0), 1))
@@ -420,6 +470,24 @@ private struct SeekPreviewCard: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 进度条轮廓：有章节时按章节切段、段间留 3pt 缝，没有时就是一整根胶囊。
+private struct ChapterTrackShape: Shape {
+    let starts: [Double]
+
+    func path(in rect: CGRect) -> Path {
+        let edges = (starts.isEmpty ? [0] : [0] + starts.dropFirst()) + [1]
+        var path = Path()
+        for i in 0..<(edges.count - 1) {
+            let left = rect.width * CGFloat(min(1, max(0, edges[i]))) + (i == 0 ? 0 : 1.5)
+            let right = rect.width * CGFloat(min(1, max(0, edges[i + 1]))) - (i == edges.count - 2 ? 0 : 1.5)
+            guard right > left else { continue }
+            path.addRoundedRect(in: CGRect(x: left, y: rect.minY, width: right - left, height: rect.height),
+                                cornerSize: CGSize(width: min(rect.height / 2, (right - left) / 2), height: rect.height / 2))
+        }
+        return path
     }
 }
 
@@ -442,7 +510,7 @@ private struct Scrubber: View {
                 Rectangle().fill(Color("AccentColor")).frame(width: geo.size.width * fraction)
             }
             .frame(height: height)
-            .clipShape(Capsule())
+            .clipShape(ChapterTrackShape(starts: playback.chapters.map { $0.start / duration }))
             .frame(height: 32)
             .contentShape(Rectangle())
             .gesture(

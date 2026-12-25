@@ -248,13 +248,17 @@ final class AppState: ObservableObject {
     private(set) var videoContinuesPlayback = false
 
     func openVideo(_ bvid: String, cid: Int64? = nil, rememberHistory: Bool = true,
-                   continuesPlayback: Bool = false, resumeSeconds: Int? = nil, seasonID: Int64? = nil) {
+                   continuesPlayback: Bool = false, resumeSeconds: Int? = nil, seasonID: Int64? = nil, cover: URL? = nil, aspect: Double? = nil) {
         if rememberHistory { navigationHistory.append(snapshot()) }
         PlaybackTrace.log("openVideo bvid=\(bvid) rememberHistory=\(rememberHistory) 历史=\(navigationHistory.count) 栈顶=\(navigationHistory.last.map { "\($0.selection)" } ?? "-")")
         selectedBVID = bvid
         selectedCID = cid
         selectedSeasonID = seasonID ?? bangumiSeasonOf[bvid]
         selectedResumeSeconds = resumeSeconds
+        // 在视频页画第一帧之前就设好：列表里的封面还在内存里，进页面即可显示。
+        PlaybackController.shared.loadingCover = cover
+        // 列表带了尺寸就直接用；没带且换了视频则回到默认，等详情回来再定。
+        if bvid != PlaybackController.shared.bvid { PlaybackController.shared.videoAspect = aspect.map { CGFloat($0) } }
         videoContinuesPlayback = continuesPlayback
         videoPresentationID += 1
         selection = .video
@@ -262,7 +266,7 @@ final class AppState: ObservableObject {
 
     /// 打开列表里的一项：直播记录进直播间，其余进视频页。
     func open(_ video: Video) {
-        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID) }
+        if let room = video.liveRoomID { openLiveRoom(room) } else { openVideo(video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID, cover: video.thumbnailURL, aspect: video.aspect) }
     }
 
     func openLiveRoom(_ roomID: Int64) {

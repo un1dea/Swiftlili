@@ -10,12 +10,16 @@ public enum HistoryReports {
     /// 分集号 → bvid。一次请求拿到整季，同一部番剧的多条记录只查一次。
     private static var episodeBVIDs: [Int64: String] = [:]
 
+    /// 历史列表里见过的番剧分集：bvid 对应的分集号。
+    static func episodeID(of bvid: String) -> Int64? { episodeBVIDs.first { $0.value == bvid }?.key }
+
     /// 番剧（`pgc`）历史条目只带分集号、没有 bvid，不补上的话列表里会被当成无法打开而丢掉。
     public static func resolvingEpisodes(_ items: [HistoryItem]) async -> [HistoryItem] {
         var items = items
         for index in items.indices {
             let history = items[index].history
-            guard history.business == "pgc", history.bvid?.isEmpty != false, let epid = history.epid, epid > 0 else { continue }
+            guard history.business == "pgc", let epid = history.epid, epid > 0 else { continue }
+            if let bvid = history.bvid, !bvid.isEmpty { episodeBVIDs[epid] = bvid; continue }
             if episodeBVIDs[epid] == nil,
                let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(episodeID: epid)).result {
                 for episode in season.episodes { episodeBVIDs[episode.epID] = episode.bvid }

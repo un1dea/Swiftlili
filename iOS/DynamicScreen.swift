@@ -29,9 +29,33 @@ final class MobileDynamicModel: ObservableObject {
     init(hostMid: Int64? = nil) { self.hostMid = hostMid }
 
     private func fetch(offset: String?, page: Int) async throws -> BiliEnvelope<DynamicPayload> {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-debugFollowingMid") { return try await Self.debugPage(page) }
+        #endif
         if let hostMid { return try await APIClient.shared.send(SpaceDynamicEndpoint(mid: hostMid, offset: offset)) }
         return try await APIClient.shared.send(DynamicFeedEndpoint(offset: offset, page: page))
     }
+
+    #if DEBUG
+    /// 调试：动态接口必须登录，用假数据看版面和翻页（3 页，每页 12 条，文字 / 图片 / 视频混排）。
+    private static func debugPage(_ page: Int) async throws -> BiliEnvelope<DynamicPayload> {
+        try? await Task.sleep(for: .seconds(0.6))
+        let cover = "https://i0.hdslb.com/bfs/archive/be27fd62c99036dce67efface486fb0a88ffed06.jpg"
+        let items = (0..<12).map { n -> String in
+            let id = page * 100 + n
+            let text = String(repeating: "第 \(page) 页第 \(n) 条，用来看不同长度的文字。", count: n % 4 + 1)
+            let major: String
+            switch n % 3 {
+            case 0: major = "{\"type\":\"MAJOR_TYPE_ARCHIVE\",\"archive\":{\"bvid\":\"BV1Eb411u7Fw\",\"title\":\"测试视频 \(id)\",\"cover\":\"\(cover)\",\"desc\":\"\",\"duration_text\":\"12:34\",\"stat\":{\"play\":\"1万\",\"danmaku\":\"20\"}}}"
+            case 1: major = "{\"type\":\"MAJOR_TYPE_DRAW\",\"draw\":{\"items\":[" + Array(repeating: "{\"src\":\"\(cover)\"}", count: n % 9 + 1).joined(separator: ",") + "]}}"
+            default: major = "null"
+            }
+            return "{\"id_str\":\"\(id)\",\"type\":\"DYNAMIC_TYPE_WORD\",\"modules\":{\"module_author\":{\"mid\":2,\"name\":\"测试UP\",\"face\":\"\",\"pub_time\":\"\(n) 小时前\"},\"module_dynamic\":{\"desc\":{\"text\":\"\(text)\"},\"major\":\(major)},\"module_stat\":{\"like\":{\"count\":\(id)},\"comment\":{\"count\":3},\"forward\":{\"count\":1}}}}"
+        }.joined(separator: ",")
+        let json = "{\"code\":0,\"message\":\"\",\"data\":{\"items\":[\(items)],\"has_more\":\(page < 3),\"offset\":\"\(page)\"}}"
+        return try JSONDecoder().decode(BiliEnvelope<DynamicPayload>.self, from: Data(json.utf8))
+    }
+    #endif
 
     var filteredItems: [DynamicItem] {
         switch filter {
@@ -309,71 +333,61 @@ struct DynamicScreen: View {
     }
 
     private func dynamicList(items: [DynamicItem], videosOnly: Bool, emptyText: String) -> some View {
-        ScrollView {
-            // 无卡片的连续列表（`lists-and-tables.md`）：行自带边距，之间用分隔线。
-            LazyVStack(spacing: 0) {
-                Color.clear.frame(height: embeddedTop.map { $0 + (model.hostMid == nil ? TabSwitcherView.height + 16 : 0) } ?? 42 + SafeInsets.top)
-                if model.isLoading && model.items.isEmpty {
-                    DynamicSkeleton(videosOnly: videosOnly)
-                } else if let error = model.errorMessage, model.items.isEmpty {
-                    VStack(spacing: 10) {
-                        Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
-                    }
-                    .padding(.top, 60)
-                } else if items.isEmpty {
-                    Text(emptyText)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 70)
+        // 无卡片的连续列表（`lists-and-tables.md`）：行自带边距，之间用分隔线。
+        RowCollection(
+            items: items,
+            key: { [AnyHashable(model.isLiked($0)), AnyHashable(model.likeCount($0)), AnyHashable(model.workingIDs.contains($0.id)),
+                    AnyHashable(model.forwardCount($0)), AnyHashable($0.modules.moduleAuthor.pubTime), AnyHashable(session.user?.id)] },
+            maxWidth: isPad ? 760 : 680,
+            estimatedHeight: videosOnly ? 120 : 320,
+            topInset: embeddedTop.map { $0 + (model.hostMid == nil ? TabSwitcherView.height + 16 : 0) } ?? 42 + SafeInsets.top,
+            bottomInset: UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24,
+            footer: footer(isEmpty: items.isEmpty, videosOnly: videosOnly, emptyText: emptyText),
+            onNearEnd: { if let last = model.items.last { Task { await model.loadMoreIfNeeded(current: last) } } },
+            onRefresh: { await model.refresh() }
+        ) { item in
+            VStack(spacing: 0) {
+                if videosOnly {
+                    DynamicVideoRow(
+                        item: item,
+                        isLiked: model.isLiked(item),
+                        onLike: { Task { await model.toggleLike(item) } },
+                        onComment: { requireLogin { commentItem = item } },
+                        onForward: { requireLogin { repostItem = item } },
+                        onOpenVideo: openVideo
+                    )
                 } else {
-                    ForEach(items) { item in
-                        Group {
-                            if videosOnly {
-                                DynamicVideoRow(
-                                    item: item,
-                                    isLiked: model.isLiked(item),
-                                    onLike: { Task { await model.toggleLike(item) } },
-                                    onComment: { requireLogin { commentItem = item } },
-                                    onForward: { requireLogin { repostItem = item } },
-                                    onOpenVideo: openVideo
-                                )
-                            } else {
-                                DynamicCardView(
-                                    item: item,
-                                    isLiked: model.isLiked(item),
-                                    likeCount: model.likeCount(item),
-                                    isWorking: model.workingIDs.contains(item.id),
-                                    forwardCount: model.forwardCount(item),
-                                    onLike: { Task { await model.toggleLike(item) } },
-                                    onComment: { requireLogin { commentItem = item } },
-                                    onForward: { requireLogin { repostItem = item } },
-                                    onOpenVideo: openVideo
-                                )
-                            }
-                        }
-                        .onAppear {
-                            if item.id == items.last?.id {
-                                Task { await model.loadMoreIfNeeded(current: item) }
-                            }
-                        }
-                        Divider().padding(.leading, 16)
-                    }
-                    if model.isLoadingMore {
-                        DynamicSkeleton(videosOnly: videosOnly, count: 1)
-                    } else if !model.hasMore {
-                        Text("没有更多动态了")
-                            .font(.footnote)
-                            .foregroundStyle(.tertiary)
-                            .padding(20)
-                    }
+                    DynamicCardView(
+                        item: item,
+                        isLiked: model.isLiked(item),
+                        likeCount: model.likeCount(item),
+                        isWorking: model.workingIDs.contains(item.id),
+                        forwardCount: model.forwardCount(item),
+                        onLike: { Task { await model.toggleLike(item) } },
+                        onComment: { requireLogin { commentItem = item } },
+                        onForward: { requireLogin { repostItem = item } },
+                        onOpenVideo: openVideo
+                    )
                 }
+                Divider().padding(.leading, 16)
             }
-            .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24)
-            .frame(maxWidth: isPad ? 760 : 680)
-            .frame(maxWidth: .infinity)
+            .id(item.id)
         }
-        .shieldedRefreshable { await model.refresh() }
+    }
+
+    private func footer(isEmpty: Bool, videosOnly: Bool, emptyText: String) -> AnyView {
+        if model.isLoading && model.items.isEmpty { return AnyView(DynamicSkeleton(videosOnly: videosOnly)) }
+        if let error = model.errorMessage, model.items.isEmpty {
+            return AnyView(VStack(spacing: 10) {
+                Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("重试") { Task { await model.refresh() } }.buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity).padding(.top, 60))
+        }
+        if isEmpty { return AnyView(Text(emptyText).font(.callout).foregroundStyle(.secondary).padding(.top, 70)) }
+        if model.isLoadingMore { return AnyView(DynamicSkeleton(videosOnly: videosOnly, count: 1)) }
+        if !model.hasMore { return AnyView(Text("没有更多动态了").font(.footnote).foregroundStyle(.tertiary).padding(20)) }
+        return AnyView(EmptyView())
     }
 }
 
@@ -559,22 +573,10 @@ private struct DynamicCardView: View {
             thumbnailURL: secureURL(archive.cover),
             ownerID: ownerID
         )
-        let cover = ZStack(alignment: .bottomTrailing) {
-            Color.secondary.opacity(0.14)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay { CachedImage(url: secureURL(archive.cover), showsStatus: true) }
-                .clipped()
-            if !archive.durationText.isEmpty {
-                Text(archive.durationText)
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .padding(6)
-            }
+        let cover = CoverImage(url: secureURL(archive.cover), radius: 10, showsStatus: true, scrimHeight: archive.durationText.isEmpty ? 0 : 52) {
+            CoverDuration(text: archive.durationText)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .aspectRatio(16 / 9, contentMode: .fit)
         let info = VStack(alignment: .leading, spacing: 8) {
             Text(archive.title)
                 .font(isPad ? .headline : .subheadline.weight(.medium))
@@ -727,20 +729,9 @@ private struct DynamicVideoRow: View {
                               published: "", duration: archive.durationText, thumbnailURL: cover, ownerID: owner.mid)
             Button { onOpenVideo(video) } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    Color.secondary.opacity(0.12)
+                    CoverImage(url: cover.map { ImageLightbox.thumbnail($0, width: 480) }, radius: 8,
+                               scrimHeight: archive.durationText.isEmpty ? 0 : 44) { CoverDuration(text: archive.durationText) }
                         .frame(width: isPad ? 224 : 148, height: isPad ? 126 : 83)
-                        .overlay { CachedImage(url: cover.map { ImageLightbox.thumbnail($0, width: 480) }) }
-                        .overlay(alignment: .bottomTrailing) {
-                            if !archive.durationText.isEmpty {
-                                Text(archive.durationText)
-                                    .font(.caption2.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                    .padding(4)
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         if own == nil {
                             Label("\(author.name) 转发", systemImage: "arrowshape.turn.up.right")
@@ -791,10 +782,8 @@ private struct DynamicCommentsSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let subject {
-                    ScrollView { CommentsList(model: model, subject: subject, currentUserID: currentUserID) }
-                } else if isResolving {
-                    ScrollView { CommentsSkeleton() }
+                if subject != nil || isResolving {
+                    CommentsList(model: model, subject: subject, currentUserID: currentUserID, bottomInset: 34).ignoresSafeArea(edges: .bottom)
                 } else {
                     VStack(spacing: 8) {
                         Image(systemName: "text.bubble").font(.largeTitle).foregroundStyle(.tertiary)

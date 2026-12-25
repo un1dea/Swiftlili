@@ -29,6 +29,8 @@ struct VideoGrid: NSViewRepresentable {
     var context: VideoCardLibraryContext = .standard
     /// 网格上方、跟着一起滚动的页头（页面自己的控件）。高度由内容决定。
     var header: AnyView?
+    /// 高度取决于宽度的页头（按给定宽度生成）。与 `header` 二选一。
+    var widthHeader: ((CGFloat) -> AnyView)?
     /// 默认打开视频；直播列表等传入自己的打开方式。
     var onOpen: ((Video) -> Void)?
     /// 默认是视频的右键菜单；传入则完全替换。
@@ -134,7 +136,7 @@ struct VideoGrid: NSViewRepresentable {
             }
             parent = new
             (collectionView.collectionViewLayout as? VideoGridLayout)?.rowMode = (new.style == .rows)
-            updateHeader(new.header)
+            updateHeader(new.header ?? new.widthHeader?(scrollView.contentView.bounds.width))
             var seen = Set<String>()
             let unique = new.videos.filter { seen.insert($0.id).inserted }
             let previous = videosByID
@@ -204,7 +206,7 @@ struct VideoGrid: NSViewRepresentable {
                 return
             }
             // 页头在独立的 NSHostingView 里，拿不到外层的 environment，这里显式注入。
-            let wrapped = AnyView(header.environmentObject(AppState.shared).environmentObject(SettingsStore.shared))
+            let wrapped = wrap(header)
             if let host = headerHost { host.rootView = wrapped } else {
                 let host = NSHostingView(rootView: wrapped)
                 collectionView.addSubview(host)
@@ -213,10 +215,15 @@ struct VideoGrid: NSViewRepresentable {
             measureHeader()
         }
 
+        private func wrap(_ header: AnyView) -> AnyView {
+            AnyView(header.environmentObject(AppState.shared).environmentObject(SettingsStore.shared))
+        }
+
         func measureHeader() {
             guard let host = headerHost else { return }
             let width = scrollView.contentView.bounds.width
             guard width > 0 else { return }
+            if let build = parent.widthHeader { host.rootView = wrap(build(width)) }
             host.frame = NSRect(x: 0, y: 0, width: width, height: max(headerHeight, 1))
             let height = ceil(host.fittingSize.height)
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -378,6 +385,23 @@ final class VideoGridScrollView: NSScrollView {
     /// 刚恢复过滚动位置：别让首次布局把它又拉回顶部。
     private var keepsOffset = false
 
+    /// 内容是否已经滚到顶部内缩区域下面（页头据此决定要不要铺毛玻璃）。
+    var onScrolled: ((Bool) -> Void)? { didSet { reportScrolled(force: true) } }
+    private var isScrolled = false
+
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        reportScrolled()
+    }
+
+    private func reportScrolled(force: Bool = false) {
+        let value = contentView.bounds.origin.y > -contentInsets.top + 1
+        guard force || value != isScrolled else { return }
+        isScrolled = value
+        // 可能发生在 SwiftUI 更新过程中，推迟一拍再写状态。
+        DispatchQueue.main.async { [weak self] in self?.onScrolled?(value) }
+    }
+
     override func layout() {
         super.layout()
         if #available(macOS 26.0, *) { return }
@@ -461,7 +485,14 @@ final class VideoGridCollectionView: NSCollectionView {
     }
 
     private func indexPath(for event: NSEvent) -> IndexPath? {
-        indexPathForItem(at: convert(event.locationInWindow, from: nil))
+        indexPath(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// `indexPathForItem(at:)` 在超出可见宽度的横向流式布局里会一直返回 nil（悬停和点击都失效），
+    /// 查不到时按屏幕上实际摆着的卡片判断。
+    private func indexPath(at point: NSPoint) -> IndexPath? {
+        if let path = indexPathForItem(at: point) { return path }
+        return visibleItems().first { !$0.view.isHidden && $0.view.frame.contains(point) }.flatMap { self.indexPath(for: $0) }
     }
 
     /// 滚动或布局变化后按指针当前位置重算悬停。
@@ -469,7 +500,7 @@ final class VideoGridCollectionView: NSCollectionView {
         guard let window else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         let inside = visibleRect.contains(point)
-        let path = inside ? indexPathForItem(at: point) : nil
+        let path = inside ? indexPath(at: point) : nil
         onHover?(path)
     }
 

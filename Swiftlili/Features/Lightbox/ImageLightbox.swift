@@ -146,14 +146,14 @@ struct ImageLightbox: View {
                     Spacer()
                     Text("\(displayIndex + 1) / \(count)")
                         .font(.system(size: 13, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(Capsule().fill(.black.opacity(0.45)))
+                        .glassSurface(.badge, in: .capsule)
                         .padding(.bottom, 24)
                         .accessibilityLabel("第 \(displayIndex + 1) 张，共 \(count) 张")
                 }
             }
         }
+        .environment(\.colorScheme, .dark)      // 整层是近黑的背景，与 App 外观无关
         .onAppear { startTransitionIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: .lightboxRequestClose)) { _ in close() }
         .onReceive(NotificationCenter.default.publisher(for: .lightboxRequestStep)) { note in
@@ -257,24 +257,19 @@ struct ImageLightbox: View {
         zoom = 1; committedZoom = 1; offset = .zero; committedOffset = .zero
     }
 
-    // MARK: 控件：macOS 26+ 用 Liquid Glass，更早的系统用系统材质
+    // MARK: 控件
 
-    @ViewBuilder private func glassButton(_ symbol: String, label: String, size: CGFloat = 34, action: @escaping () -> Void) -> some View {
-        let button = Button(action: action) {
+    private func glassButton(_ symbol: String, label: String, size: CGFloat = 34, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size * 0.4, weight: .semibold))
-                .foregroundStyle(.white)
                 .frame(width: size, height: size)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(label)
         .accessibilityLabel(label)
-        if #available(macOS 26.0, *) {
-            button.glassEffect(.regular.interactive(), in: .circle)
-        } else {
-            button.background(Circle().fill(.ultraThinMaterial)).overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.5))
-        }
+        .glassSurface(.control, in: .circle, interactive: true)
     }
 }
 
@@ -309,7 +304,7 @@ private struct LightboxPage: View {
                 VStack(spacing: 10) {
                     Image(systemName: "photo").font(.system(size: 34, weight: .light))
                     Text("图片加载失败").font(.system(size: 14))
-                    Button("重试") { failed = false; reloadToken += 1 }.buttonStyle(.bordered)
+                    Button("重试") { failed = false; reloadToken += 1 }.buttonStyle(.pill).environment(\.colorScheme, .dark)
                 }
                 .foregroundStyle(.white.opacity(0.85))
             } else if shownImage != nil || transitionRect != nil {

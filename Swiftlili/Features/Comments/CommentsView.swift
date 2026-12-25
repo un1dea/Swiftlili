@@ -75,7 +75,7 @@ struct CommentsView: View {
                             AppTheme.background
                             CommentsSkeleton()
                         } else {
-                            Color.clear.background(.ultraThinMaterial.opacity(0.5))
+                            GlassDim()
                             ProgressView().controlSize(.small)
                         }
                     }
@@ -191,9 +191,9 @@ struct CommentsView: View {
 
     private func pageButton(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 24)
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 12)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.pill)
         .help(tip)
         .accessibilityLabel(tip)
     }
@@ -300,7 +300,7 @@ private struct CommentComposer: View {
                 Button(isSignedIn ? (isSubmitting ? "发送中…" : buttonTitle) : "登录") {
                     if isSignedIn { submit() } else { onLogin() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pillProminent)
                 .controlSize(.small)
                 .disabled(isSubmitting || (isSignedIn && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
@@ -496,5 +496,3 @@ private struct CommentTextEditor: NSViewRepresentable {
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
-
-

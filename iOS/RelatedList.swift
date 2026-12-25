@@ -9,23 +9,28 @@ struct RelatedList: View {
     let retry: () -> Void
     let open: @Sendable (Video) -> Void
 
+    var contentTop: CGFloat = 0
+    var bottomInset: CGFloat = 0
+
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            ForEach(videos) { video in
-                Button { open(video) } label: { RelatedRow(video: video) }.buttonStyle(.plain)
-            }
-            if isLoading {
-                if videos.isEmpty { RelatedSkeleton() } else { RelatedSkeleton(count: 2) }
-            } else if failed {
-                VStack(spacing: 8) {
-                    Text("相关推荐加载失败").font(.callout).foregroundStyle(.secondary)
-                    Button("重试", action: retry).buttonStyle(.bordered)
-                }.frame(maxWidth: .infinity).padding(20)
-            } else if videos.isEmpty {
-                Text("暂无相关推荐").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(30)
-            }
+        RowCollection(items: videos, key: { [$0.title, $0.statsLine] }, margin: 16, rowSpacing: 14, estimatedHeight: 84,
+                      contentTop: contentTop + 12, bottomInset: bottomInset + 12, footer: footer) { video in
+            Button { open(video) } label: { RelatedRow(video: video) }.buttonStyle(.plain)
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private var footer: AnyView? {
+        if isLoading {
+            return AnyView(RelatedSkeleton(count: videos.isEmpty ? 6 : 2).padding(.top, videos.isEmpty ? 0 : 14).padding(.horizontal, 16))
+        }
+        if failed {
+            return AnyView(VStack(spacing: 8) {
+                Text("相关推荐加载失败").font(.callout).foregroundStyle(.secondary)
+                Button("重试", action: retry).buttonStyle(.bordered)
+            }.frame(maxWidth: .infinity).padding(20))
+        }
+        guard videos.isEmpty else { return nil }
+        return AnyView(Text("暂无相关推荐").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(30))
     }
 }
 
@@ -34,17 +39,8 @@ private struct RelatedRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Color.secondary.opacity(0.12)
+            CoverImage(url: video.thumbnailURL, radius: 8, scrimHeight: video.duration.isEmpty ? 0 : 44) { CoverDuration(text: video.duration) }
                 .frame(width: 150, height: 84)
-                .overlay { CachedImage(url: video.thumbnailURL) }
-                .overlay(alignment: .bottomTrailing) {
-                    if !video.duration.isEmpty {
-                        Text(video.duration).font(.caption2.monospacedDigit().weight(.medium)).foregroundStyle(.white)
-                            .padding(.horizontal, 5).padding(.vertical, 1.5)
-                            .background(.black.opacity(0.6), in: Capsule()).padding(4)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                 Text(video.creator).font(.caption).foregroundStyle(.secondary).lineLimit(1)

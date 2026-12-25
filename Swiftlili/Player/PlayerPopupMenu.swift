@@ -22,20 +22,6 @@ private struct NoScrollEdgeFade: ViewModifier {
     }
 }
 
-/// 把承载弹层的窗口设成深色外观：玻璃是深色的，小箭头也跟着变深。
-struct DarkPopoverWindow: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { nsView.window?.appearance = NSAppearance(named: .darkAqua) }
-    }
-}
-
-struct PopupBackdrop: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) { content.background(Color.black.opacity(0.42)) } else { content }
-    }
-}
-
 struct PopupPanel: View {
     let items: [PopupItem]
     let close: () -> Void
@@ -46,7 +32,7 @@ struct PopupPanel: View {
             case .header:
                 Text(item.title)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.glassSecondary)
                     .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
             case .action:
                 PopupRow(item: item) {
@@ -82,13 +68,7 @@ struct PopupPanel: View {
             }
         }
         .padding(6)
-        .background(DarkPopoverWindow())
-        // 弹层本身是半透明的，背后正好是明暗不定的视频画面，文字会糊在一起：垫一层接近不透明的底。
-        // 只在 macOS 26+ 垫（那里的弹层箭头与面板同为玻璃，垫了也正常）；更低版本上垫在内容里的底盖不到系统画的
-        // 小箭头，箭头会和面板成两种颜色、出现接缝，所以不垫。
-        .modifier(PopupBackdrop())
-        // 和控制条按钮一样：始终深色玻璃 + 浅色字（不跟应用外观走，背后是明暗不定的视频画面）。
-        .environment(\.colorScheme, .dark)
+        .glassPopover()
     }
 }
 
@@ -122,6 +102,7 @@ struct PlayerPopupMenu<Label: View>: View {
                 onPresentationChanged(now)
             }
             .onDisappear { onPresentationChanged(false) }
+            .sampledGlass()
     }
 }
 
@@ -140,13 +121,13 @@ private struct PopupRow: View {
                 Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 16)
                 if let note = item.trailingNote {
-                    Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(note).font(.system(size: 11)).foregroundStyle(Color.glassSecondary)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minWidth: 112, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(hovering && !item.isDisabled ? 0.12 : 0)))
+                .fill(hovering && !item.isDisabled ? Color.glassHover : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -162,9 +143,9 @@ struct PlayerMenuChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Group {
             if circle {
-                configuration.label.fixedSize().frame(width: 32, height: 32).playerChip(Circle(), pressed: configuration.isPressed)
+                configuration.label.fixedSize().frame(width: 32, height: 32).playerChip(.circle, pressed: configuration.isPressed)
             } else {
-                configuration.label.lineLimit(1).fixedSize().padding(.horizontal, 12).frame(height: 32).playerChip(Capsule(), pressed: configuration.isPressed)
+                configuration.label.lineLimit(1).fixedSize().padding(.horizontal, 12).frame(height: 32).playerChip(.capsule, pressed: configuration.isPressed)
             }
         }
         .contentShape(Rectangle())

@@ -1,3 +1,4 @@
+import SwiftliliKit
 import SwiftUI
 import UIKit
 
@@ -75,6 +76,9 @@ final class ImageCache: @unchecked Sendable {
         let task: Task<UIImage?, Never> = lock.withLock {
             if let existing = inFlight[url] { return existing }
             let created = Task.detached(priority: .userInitiated) { [self, session, memory] () -> UIImage? in
+                #if DEBUG
+                await DebugSlowLoad.wait()
+                #endif
                 do {
                     func fetch(_ target: URL) async throws -> (Data, Int) {
                         var req = URLRequest(url: target, cachePolicy: .returnCacheDataElseLoad)
@@ -91,6 +95,7 @@ final class ImageCache: @unchecked Sendable {
                     if status == 404 { markGone(url); return nil }
                     guard let raw = UIImage(data: data) else { return nil }
                     let decoded = raw.preparingForDisplay() ?? raw
+                    decoded.coverTint = decoded.cgImage.map(CoverPalette.tint(of:))
                     let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
                     memory.setObject(decoded, forKey: url as NSURL, cost: cost)
                     return decoded
@@ -114,6 +119,9 @@ struct CachedImage: View {
     let url: URL?
     var placeholder: Color = Color.secondary.opacity(0.14)
     var showsStatus = false
+    /// 加载中给占位加扫光（头像用），失败后停下。
+    var shimmers = false
+    var onImage: ((UIImage) -> Void)?
     @State private var loaded: UIImage?
     @State private var loadedURL: URL?
     @State private var failedURL: URL?
@@ -149,7 +157,7 @@ struct CachedImage: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                if showsStatus, url != nil {
+                if showsStatus || shimmers, url != nil, failedURL != url {
                     placeholder.skeleton()
                 } else {
                     placeholder
@@ -159,12 +167,13 @@ struct CachedImage: View {
         .task(id: TaskKey(url: url, attempt: attempt)) {
             guard let url else { return }
             // 内存里已有（body 求值之后才进缓存的）也要写进状态，否则视图不会刷新、一直停在占位。
-            if let hit = ImageCache.shared.cachedImage(for: url) { loaded = hit; loadedURL = url; return }
+            if let hit = ImageCache.shared.cachedImage(for: url) { loaded = hit; loadedURL = url; onImage?(hit); return }
             // 不能因为 task 被取消就丢掉结果：骨架屏换成内容、列表刷新时 SwiftUI 会取消并重建这个 task，
             // 图片其实已经下载进了缓存。`loadedURL == url` 已经保证了 url 变了之后不会错用旧图。
             if let img = await ImageCache.shared.load(url) {
                 loaded = img
                 loadedURL = url
+                onImage?(img)
             } else if !Task.isCancelled {
                 failedURL = url
             }

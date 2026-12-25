@@ -67,20 +67,8 @@ struct VideoCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Color.secondary.opacity(0.12)
+            CoverImage(url: video.thumbnailURL, radius: 10, scrimHeight: video.duration.isEmpty ? 0 : 52) { CoverDuration(text: video.duration) }
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay { CachedImage(url: video.thumbnailURL) }
-                .overlay(alignment: .bottomTrailing) {
-                    if !video.duration.isEmpty {
-                        Text(video.duration)
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.black.opacity(0.6), in: Capsule())
-                            .padding(6)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
             Text(video.creator).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Text(video.statsLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1)

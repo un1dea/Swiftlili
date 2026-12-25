@@ -79,6 +79,8 @@ enum DebugCommands {
                     }
                 }
             }
+        case "chatflood":   // arg: 条数。往直播消息列表灌假消息（只在本机显示）
+            LiveChatCenter.shared.chat.debugFlood(Int(arg) ?? 20)
         case "iwheel":      // arg: "每次像素,次数"。滚动**右侧栏**里的列表（最靠右的滚动视图）
             let p = arg.split(separator: ",").compactMap { Int32($0) }
             if p.count == 2, let scroll = rightmostScrollView(in: window.contentView) {
@@ -155,6 +157,7 @@ enum DebugCommands {
             try? "playing=\(c.isPlaying) time=\(c.timeSeconds) duration=\(c.durationSeconds) ended=\(c.hasReachedEnd) speed=\(c.speed) msgs=\(c.danmakuMessages.count) chat=\(LiveChatCenter.shared.chat.items.count) \(PlaybackController.core.debugVideoInfo())".write(toFile: NSHomeDirectory() + "/.swiftlili-devtools/state.txt", atomically: true, encoding: .utf8)
         case "search":      // arg: 关键词（提交搜索）
             if arg.hasPrefix("live:") { state.searchKind = .live; state.searchText = String(arg.dropFirst(5)) }
+            else if arg.hasPrefix("user:") { state.searchKind = .user; state.searchText = String(arg.dropFirst(5)) }
             else if arg.hasPrefix("bangumi:") { state.searchKind = .bangumi; state.searchText = String(arg.dropFirst(8)) }
             else { state.searchText = arg }
             state.submitSearch()
@@ -195,6 +198,45 @@ enum DebugCommands {
             state.isShowingLogin = true
         case "settings":
             controller.showSettings()
+        case "click":       // arg: "x,y"（窗口左上角起的点）。把真正的鼠标按下 / 抬起交给窗口派发，不动用户的指针
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2 else { break }
+            let at = NSPoint(x: p[0], y: window.frame.height - p[1])
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+        case "tap":         // arg: "x,y"。直接把点击交给该位置命中的视图；窗口在后台时也有效（"click" 需要窗口在前台）
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2, let root = window.contentView?.superview else { break }
+            let at = NSPoint(x: p[0], y: window.frame.height - p[1])
+            guard let target = root.hitTest(at) else { break }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    type == .leftMouseDown ? target.mouseDown(with: event) : target.mouseUp(with: event)
+                }
+            }
+        case "cmdkey":      // arg: 字母。发一次 ⌘+字母；随后把输入框内容和选中范围写到 /tmp/field.txt
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, characters: arg, charactersIgnoringModifiers: arg,
+                                            isARepeat: false, keyCode: 0) {
+                NSApp.postEvent(event, atStart: false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                let editor = window.firstResponder as? NSTextView
+                try? "text=[\(editor?.string ?? "nil")] selected=\(editor?.selectedRange() ?? NSRange()) model=[\(state.searchText)]"
+                    .write(toFile: "/tmp/field.txt", atomically: true, encoding: .utf8)
+            }
+        case "marktext":    // arg: 拼音。模拟输入法选字阶段（未确定的文字）；空 = 取消。先让输入框获得焦点
+            if let editor = window.firstResponder as? NSTextView {
+                editor.setMarkedText(arg, selectedRange: NSRange(location: (arg as NSString).length, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        case "compose":     // 唤起弹幕输入框
+            PlaybackController.shared.wantsDanmakuComposer = true
         case "refresh":
             state.requestRefresh()
         case "pip":
@@ -226,6 +268,11 @@ enum DebugCommands {
             }
         case "histfilter":  // arg: all | archive | live
             LibraryViewModel.historyStore.historyFilter = LibraryViewModel.HistoryFilter(rawValue: arg) ?? .all
+        case "close":       // 工具栏的叉号
+            MainWindowController.shared?.closeContent()
+        case "playerstate": // 写到 /tmp/playerstate.txt
+            let c = PlaybackController.shared
+            try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) page=\(state.selection)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
         case "back":
             state.goBack()
         case "scrollreport":
@@ -237,7 +284,9 @@ enum DebugCommands {
     private static func rightmostScrollView(in view: NSView?) -> NSScrollView? {
         var best: NSScrollView?
         func walk(_ v: NSView) {
-            if let s = v as? NSScrollView, s.documentView != nil, s.bounds.width > 100 {
+            if let s = v as? NSScrollView, s.documentView != nil, s.bounds.width > 100,
+               // 右侧栏没选中的标签页被移到窗口外，不算。
+               let content = s.window?.contentView, content.bounds.intersects(s.convert(s.bounds, to: content)) {
                 let x = s.convert(s.bounds, to: nil).midX
                 if best == nil || x > best!.convert(best!.bounds, to: nil).midX { best = s }
             }

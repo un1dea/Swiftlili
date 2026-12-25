@@ -30,7 +30,7 @@ enum SettingsPane: CaseIterable {
     /// 窗口内容高度。宽度固定 520。
     var height: CGFloat {
         switch self {
-        case .general: 250
+        case .general: GlassAdaptation.isSupported ? 440 : 350
         case .playback: 340
         case .danmaku: 660
         case .account: 440
@@ -73,6 +73,19 @@ struct SettingsView: View {
                 Toggle("关闭视频卡片悬停效果", isOn: $settings.disableCardHover)
             } footer: {
                 Text("鼠标经过视频卡片时不再放大封面、不再高亮标题。")
+            }
+            SettingsGroup {
+                Toggle("玻璃效果", isOn: $settings.glassEffects)
+            } footer: {
+                Text("关闭后，播放器控件、菜单、提示条和封面角标改用浅色或深色的半透明背景，可减轻显卡负担。侧边栏和工具栏由系统绘制，不受影响。")
+            }
+            if GlassAdaptation.isSupported {
+                SettingsGroup {
+                    Toggle("玻璃适应画面", isOn: $settings.glassSampling)
+                        .disabled(!settings.glassEffects)
+                } footer: {
+                    Text("根据身后的视频画面和封面自动调整玻璃深浅。关闭后不再取样，玻璃跟随 App 的浅色 / 深色。")
+                }
             }
         }
     }
@@ -166,10 +179,10 @@ struct SettingsView: View {
                             Text("UID \(user.id) · \(user.vipTitle)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Button("退出登录", role: .destructive) { Task { await appState.logout() } }
+                    Button("退出登录", role: .destructive) { Task { await appState.logout() } }.buttonStyle(.pillDestructive)
                 } else {
                     Text("当前未登录").foregroundStyle(.secondary)
-                    Button("扫码登录…") { appState.isShowingLogin = true }
+                    Button("扫码登录…") { appState.isShowingLogin = true }.buttonStyle(.pillProminent)
                 }
             } header: {
                 Text("账号")
@@ -189,6 +202,7 @@ struct SettingsView: View {
                     ImageRepository.shared.clearDiskCache()
                     cacheBytes = 0
                 }
+                .buttonStyle(.pill)
                 .disabled(cacheBytes == 0)
             } header: {
                 Text("缓存")

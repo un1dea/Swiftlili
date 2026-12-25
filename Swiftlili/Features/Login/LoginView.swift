@@ -11,39 +11,56 @@ struct LoginView: View {
     @StateObject private var viewModel = LoginViewModel()
     @StateObject private var sms = SMSLoginViewModel()
     @State private var mode: Mode = .qr
+    /// 隐藏入口：按住 ⌥ 点标题。
+    @State private var showsCookie = false
+    @State private var sessdata = ""
+    @State private var biliJct = ""
+    @State private var dedeUserID = ""
+    @State private var cookieError: String?
+    @State private var cookieBusy = false
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
     let onSuccess: (AuthenticatedUser) -> Void
 
-    private enum Field { case phone, code }
+    private enum Field { case phone, code, sessdata, biliJct, dedeUserID }
 
     var body: some View {
         VStack(spacing: 0) {
             if sms.captcha == nil {
             VStack(spacing: 4) {
                 Text("登录哔哩哔哩").font(.title2.weight(.semibold))
+                    .onTapGesture { if NSEvent.modifierFlags.contains(.option) { setCookieMode(true) } }
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
             }
             .padding(.top, 28)
 
+            if !showsCookie {
             FullWidthSegmented(
                 options: Mode.allCases.map { ($0.rawValue, $0) },
                 selection: $mode)
                 .frame(maxWidth: .infinity)
             .padding(.horizontal, 32).padding(.top, 20)
             }
+            }
 
             Group {
-                switch mode {
-                case .qr: qrBody
-                case .sms: smsBody
+                if showsCookie {
+                    cookieBody
+                } else {
+                    switch mode {
+                    case .qr: qrBody
+                    case .sms: smsBody
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 32)
 
             HStack {
-                Button("取消") { cancel() }.keyboardShortcut(.cancelAction)
+                Button("取消") { cancel() }.buttonStyle(.pill).keyboardShortcut(.cancelAction)
+                if showsCookie {
+                    Button("返回") { setCookieMode(false) }.buttonStyle(.pill).disabled(cookieBusy)
+                }
                 Spacer()
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
@@ -57,6 +74,7 @@ struct LoginView: View {
     }
 
     private var subtitle: String {
+        if showsCookie { return "使用浏览器中的 Cookie 登录" }
         if sms.captcha != nil { return "完成安全验证后，将向你的手机发送验证码" }
         return mode == .qr ? "使用哔哩哔哩 App 扫描二维码" : "未注册的手机号验证后将自动创建账号"
     }
@@ -68,6 +86,105 @@ struct LoginView: View {
     private func onCancel() {
         // 登录窗口是 sheet：交给 AppState 关闭，这里只发通知。
         NotificationCenter.default.post(name: .loginSheetCancelled, object: nil)
+    }
+
+    // MARK: Cookie
+
+    private var cookieBody: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 0) {
+                cookieRow("SESSDATA") {
+                    SecureField("必填", text: $sessdata)
+                        .focused($focus, equals: .sessdata).onSubmit { focus = .biliJct }
+                }
+                Divider()
+                cookieRow("bili_jct") {
+                    SecureField("点赞、发弹幕需要", text: $biliJct)
+                        .focused($focus, equals: .biliJct).onSubmit { focus = .dedeUserID }
+                }
+                Divider()
+                cookieRow("DedeUserID") {
+                    TextField("选填", text: $dedeUserID)
+                        .focused($focus, equals: .dedeUserID).onSubmit { loginWithCookie() }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+
+            Button {
+                loginWithCookie()
+            } label: {
+                HStack(spacing: 6) {
+                    if cookieBusy { ProgressView().controlSize(.small) }
+                    Text("登录")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.pillProminent).controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+            .disabled(cookieBusy || sessdata.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if let cookieError {
+                Text(cookieError).font(.callout).foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+
+            Text("Cookie 等同于账号登录权限，请勿分享给他人。")
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 28)
+    }
+
+    private func cookieRow<Content: View>(_ name: String, @ViewBuilder field: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(.callout).foregroundStyle(.secondary)
+                .frame(width: 88, alignment: .leading)
+            field().textFieldStyle(.plain).accessibilityLabel(name)
+        }
+        .padding(.horizontal, 12).frame(height: 40)
+    }
+
+    private func setCookieMode(_ on: Bool) {
+        guard sms.captcha == nil else { return }
+        showsCookie = on
+        clearCookieFields()
+        cookieError = nil
+        if on {
+            viewModel.stop()
+            DispatchQueue.main.async { focus = .sessdata }
+        } else if mode == .qr {
+            viewModel.start(onSuccess: onSuccess)
+        }
+    }
+
+    private func clearCookieFields() {
+        sessdata = ""; biliJct = ""; dedeUserID = ""
+    }
+
+    private func loginWithCookie() {
+        let session = sessdata.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cookieBusy, !session.isEmpty else { return }
+        // SESSDATA 框里直接贴整段 Cookie 也认；另外两个框有值时以框里的为准。
+        var text = session.contains("=") ? session : "SESSDATA=" + session
+        for (name, value) in [("bili_jct", biliJct), ("DedeUserID", dedeUserID)] {
+            let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { text += ";\(name)=\(value)" }
+        }
+        cookieBusy = true
+        cookieError = nil
+        Task { @MainActor in
+            defer { cookieBusy = false }
+            do {
+                let user = try await AuthService.shared.loginWithCookies(text)
+                clearCookieFields()
+                onSuccess(user)
+            } catch {
+                cookieError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: 扫码
@@ -85,7 +202,7 @@ struct LoginView: View {
                 }
                 if isQRDimmed {
                     Button(isExpired ? "刷新二维码" : "重试") { viewModel.start(onSuccess: onSuccess) }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(.pillProminent).controlSize(.large)
                 }
             }
             .frame(width: 200, height: 200)
@@ -150,7 +267,8 @@ struct LoginView: View {
                             .onSubmit { if sms.canLogin { sms.login(onSuccess: onSuccess) } }
                             .onChange(of: sms.code) { sms.code = String($0.filter(\.isNumber).prefix(6)) }
                         Button(sms.countdown > 0 ? "\(sms.countdown) 秒后重发" : "获取验证码") { sms.requestCode() }
-                            .buttonStyle(.link).disabled(!sms.canRequestCode)
+                            .buttonStyle(.plain).disabled(!sms.canRequestCode)
+                            .foregroundStyle(sms.canRequestCode ? Color.glassHighlightText : Color.secondary)
                             .monospacedDigit()
                     }
                     .padding(.horizontal, 12).frame(height: 40)
@@ -167,7 +285,7 @@ struct LoginView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.pillProminent).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!sms.canLogin)
 

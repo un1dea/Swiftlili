@@ -10,6 +10,9 @@ final class MobileCommentsModel: ObservableObject {
     @Published private(set) var items: [Comment] = []
     @Published var message: String?
     @Published private(set) var hasLoaded = false
+    /// 展开了全部回复的评论、自动补过回复的评论。放在这里而不是行里：格子会被复用，滚走再回来要还在。
+    @Published var expandedReplies: Set<Int64> = []
+    @Published var autoLoadedReplies: Set<Int64> = []
     private var subject: CommentSubject?
     private var seenRevision = -1
 
@@ -24,6 +27,9 @@ final class MobileCommentsModel: ObservableObject {
     func load(subject: CommentSubject) async {
         guard !hasLoaded else { return }
         self.subject = subject
+        #if DEBUG
+        await DebugSlowLoad.wait()
+        #endif
         await reload()
     }
 
@@ -124,10 +130,17 @@ final class MobileCommentsModel: ObservableObject {
     var errorText: String? { vm.errorMessage }
 }
 
+/// 整个评论区就是一个列表：`header` 随评论一起滚动，外面不要再套滚动视图。
 struct CommentsList: View {
     @ObservedObject var model: MobileCommentsModel
-    let subject: CommentSubject
+    /// 还不知道评论对象（视频详情没到）时为 nil，显示骨架屏。
+    let subject: CommentSubject?
     let currentUserID: Int64?
+    /// 视频打不开，不会再有评论对象：不显示骨架屏，直接说明。
+    var isUnavailable = false
+    var header: AnyView?
+    var contentTop: CGFloat = 0
+    var bottomInset: CGFloat = 0
 
     @State private var composerRequest: ComposerRequest?
     @State private var pendingDelete: Comment?
@@ -137,8 +150,9 @@ struct CommentsList: View {
         let replyingTo: Comment?
     }
 
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+    /// 发评论入口 + 排序。
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 0) {
             // 发评论入口：放在排序栏上方，可容纳 3 行文字的圆角矩形；点击打开半屏输入面板。
             Button {
                 if currentUserID == nil {
@@ -180,7 +194,26 @@ struct CommentsList: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
 
-            ForEach(model.items) { comment in
+        }
+    }
+
+    var body: some View {
+        RowCollection(
+            items: subject == nil ? [] : model.items,
+            key: { [AnyHashable($0.like), AnyHashable($0.action), AnyHashable($0.replyCount), AnyHashable($0.replies.count), AnyHashable(currentUserID)] },
+            estimatedHeight: 120,
+            contentTop: contentTop, bottomInset: bottomInset,
+            header: AnyView(VStack(alignment: .leading, spacing: 0) {
+                header
+                // 评论对象还没到也先放好，免得骨架屏先贴顶、随后被顶下去。
+                if !isUnavailable { controls.allowsHitTesting(subject != nil) }
+            }),
+            footer: subject != nil ? AnyView(footer) : isUnavailable
+                ? AnyView(Text("视频无法打开，暂无评论").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(30))
+                : AnyView(CommentsSkeleton()),
+            onNearEnd: { Task { await model.loadMore() } }
+        ) { comment in
+            VStack(spacing: 0) {
                 CommentRowView(
                     model: model,
                     comment: comment,
@@ -197,14 +230,11 @@ struct CommentsList: View {
                     }
                 )
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .onAppear {
-                    if comment.id == model.items.last?.id { Task { await model.loadMore() } }
-                }
                 Divider().padding(.leading, 64)
             }
-            footer
+            .id(comment.id)
         }
-        .task { await model.load(subject: subject) }
+        .task(id: subject?.oid) { if let subject { await model.load(subject: subject) } }
         .sheet(item: $composerRequest) { req in
             CommentComposerSheet(
                 replyingTo: req.replyingTo,
@@ -256,8 +286,8 @@ struct CommentRowView: View {
     let currentUserID: Int64?
     let onReply: (Comment) -> Void
     let onDelete: (Comment) -> Void
-    @State private var showAllReplies = false
-    @State private var triedAutoLoad = false
+    private var showAllReplies: Bool { model.expandedReplies.contains(comment.rpid) }
+    private var triedAutoLoad: Bool { model.autoLoadedReplies.contains(comment.rpid) }
 
     private var isOwnComment: Bool {
         guard let currentUserID else { return false }
@@ -365,7 +395,7 @@ struct CommentRowView: View {
             } else if !showAllReplies && comment.replyCount > 3 && comment.replyCount > shown.count
                         || showAllReplies && model.canLoadMoreReplies(comment) || shown.isEmpty {
                 Button(showAllReplies ? "查看更多回复" : "共 \(comment.replyCount) 条回复 ›") {
-                    showAllReplies = true
+                    model.expandedReplies.insert(comment.rpid)
                     Task { await model.loadReplies(comment) }
                 }
                 .font(.footnote).buttonStyle(.plain).foregroundStyle(Color("AccentColor"))
@@ -378,8 +408,9 @@ struct CommentRowView: View {
         .task {
             guard !triedAutoLoad, comment.replyCount <= 3,
                   model.replies(comment).count < comment.replyCount else { return }
-            triedAutoLoad = true
-            await model.loadReplies(comment)
+            model.autoLoadedReplies.insert(comment.rpid)
+            // 单独的 Task：行滚出屏幕会取消 `.task`，但已经开始的请求要拉完。
+            await Task { await model.loadReplies(comment) }.value
         }
     }
 }
@@ -525,6 +556,6 @@ private extension UIImage {
 @ViewBuilder
 func avatar(_ urlString: String, size: CGFloat) -> some View {
     CachedImage(url: URL(string: urlString.replacingOccurrences(of: "http://", with: "https://")),
-                placeholder: Color.secondary.opacity(0.2))
+                placeholder: Color.secondary.opacity(0.2), shimmers: true)
         .frame(width: size, height: size).clipShape(Circle())
 }

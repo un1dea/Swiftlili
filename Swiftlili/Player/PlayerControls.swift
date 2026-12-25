@@ -13,6 +13,9 @@ struct PlayerControls: View {
     /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。
     static let reservedHeight: CGFloat = 116
 
+    /// 底部渐变：所有系统、所有玻璃样式一个标准，轻压到够托住时间和章节名。
+    private static let scrim: [Color] = [.black.opacity(0), .black.opacity(0.3), .black.opacity(0.35)]
+
     @ObservedObject var controller: PlaybackController
     var onInteractionChanged: (Bool) -> Void = { _ in }
     @EnvironmentObject private var settings: SettingsStore
@@ -24,6 +27,8 @@ struct PlayerControls: View {
     @State private var isSending = false
     @State private var sendError: String?
     @FocusState private var fieldFocused: Bool
+    /// 输入框里有字，包括输入法还没选定的拼音。
+    @State private var fieldHasText = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -33,6 +38,7 @@ struct PlayerControls: View {
                     Text("直播中").font(.system(size: 12, weight: .semibold))
                     Spacer(minLength: 0)
                 }
+                .environment(\.colorScheme, .dark)      // 直接写在画面上，下面是黑色渐变：固定浅色
             } else {
                 // 进度条单独成一个小视图：只有它观察进度，控件栏其它部分不会每 0.1 秒跟着重算。
                 PlayerScrubber(controller: controller, onInteractionChanged: onInteractionChanged)
@@ -40,20 +46,19 @@ struct PlayerControls: View {
             buttonRow
         }
         .buttonStyle(PlayerChipButtonStyle())
-        .foregroundStyle(.white)
-        .tint(.white)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(Color.glassPrimary)
         .padding(.horizontal, 16).padding(.top, 30).padding(.bottom, 10)
-        // 不用卡片 / 容器：控件直接浮在画面上，只靠底部渐变保证可读（不做背景模糊，原因见 `PlayerChrome`）。
+        // 不用卡片 / 容器：控件直接浮在画面上，只靠底部渐变保证可读。
         .frame(maxWidth: .infinity)
         // 控制栏的空白处也要"吃"掉点击：点歪了按钮不能漏到下层，被当成"点击画面 = 暂停/播放"。
         .contentShape(Rectangle())
         .onTapGesture {}
         .background(
-            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.5), .black.opacity(0.85)],
-                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: Self.scrim, startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
         )
+        // 玻璃的深浅由公共方法决定（`GlassAdaptation`）；每个控件（`.sampledGlass()`）各看各的，弹出的菜单一起变。
+        .samplesBackdrop()
         .onAppear { openComposerIfRequested() }
         .onReceive(controller.$wantsDanmakuComposer) { wants in
             if wants { openComposerIfRequested() }
@@ -105,6 +110,7 @@ struct PlayerControls: View {
                         HStack(spacing: 8) {
                             playButton
                             VolumeControl(controller: controller, onPresentationChanged: onInteractionChanged)
+                                .sampledGlass()
                         }
                         HStack(spacing: 8) { danmakuGroup(compact: compact) }
                         Spacer(minLength: 0)
@@ -169,6 +175,7 @@ struct PlayerControls: View {
         }
         .help(controller.danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
         .accessibilityLabel(controller.danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+        .sampledGlass()
 
         if controller.danmakuEnabled {
             danmakuSettingsButton
@@ -194,6 +201,7 @@ struct PlayerControls: View {
         .help("弹幕设置")
         .accessibilityLabel("弹幕设置")
         .popover(isPresented: $isShowingDanmakuSettings, arrowEdge: .top) { DanmakuSettingsPopover(controller: controller) }
+        .sampledGlass()
     }
 
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
@@ -203,19 +211,19 @@ struct PlayerControls: View {
         return HStack(spacing: 6) {
             Image(systemName: "text.bubble")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(fieldFocused ? 0.9 : 0.6))
+                .foregroundStyle(fieldFocused ? Color.glassPrimary : Color.glassSecondary)
             // 占位符自己画：系统占位符在画面上发灰、对比不够，且颜色改不了。
             ZStack(alignment: .leading) {
-                if draft.isEmpty {
+                if draft.isEmpty, !fieldHasText {
                     Text(placeholder)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(canType ? 0.62 : 0.4))
+                        .foregroundStyle(Color.glassSecondary.opacity(canType ? 1 : 0.6))
                         .allowsHitTesting(false)
                 }
                 TextField("", text: $draft)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.glassPrimary)
                     .focused($fieldFocused)
                     .disabled(!canType || isSending)
                     .onSubmit { send() }
@@ -226,11 +234,11 @@ struct PlayerControls: View {
             } else if !draft.isEmpty {
                 Text("\(draft.count)/100")
                     .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(draft.count > 100 ? Color.red : Color.white.opacity(0.6))
+                    .foregroundStyle(draft.count > 100 ? Color.red : Color.glassSecondary)
                     .lineLimit(1).fixedSize()
                 Button { send() } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
-                        .foregroundStyle(draft.count > 100 ? Color.white.opacity(0.4) : Color(red: 0.98, green: 0.45, blue: 0.6))
+                        .foregroundStyle(draft.count > 100 ? Color.glassSecondary : Color.glassHighlight)
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.count > 100)
@@ -238,18 +246,22 @@ struct PlayerControls: View {
             }
         }
         .padding(.horizontal, 12)
+        // 点输入框以外的任何地方都退出输入（草稿保留）。
+        .background(ClickOutsideMonitor(isActive: fieldFocused, onClickOutside: closeComposer))
+        .background(EditorTextMonitor(isActive: fieldFocused, hasText: $fieldHasText))
         .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth, minHeight: 32, maxHeight: 32)
-        // 材质仍是玻璃（统一外观），但用**不可交互**的那档：可交互玻璃会随鼠标/按压泛光，
-        // 在文字输入框上就是"发棕、发亮"。玻璃下面垫一层半透明黑，压住身后画面的颜色，保证文字对比。
-        .background(Capsule().fill(Color.black.opacity(fieldFocused ? 0.42 : 0.28)))
-        .modifier(PlayerGlass(shape: Capsule(), interactive: false))
+        // 用**不可交互**的玻璃：可交互的会随鼠标 / 按压泛光，在文字输入框上就是"发棕、发亮"。
+        // 聚焦时再垫深一层，打字更清楚。
+        .background(Capsule().fill(Color.glassUnderlay.opacity(fieldFocused ? 1 : 0)))
+        .glassSurface(.control, in: .capsule)
         .overlay(Capsule().strokeBorder(
             sendError != nil ? Color.red.opacity(0.8)
-                : fieldFocused ? Color(red: 0.98, green: 0.45, blue: 0.6) : Color.white.opacity(0.16),
+                : fieldFocused ? Color.glassHighlight : Color.glassStroke,
             lineWidth: fieldFocused || sendError != nil ? 1.5 : 1))
         .animation(.easeOut(duration: 0.15), value: fieldFocused)
         .help(sendError ?? "")
         .onChange(of: draft) { _ in sendError = nil }
+        .sampledGlass()
     }
 
     /// 回车唤起：展开（窄窗口）并聚焦输入框。控制栏刚出现时要等一拍，焦点才接得住。
@@ -367,10 +379,10 @@ struct PlayerControls: View {
         Button { controller.togglePlayback() } label: {
             Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.glassOnHighlight)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(AppTheme.accent))
-                .shadow(color: AppTheme.accent.opacity(0.45), radius: 6, y: 2)
+                .background(Circle().fill(Color.glassHighlight))
+                .shadow(color: Color.glassHighlight.opacity(0.45), radius: 6, y: 2)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -384,6 +396,7 @@ struct PlayerControls: View {
         }
         .help(help)
         .accessibilityLabel(help)
+        .sampledGlass()
     }
 }
 
@@ -427,6 +440,7 @@ struct PlayerScrubber: View {
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
     @State private var haptics = ScrubHaptics()
+    @State private var showingChapters = false
 
     init(controller: PlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
         self.controller = controller
@@ -438,17 +452,70 @@ struct PlayerScrubber: View {
     private var duration: Double { max(1, controller.durationSeconds) }
     private var fraction: Double { isScrubbing ? scrubFraction : min(1, max(0, clock.timeSeconds / duration)) }
 
+    private var chapters: [VideoChapter] { controller.chapters }
+    /// 鼠标指着（或正在拖到）的时间。
+    private func pointedTime(trackWidth w: CGFloat) -> Double? {
+        if isScrubbing { return scrubFraction * duration }
+        return hoverX.map { min(1, max(0, Double($0 / max(w, 1)))) * duration }
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            Text(format(isScrubbing ? scrubFraction * duration : clock.timeSeconds))
-                .frame(minWidth: 36, alignment: .leading)
-                // 左右两个时间的外缘对齐下面首尾按钮的图标边缘（按钮热区 28pt，图标两侧各留约 9pt）。
-                .padding(.leading, 10)
-            track
-            Text(format(controller.durationSeconds)).frame(minWidth: 36, alignment: .trailing).padding(.trailing, 8)
+        // 进度条独占一行，上面一行「时间 · 章节名」。信息行是悬浮层，不参与进度条的布局。
+        timeline
+            .padding(.top, 16)
+            .overlay(alignment: .topLeading) { infoLine(chapters.chapter(at: fraction * duration)) }
+        .onDisappear { if isScrubbing || showingChapters { onInteractionChanged(false) } }
+    }
+
+    /// 左缘对齐下面首个按钮的图标边缘。
+    private func infoLine(_ current: VideoChapter?) -> some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Text(format(isScrubbing ? scrubFraction * duration : clock.timeSeconds))
+                Text("/ \(format(controller.durationSeconds))").foregroundStyle(Color.glassPrimary.opacity(0.6))
+            }
+            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            .allowsHitTesting(false)
+            if let current {
+                Text("·").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.glassPrimary.opacity(0.5))
+                    .padding(.leading, 3).accessibilityHidden(true)
+                chapterButton(current)
+            }
         }
-        .font(.system(size: 11, weight: .medium).monospacedDigit())
-        .onDisappear { if isScrubbing { onInteractionChanged(false) } }
+        .shadow(color: .black.opacity(0.55), radius: 3, y: 1)      // 亮画面上也要看得清
+        .frame(height: 20)
+        .padding(.leading, 10)
+        .environment(\.colorScheme, .dark)      // 直接写在画面上，下面是黑色渐变：固定浅色
+    }
+
+    /// 当前章节名，点开是章节列表。
+    private func chapterButton(_ current: VideoChapter) -> some View {
+        Button { showingChapters.toggle() } label: {
+            HStack(spacing: 4) {
+                Text(current.title).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).opacity(0.7)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.glassPrimary.opacity(0.88))
+            .padding(.horizontal, 6).frame(height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChapterChipStyle())
+        .help("视频章节")
+        .accessibilityLabel("章节：\(current.title)")
+        .popover(isPresented: $showingChapters, arrowEdge: .top) {
+            ChapterList(chapters: chapters, current: current, format: format) { chapter in
+                controller.seek(to: chapter.start)
+                showingChapters = false
+            }
+        }
+        .onChange(of: showingChapters) { onInteractionChanged($0) }
+        .sampledGlass()
+    }
+
+    private var timeline: some View {
+        // 两端对齐下面首尾按钮的图标边缘（按钮热区 28pt，图标两侧各留约 9pt）。
+        track.padding(.horizontal, 10)
     }
 
     private var track: some View {
@@ -456,16 +523,23 @@ struct PlayerScrubber: View {
             let w = proxy.size.width
             let h: CGFloat = (isHovering || isScrubbing) ? 6 : 4
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.2)).frame(height: h)
-                Capsule().fill(Color.white.opacity(0.28)).frame(width: max(0, w * min(1, max(0, clock.bufferedSeconds / duration))), height: h)
-                Capsule().fill(AppTheme.accent).frame(width: max(0, w * fraction), height: h)
-                if isHovering || isScrubbing {
-                    Circle().fill(Color.white).frame(width: 13, height: 13)
-                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-                        .offset(x: min(max(w * fraction - 6.5, 0), w - 13))
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.glassPrimary.opacity(0.2))
+                    Rectangle().fill(Color.glassPrimary.opacity(0.28)).frame(width: max(0, w * min(1, max(0, clock.bufferedSeconds / duration))))
+                    Rectangle().fill(Color.glassHighlight).frame(width: max(0, w * fraction))
                 }
+                // 按章节切成几段；鼠标指着的那一段再高一点。
+                .frame(width: w, height: h + 4)
+                .mask(ChapterTrackShape(starts: chapters.map { $0.start / duration }, height: h,
+                                        highlighted: pointedTime(trackWidth: w).flatMap { t in chapters.firstIndex { $0 == chapters.chapter(at: t) } }))
+                // 手柄一直在视图树里、只改透明度：条件插入的视图在 ZStack 里淡出时会掉到轨道下面。
+                Circle().fill(Color.white).frame(width: 13, height: 13)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: min(max(w * fraction - 6.5, 0), w - 13))
+                    .opacity(isHovering || isScrubbing ? 1 : 0)
             }
             .frame(height: 24)
+            .environment(\.colorScheme, .dark)      // 同上
             .overlay(alignment: .topLeading) {
                 // 拖动时跟手柄，否则跟鼠标。
                 if let f = isScrubbing ? scrubFraction : hoverX.map({ min(1, max(0, Double($0 / max(w, 1)))) }) {
@@ -514,7 +588,17 @@ struct PlayerScrubber: View {
         let label = Text(format(time))
             .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(Color.black.opacity(0.7)))
+            .glassSurface(.badge, in: .capsule)
+        // 有章节时，时间上面再标出这一点属于哪一章；气泡加宽，两端同样不越过轨道。
+        let chapter = chapters.chapter(at: time)
+        let outer: CGFloat = chapter == nil ? width : max(width, 200)
+        VStack(spacing: 4) {
+        if let chapter {
+            Text(chapter.title)
+                .font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .glassSurface(.badge, in: .capsule)
+        }
         Group {
             if let image {
                 Image(decorative: image, scale: 1)
@@ -528,7 +612,9 @@ struct PlayerScrubber: View {
                 label.frame(width: width, height: height)
             }
         }
-        .offset(x: min(max(x - width / 2, 0), max(trackWidth - width, 0)), y: -height - 2)
+        }
+        .frame(width: outer)
+        .offset(x: min(max(x - outer / 2, 0), max(trackWidth - outer, 0)), y: -height - 2 - (chapter == nil ? 0 : 23))
         .allowsHitTesting(false)
     }
 
@@ -537,6 +623,89 @@ struct PlayerScrubber: View {
         let v = Int(seconds)
         return v >= 3600 ? String(format: "%d:%02d:%02d", v / 3600, v / 60 % 60, v % 60)
                          : String(format: "%d:%02d", v / 60, v % 60)
+    }
+}
+
+// MARK: - 章节
+
+/// 进度条的分段轮廓：章节之间留 3pt 缝。没有章节时就是一整根胶囊。
+private struct ChapterTrackShape: Shape {
+    let starts: [Double]
+    let height: CGFloat
+    let highlighted: Int?
+
+    func path(in rect: CGRect) -> Path {
+        let edges = (starts.isEmpty ? [0] : [0] + starts.dropFirst()) + [1]
+        var path = Path()
+        for i in 0..<(edges.count - 1) {
+            let left = rect.width * CGFloat(min(1, max(0, edges[i]))) + (i == 0 ? 0 : 1.5)
+            let right = rect.width * CGFloat(min(1, max(0, edges[i + 1]))) - (i == edges.count - 2 ? 0 : 1.5)
+            let h = height + (highlighted == i && edges.count > 2 ? 4 : 0)
+            guard right > left else { continue }
+            path.addRoundedRect(in: CGRect(x: left, y: rect.midY - h / 2, width: right - left, height: h),
+                                cornerSize: CGSize(width: min(h / 2, (right - left) / 2), height: h / 2))
+        }
+        return path
+    }
+}
+
+private struct ChapterChipStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Chip(configuration: configuration) }
+    private struct Chip: View {
+        let configuration: Configuration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .background(Capsule().fill(Color.glassPrimary.opacity(configuration.isPressed ? 0.25 : hovering ? 0.16 : 0)))
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+private struct ChapterList: View {
+    let chapters: [VideoChapter]
+    let current: VideoChapter
+    let format: (Double) -> String
+    let choose: (VideoChapter) -> Void
+    @State private var hovered: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("章节").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.glassSecondary)
+                .padding(.horizontal, 10).padding(.bottom, 4)
+            // 章节只有十来条，固定高度的滚动列表即可。
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(chapters) { chapter in row(chapter) }
+                }
+            }
+            .frame(height: min(CGFloat(chapters.count) * 34, 306))
+        }
+        .padding(8)
+        .frame(width: 280)
+        .glassPopover()
+    }
+
+    private func row(_ chapter: VideoChapter) -> some View {
+        let selected = chapter == current
+        return Button { choose(chapter) } label: {
+            HStack(spacing: 10) {
+                Text(chapter.title).lineLimit(1)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Spacer(minLength: 0)
+                Text(format(chapter.start)).font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(selected ? Color.glassOnHighlight.opacity(0.85) : Color.glassSecondary)
+            }
+            .foregroundStyle(selected ? Color.glassOnHighlight : Color.glassPrimary)
+            .padding(.horizontal, 10).frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Color.glassHighlight : hovered == chapter.id ? Color.glassHover : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 ? chapter.id : (hovered == chapter.id ? nil : hovered) }
+        .help(chapter.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -558,7 +727,7 @@ struct DanmakuSettingsPopover: View {
                     height: 24, fontSize: 12)
                 Text(controller.flowingDanmaku ? "弹幕从右向左滚动，顶部和底部有固定弹幕。"
                                                : "只在画面右侧显示最近几条，安静不遮挡。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 11)).foregroundStyle(Color.glassSecondary)
             }
             Divider()
             row("不透明度") {
@@ -585,17 +754,63 @@ struct DanmakuSettingsPopover: View {
         }
         .padding(16)
         .frame(width: 300)
-        // 控制条是深色的，弹层是独立窗口：按应用实际外观显示，别继承深色覆盖。
-        // 和控制条按钮、菜单一样：始终深色玻璃 + 浅色字。
-        .background(DarkPopoverWindow())
-        .modifier(PopupBackdrop())
-        .environment(\.colorScheme, .dark)
+        .glassPopover()
     }
 
     private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.system(size: 12, weight: .semibold))
             HStack(spacing: 8) { content() }.font(.system(size: 12))
+        }
+    }
+}
+
+/// 激活时监听本窗口的左键按下，落在自己范围外就回调。
+/// 点在播放画面上的那一下只用来退出输入，不再传下去（否则会顺手暂停 / 播放）。
+private struct ClickOutsideMonitor: NSViewRepresentable {
+    let isActive: Bool
+    let onClickOutside: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.onClickOutside = onClickOutside
+        view.setActive(isActive)
+    }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.setActive(false) }
+
+    final class MonitorView: NSView {
+        var onClickOutside: () -> Void = {}
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func setActive(_ active: Bool) {
+            if active, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                    let consumed = MainActor.assumeIsolated { self?.handle(event) ?? false }
+                    return consumed ? nil : event
+                }
+            } else if !active, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window,
+                  !bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+            let onPicture = window.contentView.map { isOnPicture(event.locationInWindow, in: $0) } ?? false
+            onClickOutside()
+            return onPicture
+        }
+
+        private func isOnPicture(_ location: NSPoint, in view: NSView) -> Bool {
+            if let stage = view as? PlayerHoldGestureView, !stage.isHiddenOrHasHiddenAncestor {
+                let point = stage.convert(location, from: nil)
+                let fromTop = stage.isFlipped ? point.y : stage.bounds.height - point.y
+                if stage.bounds.contains(point), fromTop < stage.bounds.height - PlayerControls.reservedHeight { return true }
+            }
+            return view.subviews.contains { isOnPicture(location, in: $0) }
         }
     }
 }

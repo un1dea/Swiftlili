@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import SwiftliliKit
 
-/// 「关注」：左侧是关注的 UP 主列表（系统 `List`，支持上下键），右侧是内容；原来的「动态」页并入这里。
+/// 「关注」：左侧是关注的 UP 主列表（`FollowingUserList`，原生表格，支持上下键），右侧是内容；原来的「动态」页并入这里。
 /// - 列表最前面是「全部动态」（所有关注的人的动态流）。
 /// - 选中某位 UP 主：右侧页头有「投稿 / 动态」分段（HIG `segmented-controls.md`：在相关的子视图间切换），默认「投稿」。
 struct FollowingsView: View {
@@ -65,43 +65,26 @@ struct FollowingsView: View {
     private var userColumn: some View {
         VStack(spacing: 0) {
             filterField.padding(.horizontal, 10).padding(.vertical, 8)
-            ScrollViewReader { proxy in
-                List(selection: Binding(get: { model.selected }, set: { model.select($0) })) {
-                    if !isSearching {
-                        Label {
-                            Text("全部动态").font(.system(size: 13))
-                        } icon: {
-                            Image(systemName: "rectangle.stack.fill").foregroundStyle(Color.accentColor).frame(width: 32, height: 32)
-                        }
-                        .padding(.vertical, 4)
-                        .tag(FollowingsViewModel.allID)
-                        .id(FollowingsViewModel.allID)
-                    }
-                    ForEach(filtered) { user in
-                        row(user)
-                            .tag(user.mid)
-                            .id(user.mid)
-                            .onAppear {
-                                guard user.id == model.users.last?.id else { return }
-                                Task { await model.loadMoreIfNeeded(current: user) }
-                            }
-                    }
-                    if model.isLoading {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                    }
-                    if let error = model.errorMessage {
-                        Button { Task {
-                            await model.loadMoreIfNeeded()
-                            if isSearching { await model.loadRemainingForSearch() }
-                        } } label: {
-                            Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
+            FollowingUserList(
+                users: filtered,
+                showsAll: !isSearching,
+                selected: model.selected,
+                onSelect: { model.select($0) },
+                onOpen: { appState.openUser($0) },
+                onReachEnd: { user in Task { await model.loadMoreIfNeeded(current: user) } }
+            )
+            if let error = model.errorMessage {
+                Button { Task {
+                    await model.loadMoreIfNeeded()
+                    if isSearching { await model.loadRemainingForSearch() }
+                } } label: {
+                    Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                .listStyle(.inset)
-                .onAppear { if let mid = model.selected { proxy.scrollTo(mid) } }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            } else if model.isLoading, !isSearching {
+                ProgressView().controlSize(.small).padding(.vertical, 8)
             }
             if isSearching {
                 if model.isLoading || (model.hasMore && model.errorMessage == nil) {
@@ -120,40 +103,8 @@ struct FollowingsView: View {
     }
 
     private var filterField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("筛选", text: $model.filter).textFieldStyle(.plain)
-            if !model.filter.isEmpty {
-                Button { model.filter = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain).accessibilityLabel("清空筛选")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-    }
-
-    private func row(_ user: FollowingUser) -> some View {
-        HStack(spacing: 10) {
-            CachedAsyncImage.avatar(url: secureURL(user.face), pointSize: 32)
-                .frame(width: 32, height: 32)
-                .clipShape(Circle())
-            Text(user.uname).font(.system(size: 13)).lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .help(user.sign.isEmpty ? user.uname : user.sign)
-        .contextMenu {
-            Button("打开主页") { appState.openUser(user.mid) }
-            Button("复制主页链接") {
-                let board = NSPasteboard.general
-                board.clearContents()
-                board.setString("https://space.bilibili.com/\(user.mid)", forType: .string)
-            }
-        }
+        AppTextField(placeholder: "筛选", text: $model.filter, systemImage: "magnifyingglass",
+                     onClear: { model.filter = "" })
     }
 
     // MARK: 状态
@@ -166,7 +117,7 @@ struct FollowingsView: View {
                 Image(systemName: "wifi.exclamationmark").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
                 Text("加载失败").font(.headline)
                 Text(error).font(.callout).foregroundStyle(.secondary)
-                Button("重试") { Task { await model.loadMoreIfNeeded() } }.buttonStyle(.borderedProminent)
+                Button("重试") { Task { await model.loadMoreIfNeeded() } }.buttonStyle(.pillProminent)
             }
         } else {
             VStack(spacing: 10) {
@@ -174,10 +125,6 @@ struct FollowingsView: View {
                 Text("还没有关注任何人").font(.headline)
             }
         }
-    }
-
-    private func secureURL(_ value: String) -> URL? {
-        URL(string: value.replacingOccurrences(of: "http://", with: "https://"))
     }
 }
 
@@ -205,7 +152,7 @@ private struct FollowingVideos: View {
                     options: UserViewModel.Tab.allCases.map { ($0.title, $0) },
                     selection: $model.tab)
                     .frame(width: 180, height: 28)
-                Button("打开主页") { appState.openUser(user.mid) }
+                Button("打开主页") { appState.openUser(user.mid) }.buttonStyle(.pill)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
@@ -216,8 +163,9 @@ private struct FollowingVideos: View {
                 }
             }
         }
-        .task { if model.videos.isEmpty { await model.loadVideos(reset: true) } }
-        .task(id: model.tab) { if model.tab == .dynamics { await model.loadDynamicsIfNeeded() } }
+        // 结果留在共用的模型里：页面重建时不取消请求，否则会显示成「加载失败：已取消」。
+        .task { if model.videos.isEmpty { Task { await model.loadVideos(reset: true) } } }
+        .task(id: model.tab) { if model.tab == .dynamics { Task { await model.loadDynamicsIfNeeded() } } }
         .sheet(item: $commentTarget) { item in DynamicCommentsSheet(item: item) }
         .sheet(item: $repostTarget) { item in DynamicRepostSheet(item: item) }
         .alert("提示", isPresented: Binding(

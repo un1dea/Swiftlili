@@ -225,6 +225,21 @@ public final class LiveChatModel: ObservableObject {
         items = next
     }
 
+    #if DEBUG
+    /// 调试：灌一批各种类型的假消息，看列表的排版、裁剪和跟随。只在本机显示，不会发出去。
+    public func debugFlood(_ count: Int) {
+        for n in 0..<count {
+            switch n % 8 {
+            case 1: pending.append(.gift(.init(userName: "测试用户\(n)", faceURL: nil, giftID: giftIcons.keys.sorted().first ?? 1, giftName: "小花花", count: n)))
+            case 3: pending.append(.superChat(.init(userName: "测试用户\(n)", text: "这是一条比较长的醒目留言，用来看换行之后卡片高度对不对，第 \(n) 条", price: 30, medal: .init(name: "测试牌", level: 12, color: 0x5D7B9E))))
+            case 5: pending.append(.enter(userName: "测试用户\(n)"))
+            case 6: pending.append(.guardBuy(userName: "测试用户\(n)", giftName: "舰长"))
+            default: pending.append(.danmaku(.init(userID: 1, userName: "测试用户\(n)", text: n % 3 == 0 ? "第 \(n) 条，长一点的弹幕文字，看两行的时候行高和行距有没有问题，会不会被截断" : "第 \(n) 条", userLevel: n % 40, medal: n % 2 == 0 ? .init(name: "测试牌", level: 7, color: 0xC85DC4) : nil, stickerURL: nil, emotes: [:])))
+            }
+        }
+    }
+    #endif
+
     private func make(_ kind: Kind) -> Item {
         nextID += 1
         return Item(id: nextID, kind: kind)

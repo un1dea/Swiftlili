@@ -132,6 +132,8 @@ final class PlayerHoldGestureView: NSView {
             super.mouseUp(with: event)
             return
         }
+        // 没收到过按下的松开不算单击：点弹幕时按下被事件监听吃掉，macOS 12 仍会把松开派到这里。
+        guard isPressed else { return }
         let wasBoosting = didBoost || holdConsumedPress
         endHold()
         holdConsumedPress = false

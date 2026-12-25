@@ -28,6 +28,19 @@ final class PlaybackState: ObservableObject {
     private var ambientBusy = false
     private weak var ambientItem: AVPlayerItem?
     @Published private(set) var isScrubbing = false
+    /// 当前分集的章节，没有则为空。
+    @Published var chapters: [VideoChapter] = []
+    /// 这一集的评分 / 投票互动。
+    @Published var commands: [CommandDanmaku] = []
+    var commandTarget: (aid: Int64, cid: Int64)?
+
+    /// 提交评分 / 投票，成功后就地更新卡片。
+    func submitCommand(_ item: CommandDanmaku, value: Int) async throws {
+        guard let target = commandTarget else { return }
+        try await CommandDanmakuService.submit(item, value: value, aid: target.aid, cid: target.cid, progress: currentTime)
+        guard let index = commands.firstIndex(where: { $0.id == item.id }) else { return }
+        commands[index].apply(value)
+    }
     // MARK: 字幕（系统 AVMediaSelection；字幕轨由本机 HLS 桥以 WebVTT 提供）
     @Published private(set) var subtitleOptions: [(id: Int, name: String)] = []
     /// 当前选中的字幕；`nil` = 关闭（默认；有非 AI 的中文字幕时自动打开）。
@@ -110,7 +123,8 @@ final class PlaybackState: ObservableObject {
     /// 拖进度条 / 跳转后，等目标位置的数据到了再接着播的这段时间（对外仍是播放中）。
     private var seekResuming = false
     /// 跳转落地前播放器还在报旧位置，这期间不更新进度，否则进度条先缩回去再跳过去。
-    private var seekGeneration = 0
+    /// 每次跳转 +1；互动卡片靠它区分"跳过去"和"自然播到"。
+    private(set) var seekGeneration = 0
     private var isSeeking = false
     private var stallObserver: NSObjectProtocol?
 
@@ -130,7 +144,8 @@ final class PlaybackState: ObservableObject {
                 .sink { [weak self, weak item] size in
                     MainActor.assumeIsolated {
                         self?.ambientAspect = size.width / size.height
-                        self?.ambientItem = item
+                        // 竖屏视频两侧是黑边，光晕只剩中间一截，不好看：不取色也不显示。
+                        if size.width >= size.height { self?.ambientItem = item }
                     }
                 }
                 .store(in: &cancellables)
@@ -427,6 +442,9 @@ final class PlaybackState: ObservableObject {
     func toggleControls() {
         if controlsVisible { hideTask?.cancel(); controlsVisible = false } else { showControls() }
     }
+
+    /// 菜单开着时别自动隐藏控制层：藏起来后菜单里点什么都没反应。选完或再点画面后恢复计时。
+    func holdControls() { hideTask?.cancel() }
 
     private func scheduleHide() {
         hideTask?.cancel()

@@ -382,6 +382,20 @@ final class MobileFollowingsModel: ObservableObject {
         guard !isLoading, hasMore else { return }
         isLoading = true; errorMessage = nil
         defer { isLoading = false; hasLoaded = true }
+        #if DEBUG
+        // 调试：`-debugFollowingMid` 用假名单（关注接口必须登录），每页 20 个、共 100 个。
+        if ProcessInfo.processInfo.arguments.contains("-debugFollowingMid") {
+            try? await Task.sleep(for: .seconds(0.5))
+            await DebugSlowLoad.wait()
+            let json = (0..<20).map { n -> String in
+                let id = page == 0 && n == 0 ? mid : Int64(1000 + page * 20 + n)
+                return "{\"mid\":\(id),\"uname\":\"测试UP \(page * 20 + n + 1)\",\"face\":\"\",\"sign\":\"签名\"}"
+            }.joined(separator: ",")
+            do { users += try JSONDecoder().decode([FollowingUser].self, from: Data("[\(json)]".utf8)) } catch { errorMessage = "\(error)" }
+            page += 1; total = 100; hasMore = page < 5
+            return
+        }
+        #endif
         do {
             let next = page + 1
             let response = try await APIClient.shared.send(FollowingsEndpoint(mid: mid, page: next))
@@ -424,16 +438,16 @@ struct FollowingsScreen: View {
                 if model.users.isEmpty {
                     emptyState
                 } else {
-                    List {
-                        ForEach(model.users) { user in
-                            row(user)
-                                .listRowSeparator(.visible)
-                                .onAppear { Task { await model.loadMoreIfNeeded(current: user) } }
+                    RowCollection(items: model.users, estimatedHeight: 72, bottomInset: 20,
+                                  footer: model.isLoading ? AnyView(ProgressView().padding(12)) : nil,
+                                  onNearEnd: { Task { await model.loadMoreIfNeeded() } },
+                                  onRefresh: { await model.reload() }) { user in
+                        VStack(spacing: 0) {
+                            row(user).padding(.horizontal, 16).padding(.vertical, 8)
+                            Divider().padding(.leading, 76)
                         }
-                        if model.isLoading { HStack { Spacer(); ProgressView(); Spacer() }.listRowSeparator(.hidden) }
                     }
-                    .listStyle(.plain)
-                    .refreshable { await model.reload() }
+                    .ignoresSafeArea(edges: .bottom)
                 }
             }
             .navigationTitle(model.total > 0 ? "我的关注 \(model.total)" : "我的关注")

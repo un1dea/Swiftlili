@@ -4,7 +4,7 @@ import SwiftliliKit
 
 /// 视频页。
 ///
-/// - 播放器是页面里的一个普通视图（16:9，随页面宽度变化，高度不超过视口的 74%，让下面的信息露出来），
+/// - 播放器是页面里的一个普通视图（随页面宽度变化，高度按视频比例，见 `PlayerLayout`），
 ///   不再是悬浮在页面上方、靠几何偏好值对齐的一层。
 /// - 评论 / 相关推荐 / 选集在窗口右侧栏（`InspectorRoot`），这里只有信息区：
 ///   标题、数据、UP 主、互动、简介。
@@ -14,7 +14,6 @@ struct VideoDetailView: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var model: VideoDetailViewModel
     @ObservedObject private var controller = PlaybackController.shared
-    @State private var isDescriptionExpanded = false
     @State private var isShowingCoinPicker = false
     @State private var isPerformingInteraction = false
     @State private var toast: String?
@@ -45,7 +44,8 @@ struct VideoDetailView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = PlayerLayout(available: proxy.size, padding: sideInset, maxWidth: maxColumnWidth)
+            let layout = PlayerLayout(available: proxy.size, padding: sideInset, topInset: pagePadding, maxWidth: maxColumnWidth,
+                                      aspect: controller.videoAspect ?? 16 / 9)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     player(layout)
@@ -119,15 +119,17 @@ struct VideoDetailView: View {
 
     // MARK: - 播放器
 
-    /// 播放区尺寸：占满页面内容宽度（与工具栏对齐），高度不超过视口的 74%。
+    /// 播放区尺寸：占满页面内容宽度（与工具栏对齐），高度按视频比例。
+    /// 画面从不裁切：高度到上限后，画面两侧留黑边。
+    /// - 横屏（含 4:3）：整块画面要能在窗口里一次看全，上限是视口高度减去上边距。
+    /// - 竖屏：不超过视口的 74%，让下面的信息露出来。
     private struct PlayerLayout {
         let width: CGFloat
         let height: CGFloat
-        init(available: CGSize, padding: CGFloat, maxWidth: CGFloat) {
+        init(available: CGSize, padding: CGFloat, topInset: CGFloat, maxWidth: CGFloat, aspect: CGFloat) {
             let columnWidth = max(min(available.width - padding * 2, maxWidth), 320)
-            let maxHeight = max(available.height * 0.74, 200)
-            height = min(columnWidth * 9 / 16, maxHeight)
-            // 宽度始终占满内容列，与工具栏对齐；窗口矮时只限制高度（画面在黑底里等比居中）。
+            let limit = aspect >= 1 ? available.height - topInset - 8 : available.height * 0.74
+            height = min(columnWidth / aspect, max(limit, 200)).rounded()
             width = columnWidth
         }
     }
@@ -145,15 +147,18 @@ struct VideoDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
         .overlay {
             if model.isLoading {
-                PlayerLoadingOverlay(message: "正在加载视频…")
+                ZStack {
+                    PlayerCoverBackdrop(url: controller.loadingCover)
+                    PlayerLoadingOverlay(message: "正在加载视频…")
+                }
                     .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
             }
         }
-        // 充电专属：播放区没有画面可放，直接在这里说明，同时盖住用不了的控制条。
+        // 充电专属、地区没有版权：播放区没有画面可放，直接在这里说明，同时盖住用不了的控制条。
         .overlay {
-            if let notice = model.detail?.chargeNotice {
+            if let notice = model.detail?.chargeNotice ?? (model.isRegionLocked ? model.errorMessage : nil) {
                 VStack(spacing: 14) {
-                    Image(systemName: "bolt.fill").font(.system(size: 28)).accessibilityHidden(true)
+                    Image(systemName: model.isRegionLocked ? "globe" : "bolt.fill").font(.system(size: 28)).accessibilityHidden(true)
                     Text(notice).font(.system(size: 14)).multilineTextAlignment(.center).frame(maxWidth: 420)
                 }
                 .foregroundStyle(.white)
@@ -174,13 +179,13 @@ struct VideoDetailView: View {
             if let detail = model.detail {
                 header(detail)
                 ownerAndActions(detail, columnWidth: columnWidth)
-                if !detail.desc.isEmpty { descriptionBlock(detail.desc) }
+                if let description = VideoDescription(detail.desc) { description.id(detail.bvid) }
                 if let creator {
                     CreatorVideosSection(model: creator, name: detail.owner.name, currentBVID: detail.bvid, width: columnWidth)
                         .padding(.top, 8)
                 }
             }
-            if let error = model.errorMessage, model.detail?.chargeNotice == nil {
+            if let error = model.errorMessage, model.detail?.chargeNotice == nil, !model.isRegionLocked {
                 banner(error, retry: { Task { await model.load() } })
             }
             if let error = model.vlcController.errorMessage {
@@ -317,12 +322,13 @@ struct VideoDetailView: View {
             VStack(spacing: 4) {
                 Text("投币支持一下").font(.system(size: 15, weight: .semibold))
                 Text(model.userCoinCount > 0 ? "已为这个视频投过 \(model.userCoinCount) 个币" : "请选择投币数量")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(Color.glassSecondary)
             }
             HStack(spacing: 10) { coinChoice(1); coinChoice(2) }
         }
         .padding(16)
         .frame(width: 240)
+        .glassPopover()
     }
 
     private func coinChoice(_ count: Int) -> some View {
@@ -340,8 +346,7 @@ struct VideoDetailView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 58)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(.pillTile)
         .disabled(disabled)
     }
 
@@ -369,33 +374,14 @@ struct VideoDetailView: View {
         show(board.setString("https://www.bilibili.com/video/\(bvid)", forType: .string) ? "视频链接已复制" : "无法写入剪贴板")
     }
 
-    // MARK: 简介 / 提示
-
-    private func descriptionBlock(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .lineSpacing(4)
-                .lineLimit(isDescriptionExpanded ? nil : 3)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if text.count > 100 {
-                Button(isDescriptionExpanded ? "收起" : "展开") { isDescriptionExpanded.toggle() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
+    // MARK: 提示
 
     private func banner(_ message: String, retry: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(message).font(.system(size: 13))
             Spacer()
-            Button("重试", action: retry).buttonStyle(.bordered)
+            Button("重试", action: retry).buttonStyle(.pill)
         }
         .padding(12)
         .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -408,8 +394,7 @@ struct VideoDetailView: View {
             Text(toast)
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 16).padding(.vertical, 9)
-                .background(.regularMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                .glassSurface(.panel, in: .capsule)
                 .padding(.bottom, 24)
                 .transition(.opacity)
                 .accessibilityAddTraits(.updatesFrequently)

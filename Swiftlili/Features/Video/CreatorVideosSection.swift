@@ -38,19 +38,13 @@ struct CreatorVideosSection: View {
     }
 
     private func card(_ video: Video, width: CGFloat) -> some View {
-        Button { appState.openVideo(video.id) } label: {
+        Button { appState.openVideo(video.id, cover: video.thumbnailURL.flatMap { URL(string: $0.absoluteString + "@480w_270h_1c.webp") }, aspect: video.aspect) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                CachedAsyncImage(url: video.thumbnailURL.flatMap { URL(string: $0.absoluteString + "@480w_270h_1c.webp") },
-                                 maximumPixelSize: 480)
-                    .frame(width: width, height: width * 9 / 16)
-                    .clipped()
-                    .overlay(alignment: .bottomTrailing) {
-                        Text(video.duration).font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(.white).padding(6)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                CoverImage(url: video.thumbnailURL.flatMap { URL(string: $0.absoluteString + "@480w_270h_1c.webp") },
+                           maximumPixelSize: 480, radius: 8) {
+                    Text(video.duration).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .frame(width: width, height: width * 9 / 16)
                 Text(video.title).font(.system(size: 13)).lineLimit(2).multilineTextAlignment(.leading)
                 Text("\(video.views) · \(video.published)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }

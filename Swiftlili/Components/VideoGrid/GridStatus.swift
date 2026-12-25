@@ -42,7 +42,7 @@ struct GridStatus: View {
             Image(systemName: symbol).font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
             Text(title).font(.headline)
             if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
-            if showsRetry { Button("重试", action: retry).buttonStyle(.borderedProminent) }
+            if showsRetry { Button("重试", action: retry).buttonStyle(.pillProminent) }
         }
         .multilineTextAlignment(.center)
         .padding(30)

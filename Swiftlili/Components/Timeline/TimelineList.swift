@@ -327,6 +327,13 @@ final class TimelineLayout: NSCollectionViewLayout {
     var columnWidth: CGFloat = 680
     var horizontalPadding: CGFloat = 24
     var headerHeight: CGFloat = 0 { didSet { if headerHeight != oldValue { invalidateLayout() } } }
+    var rowSpacing: CGFloat = 0
+    /// 列表末尾留给页脚的高度；页脚的位置是 `footerY`。
+    var footerHeight: CGFloat = 0 { didSet { if footerHeight != oldValue { invalidateLayout() } } }
+    var bottomPadding: CGFloat = 24
+    private(set) var footerY: CGFloat = 0
+    /// 当前每一行的宽度。
+    var rowWidth: CGFloat { min(columnWidth, max(currentWidth - horizontalPadding * 2, 100)) }
 
     private var frames: [CGRect] = []
     private var contentHeight: CGFloat = 0
@@ -341,7 +348,7 @@ final class TimelineLayout: NSCollectionViewLayout {
         guard let collectionView else { return }
         let width = currentWidth
         preparedWidth = width
-        let w = min(columnWidth, max(width - horizontalPadding * 2, 100))
+        let w = rowWidth
         let x = (width - w) / 2
         let count = collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
         frames.removeAll(keepingCapacity: true)
@@ -349,9 +356,10 @@ final class TimelineLayout: NSCollectionViewLayout {
         for i in 0..<count {
             let h = heightProvider(i)
             frames.append(CGRect(x: x, y: y, width: w, height: h))
-            y += h
+            y += h + (i < count - 1 ? rowSpacing : 0)
         }
-        contentHeight = y + 24
+        footerY = y
+        contentHeight = y + footerHeight + bottomPadding
     }
 
     override var collectionViewContentSize: NSSize { NSSize(width: preparedWidth, height: contentHeight) }

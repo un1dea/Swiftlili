@@ -22,7 +22,7 @@ struct FansView: View {
                 } else if let error = model.error {
                     VStack(spacing: 10) {
                         Text(error).foregroundStyle(.secondary)
-                        Button("重试") { Task { await model.loadMore() } }
+                        Button("重试") { Task { await model.loadMore() } }.buttonStyle(.pillProminent)
                     }
                 } else {
                     Text("还没有粉丝").foregroundStyle(.secondary)
@@ -32,7 +32,7 @@ struct FansView: View {
         .overlay(alignment: .bottom) {
             if !model.fans.isEmpty {
                 if model.isLoading { ProgressView().controlSize(.small).padding(10) }
-                else if model.error != nil { Button("加载失败，重试") { Task { await model.loadMore() } }.padding(10) }
+                else if model.error != nil { Button("加载失败，重试") { Task { await model.loadMore() } }.buttonStyle(.pill).padding(10) }
             }
         }
         .task { if model.fans.isEmpty { await model.loadMore() } }

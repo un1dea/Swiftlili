@@ -333,6 +333,7 @@ final class DanmakuCanvasView: NSView {
 
     private var held: Item?
     private var bubble: CALayer?
+    private var bubbleGlass: FloatingGlassView?
     private var likeWidth: CGFloat = 0
     private var likeCount: Int?
     private var clickMonitor: Any?
@@ -443,9 +444,11 @@ final class DanmakuCanvasView: NSView {
         let liked = DanmakuMarks.isLiked(item.message.id)
         let likeable = controller?.cid != nil && DanmakuMarks.isLikeable(item.message.id)
         let title = failure ?? (!likeable ? "不可点赞" : (liked ? "已赞" : "点赞") + (likeCount.map { $0 > 0 ? " \($0)" : "" } ?? ""))
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let ink: NSColor = isDark ? .white : NSColor(white: 0, alpha: 0.9)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
         let icon = Self.symbol(liked ? "hand.thumbsup.fill" : "hand.thumbsup", size: 13,
-                               color: liked ? NSColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1) : .white)
+                               color: liked ? NSColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1) : ink)
         let titleSize = (title as NSString).size(withAttributes: attributes)
         let copyWidth = ceil(("复制" as NSString).size(withAttributes: attributes).width)
         likeWidth = 12 + (icon?.size.width ?? 0) + 5 + ceil(titleSize.width) + 10
@@ -456,12 +459,10 @@ final class DanmakuCanvasView: NSView {
         ctx.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSColor.black.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: CGRect(origin: .zero, size: size), xRadius: 14, yRadius: 14).fill()
         if let icon { icon.draw(at: CGPoint(x: 12, y: (28 - icon.size.height) / 2), from: .zero, operation: .sourceOver, fraction: 1) }
         let y = (28 - titleSize.height) / 2
         (title as NSString).draw(at: CGPoint(x: likeWidth - 10 - ceil(titleSize.width), y: y), withAttributes: attributes)
-        NSColor.white.withAlphaComponent(0.25).setFill()
+        ink.withAlphaComponent(0.2).setFill()
         CGRect(x: likeWidth, y: 7, width: 1, height: 14).fill()
         ("复制" as NSString).draw(at: CGPoint(x: likeWidth + 11, y: y), withAttributes: attributes)
         NSGraphicsContext.restoreGraphicsState()
@@ -469,6 +470,9 @@ final class DanmakuCanvasView: NSView {
         var origin = CGPoint(x: min(max(8, target.midX - size.width / 2), bounds.width - size.width - 8), y: target.maxY + 2)
         if origin.y + size.height > bounds.height - 4 { origin.y = target.minY - size.height - 2 }
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        let glass = bubbleGlass ?? FloatingGlassView(cornerRadius: 14)
+        glass.frame = CGRect(origin: origin, size: size)
+        if bubbleGlass == nil { addSubview(glass); glass.layer?.zPosition = 9; bubbleGlass = glass }
         let bubbleLayer = bubble ?? CALayer()
         bubbleLayer.contents = ctx.makeImage()
         bubbleLayer.contentsScale = scale
@@ -481,6 +485,7 @@ final class DanmakuCanvasView: NSView {
     private func closeBubble() {
         bubbleToken += 1
         bubble?.removeFromSuperlayer(); bubble = nil
+        bubbleGlass?.removeFromSuperview(); bubbleGlass = nil
         guard let item = held else { return }
         held = nil
         guard let heldAt = item.heldAt else { return }

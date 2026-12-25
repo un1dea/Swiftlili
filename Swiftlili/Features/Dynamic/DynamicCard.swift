@@ -211,41 +211,24 @@ private struct DynamicAttachments: View {
     }
 
     private func archiveView(_ archive: DynamicItem.Modules.Body.Major.Archive) -> some View {
-        Button { appState.openVideo(archive.bvid) } label: {
+        Button { appState.openVideo(archive.bvid, cover: coverURL(archive.cover)) } label: {
             VStack(alignment: .leading, spacing: 8) {
-                Color.clear
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay {
-                        CachedAsyncImage(url: coverURL(archive.cover), maximumPixelSize: 720, showsStatus: true)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        Text(archive.durationText)
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
-                            .padding(8)
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        // 播放 / 弹幕数放在封面左下角，和视频列表卡片一致。
-                        HStack(spacing: 10) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "play.fill").font(.system(size: 9))
-                                Text(archive.stat.play)
-                            }
-                            HStack(spacing: 4) {
-                                Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12)
-                                Text(archive.stat.danmaku)
-                            }
+                CoverImage(url: coverURL(archive.cover), maximumPixelSize: 720, showsStatus: true, radius: 10) {
+                    // 和视频列表卡片一致：左边播放 / 弹幕数，右边时长。
+                    HStack(spacing: 10) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill").font(.system(size: 9))
+                            Text(archive.stat.play)
                         }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
-                        .padding(.horizontal, 10).padding(.bottom, 8).padding(.top, 18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom))
+                        HStack(spacing: 4) {
+                            Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12)
+                            Text(archive.stat.danmaku)
+                        }
+                        Spacer(minLength: 0)
+                        Text(archive.durationText)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 Text(archive.title)
                     .font(.system(size: 14, weight: .medium))
                     .multilineTextAlignment(.leading)

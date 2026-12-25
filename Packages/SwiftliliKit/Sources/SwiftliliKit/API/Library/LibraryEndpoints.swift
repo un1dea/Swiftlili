@@ -20,6 +20,31 @@ public struct HistoryEndpoint: BiliEndpoint {
     public init(max: Int64 = 0, viewAt: Int = 0, business: String = "", type: String = "all") { self.max = max; self.viewAt = viewAt; self.business = business; self.type = type }
 }
 
+/// 搜索浏览记录（需登录）。`business`：all / archive / live。
+public struct HistorySearchEndpoint: BiliEndpoint {
+    public typealias Response = BiliEnvelope<HistorySearchPayload>
+    public let keyword: String
+    public let page: Int
+    public let business: String
+    public let host = "api.bilibili.com"
+    public let path = "/x/web-interface/history/search"
+    public var queryItems: [URLQueryItem] {
+        [
+            .init(name: "pn", value: String(page)),
+            .init(name: "keyword", value: keyword),
+            .init(name: "business", value: business)
+        ]
+    }
+    public init(keyword: String, page: Int = 1, business: String = "all") { self.keyword = keyword; self.page = page; self.business = business }
+}
+
+public struct HistorySearchPayload: Decodable, Sendable {
+    public let hasMore: Bool
+    /// 没有结果时接口给 null。
+    public let list: [HistoryItem]?
+    public enum CodingKeys: String, CodingKey { case list; case hasMore = "has_more" }
+}
+
 public struct WatchLaterEndpoint: BiliEndpoint {
     public typealias Response = BiliEnvelope<WatchLaterPayload>
     public let host = "api.bilibili.com"
@@ -189,6 +214,7 @@ public struct WatchLaterItem: Decodable, Sendable {
     public struct Owner: Decodable, Sendable { public let mid: Int64; public let name: String }
     public struct Stat: Decodable, Sendable { public let view: Int; public let danmaku: Int?; public let reply: Int? }
     public let bvid: String; public let title: String; public let pic: String; public let duration: Int; public let owner: Owner; public let stat: Stat
+    public var dimension: VideoDetailPayload.Dimension? = nil
 }
 
 public struct FavoriteFoldersPayload: Decodable, Sendable { public let list: [FavoriteFolder]? }

@@ -41,6 +41,8 @@ final class AVPlayerCore {
     /// 画面视图（`AVPlayerLayer`）。
     let surface = AVPlayerSurfaceView()
     private let player = AVPlayer()
+    /// 控制条上各控件身后画面的明暗。
+    private(set) lazy var backdrop = BackdropSampler(player: player, layer: surface.playerLayer)
 
     /// 给弹幕用的连续时间和实际状态（`onTimeChange` 只有 10Hz；缓冲时 `timeControlStatus` 不是 playing）。
     var preciseTime: Double { player.currentTime().seconds }
@@ -519,6 +521,8 @@ final class AVPlayerCore {
 
     private func publishTime(_ time: CMTime) {
         guard hasBecomeReady, let item = player.currentItem else { return }
+        // 视频尺寸要等解码后才知道，换清晰度也可能变；没变化时只是一次比较。
+        surface.updateGravity()
         let current = time.seconds.isFinite ? max(0, time.seconds) : 0
         let total = item.duration.isNumeric && item.duration.seconds.isFinite ? item.duration.seconds : 0
         onTimeChange?(current, total)
@@ -526,6 +530,8 @@ final class AVPlayerCore {
             .first { $0.start.seconds <= current + 0.5 && $0.end.seconds >= current }?.end.seconds ?? current
         onBufferedChange?(end.isFinite ? end : current)
     }
+
+    var videoSize: CGSize { player.currentItem?.presentationSize ?? .zero }
 
     /// 全屏黑匣子日志用的一行描述。
     func debugVideoInfo() -> String {
@@ -554,6 +560,27 @@ final class AVPlayerSurfaceView: NSView, VideoSurface {
     override func makeBackingLayer() -> CALayer { AVPlayerLayer() }
     override var isOpaque: Bool { true }
     func renderTick() {}
+
+    override func layout() {
+        super.layout()
+        updateGravity()
+    }
+
+    /// 画面始终完整显示，比例对不上就留黑边，不裁切。
+    /// 只有差距不到 1.5%（取整、编码对齐造成）时才铺满，免得边上露出一条细黑线。
+    func updateGravity() {
+        let video = playerLayer.player?.currentItem?.presentationSize ?? .zero
+        var gravity = AVLayerVideoGravity.resizeAspect
+        if video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 {
+            let ratio = (bounds.width / bounds.height) / (video.width / video.height)
+            if abs(ratio - 1) < 0.015 { gravity = .resizeAspectFill }
+        }
+        guard playerLayer.videoGravity != gravity else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.videoGravity = gravity
+        CATransaction.commit()
+    }
 }
 
 /// 画中画的状态回调：窗口出现 / 关闭（含用户点画中画窗口上的"回到应用"或关闭）。

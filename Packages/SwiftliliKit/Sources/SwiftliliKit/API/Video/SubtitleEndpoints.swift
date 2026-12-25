@@ -24,6 +24,9 @@ public struct SubtitleListEndpoint: BiliEndpoint {
     public struct Payload: Decodable, Sendable {
         public struct Subtitle: Decodable, Sendable { public let subtitles: [Item]? }
         public let subtitle: Subtitle?
+        /// 视频章节（UP 主分的段）；`type == 2` 是章节，其它是互动点。
+        public let viewPoints: [ViewPoint]?
+        enum CodingKeys: String, CodingKey { case subtitle, viewPoints = "view_points" }
     }
     public typealias Response = BiliEnvelope<Payload>
     public let aid: Int64
@@ -117,4 +120,43 @@ public enum WebVTT {
         let ms = Int((max(seconds, 0) * 1000).rounded())
         return String(format: "%02d:%02d:%02d.%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     }
+}
+
+/// 接口里的一个时间点。
+public struct ViewPoint: Decodable, Sendable {
+    public let type: Int?
+    public let from: Double
+    public let to: Double
+    public let content: String
+    public let imgUrl: String?
+}
+
+/// 一个视频章节。
+public struct VideoChapter: Sendable, Equatable, Identifiable {
+    public let start: Double
+    public let end: Double
+    public let title: String
+    /// 章节缩略图（接口给的是 http，这里已换成 https）。
+    public let imageURL: URL?
+    public var id: Double { start }
+}
+
+public enum ChapterService {
+    /// 取这一集的章节；取不到或不足两段都当作没有。
+    public static func load(aid: Int64, bvid: String, cid: Int64) async -> [VideoChapter] {
+        guard let envelope = try? await APIClient.shared.send(SubtitleListEndpoint(aid: aid, bvid: bvid, cid: cid)),
+              envelope.code == 0, let points = envelope.data?.viewPoints else { return [] }
+        let chapters = points.filter { $0.type == 2 && $0.to > $0.from && !$0.content.isEmpty }
+            .map { point in
+                let image = point.imgUrl.flatMap { $0.isEmpty ? nil : URL(string: $0.replacingOccurrences(of: "http://", with: "https://")) }
+                return VideoChapter(start: point.from, end: point.to, title: point.content, imageURL: image)
+            }
+            .sorted { $0.start < $1.start }
+        return chapters.count > 1 ? chapters : []
+    }
+}
+
+public extension Array where Element == VideoChapter {
+    /// 某一时刻所在的章节。
+    func chapter(at time: Double) -> VideoChapter? { last { $0.start <= time + 0.5 } }
 }

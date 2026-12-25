@@ -13,12 +13,24 @@ struct FollowingScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.switchSection) private var switchSection
 
+    /// 调试：`-debugFollowingMid UID` 用某个公开账号的关注列表看版面（模拟器没有登录态）。
+    private static var debugMid: Int64? {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-debugFollowingMid"), args.indices.contains(i + 1) { return Int64(args[i + 1]) }
+        #endif
+        return nil
+    }
+
     var body: some View {
         Group {
-            if let user = session.user {
+            if let mid = Self.debugMid, !session.isRestoring {
+                FollowingHub(mid: mid)
+            } else if let user = session.user {
                 FollowingHub(mid: user.id).id(user.id)
             } else if session.isRestoring {
-                GlassLoadingView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 登录还在恢复：先按正常版面显示骨架屏。
+                FollowingHub(mid: nil)
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "person.2")
@@ -36,7 +48,7 @@ struct FollowingScreen: View {
 
 
 /// 选中项：全部动态流 / 某位 UP 主。
-private enum FollowingSelection: Hashable {
+private enum FollowingSelection: Hashable, Sendable {
     case all
     case user(Int64)
 }
@@ -58,7 +70,18 @@ private struct FollowingHub: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.openUser) private var openUser
 
-    init(mid: Int64) { _list = StateObject(wrappedValue: MobileFollowingsModel(mid: mid)) }
+    /// nil = 登录还在恢复，只显示骨架屏，不请求也不响应点击。
+    private let mid: Int64?
+    init(mid: Int64?) {
+        self.mid = mid
+        _list = StateObject(wrappedValue: MobileFollowingsModel(mid: mid ?? 0))
+    }
+
+    /// UP 主名单还没到。
+    private var isListPending: Bool { list.users.isEmpty && (list.isLoading || !list.hasLoaded) }
+    /// 还没选中任何人、但很快会默认选第一位：内容区按「投稿」显示骨架屏。
+    private var isSelectionPending: Bool { selection == nil && (isListPending || !list.users.isEmpty) }
+    private var showsPanes: Bool { selectedUser != nil || isSelectionPending }
 
     private let wideThreshold: CGFloat = 700
     private var selectedUser: FollowingUser? {
@@ -74,7 +97,9 @@ private struct FollowingHub: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .ignoresSafeArea(edges: .top)
-        .task { if !list.hasLoaded { await list.loadMoreIfNeeded() } }
+        .allowsHitTesting(mid != nil)
+        // 单独的 Task：名单没到就切走标签页会取消 `.task`，但请求要拉完，否则回来是「还没有关注任何人」。
+        .task { if mid != nil, !list.hasLoaded { await Task { await list.loadMoreIfNeeded() }.value } }
         .onChange(of: list.users.first?.mid) { first in
             // 默认进入第一位 UP 主的投稿。
             if selection == nil, let first { select(.user(first)) }
@@ -101,10 +126,10 @@ private struct FollowingHub: View {
                     .frame(width: 250)
                     .padding(.top, barHeight)
                 Divider().padding(.top, barHeight)
-                content(top: barHeight + (selectedUser == nil ? 0 : paneHeaderHeight), wide: true)
+                content(top: barHeight + (showsPanes ? paneHeaderHeight : 0), wide: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
-                        if let user = selectedUser { paneHeader(user).padding(.top, barHeight) }
+                        if showsPanes { paneHeader(selectedUser).padding(.top, barHeight) }
                     }
             }
             .ignoresSafeArea(edges: .vertical)
@@ -122,13 +147,13 @@ private struct FollowingHub: View {
     }
 
     /// 右栏页头：名字 + 「投稿 / 动态」分段 + 主页入口。
-    private func paneHeader(_ user: FollowingUser) -> some View {
+    private func paneHeader(_ user: FollowingUser?) -> some View {
         HStack(spacing: 12) {
-            Text(user.uname).font(.headline).lineLimit(1)
+            if let user { Text(user.uname).font(.headline).lineLimit(1) } else { SkeletonBar(width: 110, height: 15).skeleton() }
             Spacer(minLength: 8)
             TabSwitcher(titles: FollowingPane.allCases.map(\.rawValue), progress: paneProgress) { paneIndex = $0 }
                 .frame(width: 150, height: TabSwitcherView.height)
-            profileButton(user)
+            if let user { profileButton(user) }
         }
         .padding(.horizontal, 16)
         .frame(height: paneHeaderHeight)
@@ -150,27 +175,30 @@ private struct FollowingHub: View {
     }
 
     @ViewBuilder private var userColumn: some View {
-        if list.users.isEmpty {
+        if list.users.isEmpty, !isListPending {
             emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    allRow
-                    ForEach(list.users) { user in
-                        row(user).onAppear { Task { await list.loadMoreIfNeeded(current: user) } }
-                    }
-                    if list.isLoading { ProgressView().padding(12) }
-                }
-                .padding(8)
-            }
-            .refreshable {
+            RowCollection(items: entries, key: { $0.id == selection }, margin: 8, rowSpacing: 2, estimatedHeight: 56,
+                          contentTop: 8, bottomInset: 8,
+                          footer: isListPending ? AnyView(UserColumnSkeleton()) : list.isLoading ? AnyView(ProgressView().padding(12)) : nil,
+                          onNearEnd: loadMoreUsers, onRefresh: {
                 await list.reload()
                 if case .user(let mid)? = selection, !list.users.contains(where: { $0.mid == mid }) {
                     selection = list.users.first.map { .user($0.mid) } ?? .all
                 }
+            }) { entry in
+                if let user = entry.user { row(user) } else { allRow }
             }
         }
     }
+
+    /// 列表的条目：首项「全部动态」，后面是关注的 UP 主。
+    private struct Entry: Identifiable {
+        let user: FollowingUser?
+        var id: FollowingSelection { user.map { .user($0.mid) } ?? .all }
+    }
+    private var entries: [Entry] { [Entry(user: nil)] + list.users.map { Entry(user: $0) } }
+    private func loadMoreUsers() { Task { await list.loadMoreIfNeeded() } }
 
     private func sidebarRow<Icon: View>(selected: Bool, title: String, action: @escaping () -> Void,
                                         @ViewBuilder icon: () -> Icon) -> some View {
@@ -206,7 +234,7 @@ private struct FollowingHub: View {
     private func row(_ user: FollowingUser) -> some View {
         sidebarRow(selected: selection == .user(user.mid), title: user.uname, action: { select(.user(user.mid)) }) {
             CachedImage(url: URL(string: user.face.replacingOccurrences(of: "http://", with: "https://") + "@96w_96h_1c.webp"),
-                        placeholder: Color.secondary.opacity(0.18))
+                        placeholder: Color.secondary.opacity(0.18), shimmers: true)
                 .clipShape(Circle())
         }
     }
@@ -218,14 +246,14 @@ private struct FollowingHub: View {
 
     private var narrow: some View {
         let stripTop = SafeInsets.barTop(height: stripHeight)
-        let top = stripTop + stripHeight + (selectedUser == nil ? 0 : segmentedBlock)
+        let top = stripTop + stripHeight + (showsPanes ? segmentedBlock : 0)
         return ZStack(alignment: .top) {
             content(top: top)
             // 「全部」时筛选条在动态流里，毛玻璃由动态页画在它下面（画在这一层会把筛选条一起糊住）。
             if selection != .all { TopBlurBar(height: top + 8, solid: 0.8) }
             VStack(spacing: 8) {
                 userStrip
-                if selectedUser != nil {
+                if showsPanes {
                     TabSwitcher(titles: FollowingPane.allCases.map(\.rawValue), progress: paneProgress) { paneIndex = $0 }
                         .padding(.horizontal, 14)
                 }
@@ -235,25 +263,24 @@ private struct FollowingHub: View {
     }
 
     private var userStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 12) {
+        RowCollection(items: entries, key: { $0.id == selection }, axis: .horizontal, itemWidth: 60, margin: 14, rowSpacing: 12,
+                      footer: isListPending ? AnyView(UserStripSkeleton().padding(.leading, -2))
+                          : list.isLoading ? AnyView(ProgressView().frame(width: 52, height: 52)) : nil,
+                      onNearEnd: loadMoreUsers) { entry in
+            if let user = entry.user {
+                stripItem(title: user.uname, selected: selection == entry.id, action: { select(entry.id) }) {
+                    CachedImage(url: URL(string: user.face.replacingOccurrences(of: "http://", with: "https://") + "@96w_96h_1c.webp"),
+                                placeholder: Color.secondary.opacity(0.18), shimmers: true)
+                        .frame(width: 52, height: 52).clipShape(Circle())
+                }
+            } else {
                 stripItem(title: "全部", selected: selection == .all, action: { select(.all) }) {
                     Image(systemName: "rectangle.stack.fill").font(.system(size: 20))
                         .foregroundStyle(Color("AccentColor"))
                         .frame(width: 52, height: 52)
                         .background(Color("AccentColor").opacity(0.14), in: Circle())
                 }
-                ForEach(list.users) { user in
-                    stripItem(title: user.uname, selected: selection == .user(user.mid), action: { select(.user(user.mid)) }) {
-                        CachedImage(url: URL(string: user.face.replacingOccurrences(of: "http://", with: "https://") + "@96w_96h_1c.webp"),
-                                    placeholder: Color.secondary.opacity(0.18))
-                            .frame(width: 52, height: 52).clipShape(Circle())
-                    }
-                    .onAppear { Task { await list.loadMoreIfNeeded(current: user) } }
-                }
-                if list.isLoading { ProgressView().frame(width: 52, height: 52) }
             }
-            .padding(.horizontal, 14)
         }
         .frame(height: stripHeight)
     }
@@ -283,7 +310,7 @@ private struct FollowingHub: View {
     @ViewBuilder private func content(top: CGFloat, wide: Bool = false) -> some View {
         switch selection {
         case .none:
-            if list.users.isEmpty { emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity) } else { Color.clear }
+            if isSelectionPending { videosSkeleton(top: top) } else { emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity) }
         case .all:
             DynamicScreen(embeddedTop: top,
                           backdrop: wide ? nil : AnyView(TopBlurBar(height: top + TabSwitcherView.height + 16, solid: 0.75)))
@@ -299,14 +326,14 @@ private struct FollowingHub: View {
                     progress: paneProgress
                 )
                 .id("u\(mid)")
-            } else { Color.clear }
+            } else { videosSkeleton(top: top) }
         }
     }
 
+    private func videosSkeleton(top: CGFloat) -> some View { VideoCollection(videos: [], topInset: top, footer: .loading) }
+
     @ViewBuilder private var emptyState: some View {
-        if list.isLoading || !list.hasLoaded {
-            GlassLoadingView()
-        } else if let error = list.errorMessage {
+        if let error = list.errorMessage {
             VStack(spacing: 10) {
                 Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("重试") { Task { await list.reload() } }.buttonStyle(.bordered)

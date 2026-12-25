@@ -190,4 +190,5 @@ public struct APIVideo: Decodable, Sendable {
     public let stat: Stat
     public let duration: Int
     public let pubdate: Int?
+    public var dimension: VideoDetailPayload.Dimension? = nil
 }

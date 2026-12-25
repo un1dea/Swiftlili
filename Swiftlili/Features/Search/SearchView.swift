@@ -178,53 +178,25 @@ struct SearchView: View {
     }
 
     private var userResults: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                resultsHeader.padding(.horizontal, -VideoGridMetrics.horizontalInset)
-                LazyVStack(spacing: 8) {
-                    ForEach(model.users) { user in
-                        Button { appState.openUser(user.mid) } label: {
-                            HStack(spacing: 14) {
-                                CachedAsyncImage.avatar(url: secureURL(user.upic), pointSize: 52)
-                                    .frame(width: 52, height: 52)
-                                    .clipShape(Circle())
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(user.uname).font(.headline)
-                                    Text(user.usign?.isEmpty == false ? user.usign! : "暂无简介")
-                                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                                    Text("\(user.fans ?? 0) 粉丝 · \(user.videos ?? 0) 视频")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                            }
-                            .padding(12)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .task {
-                            if user.id == model.users.last?.id { await model.loadNextPage() }
-                        }
-                    }
-                }
-                if model.isLoading {
-                    if model.users.isEmpty { UserRowsSkeleton().frame(height: 420) }
-                    else { ProgressView().frame(maxWidth: .infinity).padding() }
-                }
-                if model.users.isEmpty && !model.isLoading {
-                    Text(model.errorMessage ?? "没有找到相关UP主").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity).padding(40)
-                }
-            }
-            .padding(.horizontal, VideoGridMetrics.horizontalInset)
-            .padding(.bottom, VideoGridMetrics.bottomInset)
-            .backToTopButton()
-        }
+        RowList<SearchUserRowView>(
+            items: model.users.map(SearchUserRow.init),
+            horizontalPadding: VideoGridMetrics.horizontalInset,
+            rowSpacing: 8,
+            header: AnyView(resultsHeader.padding(.bottom, 12)),
+            footer: userFooter,
+            onSelect: { appState.openUser($0.user.mid) },
+            onNearEnd: { Task { await model.loadNextPage() } })
+        .ignoresSafeArea(.container, edges: .top)
     }
 
-    private func secureURL(_ value: String) -> URL? {
-        let normalized = value.hasPrefix("//") ? "https:\(value)" : value.replacingOccurrences(of: "http://", with: "https://")
-        return URL(string: normalized)
+    private var userFooter: AnyView? {
+        if model.isLoading {
+            return model.users.isEmpty
+                ? AnyView(UserRowsSkeleton().frame(height: 420).padding(.horizontal, VideoGridMetrics.horizontalInset))
+                : AnyView(ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding())
+        }
+        guard model.users.isEmpty else { return nil }
+        return AnyView(Text(model.errorMessage ?? "没有找到相关UP主").foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity).padding(40))
     }
 }

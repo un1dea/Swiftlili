@@ -41,7 +41,10 @@ struct DetailRoot: View {
             // 就会在内容区左缘露出一条没有背景的窄边。
             .background(AppTheme.background)
             .contentShape(Rectangle())
-            .overlay(alignment: .top) { ToolbarFade() }
+            .overlay(alignment: .top) {
+                // 番剧页自己固定页头，渐隐会把页头冲淡。
+                if appState.selection != .bangumi { ToolbarFade(page: "\(appState.selection)-\(appState.videoPresentationID)") }
+            }
             .simultaneousGesture(TapGesture().onEnded {
                 resignTextInputIfClickWasOutside()
             })
@@ -148,7 +151,7 @@ private struct ProfileView: View {
                 Text("登录后查看个人中心").font(.headline)
                 Text("这里显示你自己的主页：投稿、动态与关注数据。").font(.callout).foregroundStyle(.secondary)
                 Button("登录…") { appState.isShowingLogin = true }
-                    .buttonStyle(.borderedProminent).padding(.top, 4)
+                    .buttonStyle(.pillProminent).padding(.top, 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -175,34 +178,117 @@ private struct PlaceholderFeatureView: View {
 /// 标题栏本身是透明的（`MainWindowController`），工具栏按钮浮在这层渐变之上。
 /// 只是一个静态渐变，不含实时模糊，滚动时没有额外开销。
 ///
-/// 透明度曲线用 smootherstep：起点和终点的斜率都为 0，没有"折角"，肉眼看不出渐变从哪里开始、到哪里结束。
+/// 透明度曲线用 smoothstep、过渡区拉得较长：两端斜率为 0 没有折角，中段也不陡。
 /// （早先用三个停点的折线，落差集中在工具栏下沿一小段里，封面上就会出现一道台阶。）
 private struct ToolbarFade: View {
+    /// 换页标记：页面切换时不一定有滚动事件，靠它重新判断一次。
+    let page: String
+    /// 0 = 页面停在顶部（不显示），1 = 内容已经滚到工具栏下面。
+    @State private var strength: Double = 0
     /// 工具栏下沿之下，渐隐用掉的高度。
-    private let fadeLength: CGFloat = 44
+    private let fadeLength: CGFloat = 56
     /// 工具栏内最深的遮罩。
-    private let peak: Double = 0.94
+    private let peak: Double = 0.96
     private let steps = 24
 
     var body: some View {
         GeometryReader { proxy in
             let bar = proxy.safeAreaInsets.top
             let height = bar + fadeLength
-            // 在工具栏高度的 45% 处开始变淡，到整条渐变的底部为 0。
-            let start = (bar * 0.45) / max(height, 1)
+            // 在工具栏高度的 25% 处开始变淡，到整条渐变的底部为 0。
+            let start = (bar * 0.25) / max(height, 1)
             LinearGradient(
                 stops: (0...steps).map { i in
                     let t = Double(i) / Double(steps)
                     let x = min(max((t - start) / (1 - start), 0), 1)
-                    let eased = x * x * x * (x * (x * 6 - 15) + 10)       // smootherstep
+                    let eased = x * x * (3 - 2 * x)       // smoothstep
                     return .init(color: AppTheme.background.opacity(peak * (1 - eased)), location: t)
                 },
                 startPoint: .top, endPoint: .bottom)
                 .frame(height: height)
+                .opacity(strength)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .background(ScrollOffsetProbe(page: page, strength: $strength))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// 监听本窗口里伸到工具栏下面的纵向滚动区域，把它离顶部的距离换算成渐变强度。
+/// 首页网格、SwiftUI 的 `ScrollView` 底下都是 `NSScrollView`，所以不用每个页面各接一次。
+private struct ScrollOffsetProbe: NSViewRepresentable {
+    let page: String
+    @Binding var strength: Double
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.onChange = { value in if value != strength { strength = value } }
+        guard view.page != page else { return }
+        view.page = page
+        view.setNeedsMeasure()
+        // 新页面的滚动区域要等布局完成才在视图树里。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak view] in view?.setNeedsMeasure() }
+    }
+
+    final class ProbeView: NSView {
+        /// 滚过这么多点时渐变完全显现。
+        private static let rampDistance: CGFloat = 32
+        var page = ""
+        var onChange: (Double) -> Void = { _ in }
+        private var isPending = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+            guard window != nil else { return }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(boundsDidChange(_:)), name: NSView.boundsDidChangeNotification, object: nil)
+            setNeedsMeasure()
+        }
+
+        @objc private func boundsDidChange(_ note: Notification) {
+            guard let clip = note.object as? NSClipView, clip.window === window else { return }
+            setNeedsMeasure()
+        }
+
+        override func layout() {
+            super.layout()
+            setNeedsMeasure()
+        }
+
+        /// 同一轮事件里只量一次。
+        func setNeedsMeasure() {
+            guard !isPending else { return }
+            isPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isPending = false
+                self.measure()
+            }
+        }
+
+        private func measure() {
+            guard let window, let root = window.contentView else { return }
+            let offset = maxOffset(in: root, area: convert(bounds, to: nil), barBottom: window.contentLayoutRect.maxY)
+            let value = min(1, max(0, offset / Self.rampDistance))
+            onChange((Double(value) * 20).rounded() / 20)
+        }
+
+        private func maxOffset(in view: NSView, area: NSRect, barBottom: CGFloat) -> CGFloat {
+            if view.isHidden { return 0 }
+            if let scroll = view as? NSScrollView, let document = scroll.documentView {
+                let frame = scroll.convert(scroll.bounds, to: nil)
+                let overlap = min(frame.maxX, area.maxX) - max(frame.minX, area.minX)
+                guard frame.maxY > barBottom + 4, overlap > 100 else { return 0 }
+                let clip = scroll.contentView.bounds
+                return document.isFlipped ? clip.minY + scroll.contentInsets.top
+                                          : document.frame.maxY + scroll.contentInsets.top - clip.maxY
+            }
+            return view.subviews.reduce(0) { max($0, maxOffset(in: $1, area: area, barBottom: barBottom)) }
+        }
     }
 }

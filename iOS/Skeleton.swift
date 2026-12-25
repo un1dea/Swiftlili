@@ -13,26 +13,24 @@ private enum SkeletonStyle {
 private struct ShimmerModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @Environment(\.colorScheme) private var colorScheme
-
     func body(content: Content) -> some View {
-        // 灰块本身很淡、又用它自己做蒙版：高光要用白色才看得出来（深色下黑色高光等于没有）。
-        let shine = Color.white.opacity(colorScheme == .dark ? 0.8 : 1)
-        return content.overlay {
-            if !reduceMotion {
+        if reduceMotion {
+            content
+        } else {
+            // 扫光 = 灰块自己变淡 60%，与 UIKit 的 `ShimmerView` 同一强度。
+            // 不能把高光盖在上面再用灰块做蒙版：灰块只有 8% 不透明，高光会跟着淡到看不见。
+            content.mask {
                 TimelineView(.animation) { context in
                     GeometryReader { proxy in
                         let t = context.date.timeIntervalSinceReferenceDate
                             .truncatingRemainder(dividingBy: SkeletonStyle.period) / SkeletonStyle.period
                         let w = proxy.size.width
-                        LinearGradient(colors: [shine.opacity(0), shine, shine.opacity(0)],
-                                       startPoint: .leading, endPoint: .trailing)
-                            .frame(width: w * 0.6)
-                            .offset(x: (t * 1.8 - 0.6) * w)
+                        let start = t * 1.6 - 0.6
+                        LinearGradient(colors: [.black, .black.opacity(0.4), .black],
+                                       startPoint: .init(x: start, y: 0.5), endPoint: .init(x: start + 0.6, y: 0.5))
+                            .frame(width: w, height: proxy.size.height)
                     }
                 }
-                .mask(content)
-                .allowsHitTesting(false)
             }
         }
     }
@@ -88,25 +86,66 @@ struct RelatedSkeleton: View {
     }
 }
 
-/// 评论列表：头像 + 昵称 + 两三行正文。
+/// 评论列表：头像 + 昵称 + 正文 +（部分）回复框 + 底部操作行。间距与 `CommentRowView` 一一对应，换成真实内容时不跳。
 struct CommentsSkeleton: View {
     var count = 5
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
                     SkeletonCircle(size: 36)
-                    VStack(alignment: .leading, spacing: 9) {
-                        SkeletonBar(width: 90, height: 11)
-                        SkeletonBar(height: 13)
-                        SkeletonBar(width: index % 2 == 0 ? 200 : 140, height: 13)
-                        SkeletonBar(width: 120, height: 10)
+                    VStack(alignment: .leading, spacing: 6) {
+                        SkeletonBar(width: 90, height: 11).frame(height: 16)
+                        SkeletonBar(height: 13).frame(height: 18)
+                        if index % 2 == 0 { SkeletonBar(width: 180, height: 13).frame(height: 18) }
+                        if index % 3 == 0 { SkeletonBar(height: 62, radius: 10) }
+                        HStack(spacing: 16) {
+                            SkeletonBar(width: 70, height: 10)
+                            Spacer()
+                            SkeletonBar(width: 40, height: 10)
+                            SkeletonBar(width: 40, height: 10)
+                        }
+                        .frame(height: 16)
                     }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                Divider().padding(.leading, 64)
+            }
+        }
+        .skeleton()
+    }
+}
+
+/// 关注页窄屏的头像条：圆头像 + 名字，尺寸与 `FollowingHub.stripItem` 一致。
+struct UserStripSkeleton: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(0..<6, id: \.self) { _ in
+                VStack(spacing: 5) {
+                    SkeletonCircle(size: 52).padding(2)
+                    SkeletonBar(width: 40, height: 9).frame(width: 60, height: 13)
                 }
             }
         }
+        .fixedSize()
+        .skeleton()
+    }
+}
+
+/// 关注页宽屏的左栏：圆头像 + 名字，尺寸与 `FollowingHub.sidebarRow` 一致。
+struct UserColumnSkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(0..<12, id: \.self) { index in
+                HStack(spacing: 12) {
+                    SkeletonCircle(size: 40)
+                    SkeletonBar(width: index % 2 == 0 ? 110 : 80, height: 13)
+                }
+                .frame(height: 56)
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, 16)
+        .padding(.horizontal, 18).padding(.top, 2)
         .skeleton()
     }
 }
@@ -285,3 +324,15 @@ final class SkeletonCardCell: UICollectionViewCell {
         byline.frame = CGRect(x: 1, y: y, width: (w - 2) * 0.4, height: 11)
     }
 }
+
+#if DEBUG
+/// 调试：`-debugSlowLoad 秒数` 让登录恢复、关注名单、评论和图片都晚到，好看清骨架屏。
+enum DebugSlowLoad {
+    static let seconds: Double = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-debugSlowLoad"), args.indices.contains(i + 1) else { return 0 }
+        return Double(args[i + 1]) ?? 0
+    }()
+    static func wait() async { if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) } }
+}
+#endif

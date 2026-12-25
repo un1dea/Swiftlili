@@ -88,6 +88,68 @@ public actor AuthService {
         return data
     }
 
+    /// 用手动粘贴的 Cookie 登录。验证不通过时还原原有 Cookie，不落盘。
+    public func loginWithCookies(_ text: String) async throws -> AuthenticatedUser {
+        let values = Self.parseLoginCookies(text)
+        guard values["SESSDATA"] != nil else {
+            throw APIError.server(code: -1, message: "没有找到 SESSDATA")
+        }
+        try await ensureDeviceIdentity()
+        let storage = HTTPCookieStorage.shared
+        let previous = (storage.cookies ?? []).filter {
+            Self.loginCookieNames.contains($0.name) && $0.domain.hasSuffix("bilibili.com")
+        }
+        previous.forEach(storage.deleteCookie)
+        for (name, value) in values { setLoginCookie(name: name, value: value) }
+        do {
+            guard let user = try await currentUser() else {
+                throw APIError.server(code: -101, message: "Cookie 无效或已过期")
+            }
+            // 以账号接口返回的 ID 为准，填错或没填都不影响。
+            setLoginCookie(name: "DedeUserID", value: String(user.id))
+            try await persistCurrentCookies()
+            return user
+        } catch {
+            for cookie in storage.cookies ?? []
+            where Self.loginCookieNames.contains(cookie.name) && cookie.domain.hasSuffix("bilibili.com") {
+                storage.deleteCookie(cookie)
+            }
+            previous.forEach(storage.setCookie)
+            throw error
+        }
+    }
+
+    private static let loginCookieNames: Set<String> = ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"]
+
+    /// 接受整段 `Cookie:` 请求头、多行 `name=value`，或单独一个 SESSDATA 值。
+    static func parseLoginCookies(_ text: String) -> [String: String] {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.lowercased().hasPrefix("cookie:") { body = String(body.dropFirst(7)) }
+        var result: [String: String] = [:]
+        for part in body.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
+            guard let equals = part.firstIndex(of: "=") else { continue }
+            let name = part[..<equals].trimmingCharacters(in: .whitespaces)
+            let value = part[part.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            if loginCookieNames.contains(name), !value.isEmpty { result[name] = value }
+        }
+        if result.isEmpty, !body.isEmpty, body.rangeOfCharacter(from: CharacterSet(charactersIn: "=; \n")) == nil {
+            result["SESSDATA"] = body
+        }
+        // 开发者工具开启“解码”时复制到的值带裸逗号，需要编回去。
+        result["SESSDATA"] = result["SESSDATA"]?
+            .replacingOccurrences(of: ",", with: "%2C")
+            .replacingOccurrences(of: "*", with: "%2A")
+        return result
+    }
+
+    private func setLoginCookie(name: String, value: String) {
+        guard let cookie = HTTPCookie(properties: [
+            .name: name, .value: value, .domain: ".bilibili.com", .path: "/",
+            .secure: "TRUE", .expires: Date().addingTimeInterval(60 * 60 * 24 * 180)
+        ]) else { return }
+        HTTPCookieStorage.shared.setCookie(cookie)
+    }
+
     public func currentUser() async throws -> AuthenticatedUser? {
         let response = try await client.send(CurrentUserEndpoint())
         guard response.code == 0, let data = response.data, data.isLogin,

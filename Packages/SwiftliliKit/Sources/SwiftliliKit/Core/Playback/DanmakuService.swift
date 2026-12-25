@@ -88,7 +88,7 @@ private enum ProtobufDanmakuParser {
     }
 }
 
-private struct WireReader {
+struct WireReader {
     // Data.SubSequence keeps the indices of its parent. Copying into an array
     // gives every nested protobuf message a safe, zero-based buffer.
     let bytesBuffer: [UInt8]

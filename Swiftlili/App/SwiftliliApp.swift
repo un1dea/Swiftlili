@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
                 return nil
             }
+            if let action = Self.editingAction(for: event), event.window?.firstResponder?.tryToPerform(action, with: nil) == true { return nil }
             return event
         }
         MainActor.assumeIsolated {
@@ -36,6 +37,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DEBUG
             DebugCommands.install()
             #endif
+        }
+    }
+
+    /// 同一个原因：编辑菜单的 ⌘A / ⌘C / ⌘V… 在 macOS 12 上也不响应，正在输入时直接发给输入框。
+    private static func editingAction(for event: NSEvent) -> Selector? {
+        guard let text = event.window?.firstResponder as? NSTextView, text.isEditable || text.isSelectable else { return nil }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == [.command, .shift] { return key == "z" ? Selector(("redo:")) : nil }
+        guard flags == .command else { return nil }
+        switch key {
+        case "a": return #selector(NSText.selectAll(_:))
+        case "c": return #selector(NSText.copy(_:))
+        case "x": return #selector(NSText.cut(_:))
+        case "v": return #selector(NSText.paste(_:))
+        case "z": return Selector(("undo:"))
+        default: return nil
         }
     }
 

@@ -452,9 +452,12 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
 
 /// 头部（标题、UP主、选集、简介）与下方双页列表作为一个整体纵向滚动；
 /// 头部滚出画面后，标签切换器吸附在顶部（视频画面下方），同时两页仍支持跟手左右滑动切换。
-struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
+struct StickyPagedTabs<Lead: View, Header: View, First: View, Second: View>: View {
     let titles: [String]
     @Binding var selection: Int
+    /// 页头最上面高度会变的一段（标题 + 可展开的简介）。变高变矮时只裁切它、整块平移下面的内容，
+    /// 全程是 Core Animation，不逐帧排版。
+    let lead: Lead
     let header: Header
     let first: First
     let second: Second
@@ -466,6 +469,7 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
         titles: [String],
         selection: Binding<Int>,
         onRaisedChange: @escaping (Bool) -> Void = { _ in },
+        @ViewBuilder lead: () -> Lead,
         @ViewBuilder header: () -> Header,
         @ViewBuilder first: () -> First,
         @ViewBuilder second: () -> Second
@@ -473,6 +477,7 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
         self.titles = titles
         _selection = selection
         self.onRaisedChange = onRaisedChange
+        self.lead = lead()
         self.header = header()
         self.first = first()
         self.second = second()
@@ -483,6 +488,7 @@ struct StickyPagedTabs<Header: View, First: View, Second: View>: View {
             titles: titles,
             selection: $selection,
             state: state,
+            lead: AnyView(lead),
             header: AnyView(header),
             pages: [AnyView(first), AnyView(second)],
             onRaisedChange: onRaisedChange
@@ -555,6 +561,7 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     let titles: [String]
     @Binding var selection: Int
     let state: PagerProgress
+    var lead: AnyView?
     let header: AnyView
     let pages: [AnyView]
     var onRaisedChange: (Bool) -> Void = { _ in }
@@ -569,7 +576,7 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
         vc.onSettle = { index in
             if selection != index { selection = index }
         }
-        vc.update(titles: titles, header: header, pages: pages)
+        vc.update(titles: titles, lead: lead, header: header, pages: pages)
         return vc
     }
 
@@ -582,7 +589,7 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
         vc.onSettle = { index in
             if selection != index { selection = index }
         }
-        vc.update(titles: titles, header: header, pages: pages)
+        vc.update(titles: titles, lead: lead, header: header, pages: pages)
         vc.show(index: selection, animated: true)
     }
 }
@@ -609,6 +616,7 @@ final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDelegate {
 final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private let outerScroll = SimultaneousScrollView()
     private let pagerScroll = UIScrollView()
+    private let leadHost = UIHostingController(rootView: AnyView(EmptyView()))
     private let headerHost = UIHostingController(rootView: AnyView(EmptyView()))
     private let tabBarHost = UIHostingController(rootView: AnyView(EmptyView()))
     private var pageHosts: [UIHostingController<AnyView>]
@@ -635,7 +643,10 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
         pagerScroll.frame = CGRect(x: 0, y: stickyY, width: w, height: pagerScroll.bounds.height)
     }
-    private var headerHeight: CGFloat = 0
+    private var hasLead = false
+    private var leadHeight: CGFloat = 0
+    private var restHeight: CGFloat = 0
+    private var headerHeight: CGFloat { leadHeight + restHeight }
     private var index = 0
     private var lastWidth: CGFloat = 0
 
@@ -679,11 +690,11 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         pagerScroll.delegate = self
         pagerScroll.backgroundColor = .clear
 
-        for host in [headerHost, tabBarHost] {
+        for host in [leadHost, headerHost, tabBarHost] {
             addChild(host)
             host.view.backgroundColor = .clear
             // 头部高度变化时由 UIKit 动画推开下面的内容；超出当前高度的部分被裁掉，随高度逐步露出。
-            if host === headerHost { host.view.clipsToBounds = true }
+            if host !== tabBarHost { host.view.clipsToBounds = true }
             if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
             outerScroll.addSubview(host.view)
             host.didMove(toParent: self)
@@ -701,21 +712,27 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    private var pendingUpdate: (titles: [String], header: AnyView, pages: [AnyView])?
+    private var pendingUpdate: (titles: [String], lead: AnyView?, header: AnyView, pages: [AnyView])?
     private var appliedTitles: [String] = []
     private var appliedInset: CGFloat = -1
 
     /// 切换动画 / 拖动 / 惯性期间不重设内嵌 SwiftUI 内容（见 `PagerController.update`）；落位后一次性应用。
     private var isInteracting: Bool { isProgrammaticScroll || pagerScroll.isDragging || pagerScroll.isDecelerating }
 
-    func update(titles: [String], header: AnyView, pages: [AnyView]) {
-        if isInteracting { pendingUpdate = (titles, header, pages); return }
-        apply(titles: titles, header: header, pages: pages)
+    func update(titles: [String], lead: AnyView?, header: AnyView, pages: [AnyView]) {
+        if isInteracting { pendingUpdate = (titles, lead, header, pages); return }
+        apply(titles: titles, lead: lead, header: header, pages: pages)
     }
 
-    private func apply(titles: [String], header: AnyView, pages: [AnyView]) {
+    private func apply(titles: [String], lead: AnyView?, header: AnyView, pages: [AnyView]) {
+        hasLead = lead != nil
+        if let lead {
+            leadHost.rootView = AnyView(StickyHeaderWrapper(content: lead) { [weak self] h in
+                self?.setHeight(h, for: \.leadHeight)
+            })
+        }
         headerHost.rootView = AnyView(StickyHeaderWrapper(content: header) { [weak self] h in
-            self?.setHeaderHeight(h)
+            self?.setHeight(h, for: \.restHeight)
         })
         // 切换器自己是 UIKit 视图、直接观察进度：标题没变就不需要重设（重设会打断它的弹簧动画）。
         if titles != appliedTitles || appliedInset != pinInset {
@@ -732,20 +749,20 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private func flushPending() {
         guard let u = pendingUpdate else { return }
         pendingUpdate = nil
-        apply(titles: u.titles, header: u.header, pages: u.pages)
+        apply(titles: u.titles, lead: u.lead, header: u.header, pages: u.pages)
     }
 
-    private func setHeaderHeight(_ newHeight: CGFloat) {
+    private func setHeight(_ newHeight: CGFloat, for part: ReferenceWritableKeyPath<StickyPagedTabsController, CGFloat>) {
         let rounded = ceil(newHeight)
-        guard abs(rounded - headerHeight) > 0.5 else { return }
+        guard abs(rounded - self[keyPath: part]) > 0.5 else { return }
         let wasPinned = !outerCanScroll && headerHeight > 0
-        let animated = headerHeight > 0 && view.window != nil
-        headerHeight = rounded
+        let animated = self[keyPath: part] > 0 && view.window != nil && !UIAccessibility.isReduceMotionEnabled
+        self[keyPath: part] = rounded
         view.setNeedsLayout()
-        // 头部高度变化（展开简介等）：下面的列表整体顺着滑动，和里面文字的展开动画同步（只向下推）。
+        // 头部高度变化（展开简介、详情到了、选集出现等）：下面的列表整体顺着滑动，不跳（只向下推）。
         let relayout = { self.view.layoutIfNeeded() }
         if animated {
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+            UIView.animate(withDuration: ExpandableText.duration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
                            animations: relayout)
         } else {
             relayout()
@@ -769,15 +786,15 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         let h = view.bounds.height
         guard w > 0, h > 0 else { return }
 
-        if headerHeight == 0 {
-            let fitted = headerHost.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude))
-            if fitted.height > 0 { headerHeight = ceil(fitted.height) }
-        }
+        let fitting = CGSize(width: w, height: .greatestFiniteMagnitude)
+        if hasLead, leadHeight == 0 { leadHeight = ceil(leadHost.sizeThatFits(in: fitting).height) }
+        if restHeight == 0 { restHeight = ceil(headerHost.sizeThatFits(in: fitting).height) }
 
         outerScroll.frame = view.bounds
         outerScroll.contentSize = CGSize(width: w, height: headerHeight + h)
 
-        headerHost.view.frame = CGRect(x: 0, y: 0, width: w, height: headerHeight)
+        leadHost.view.frame = CGRect(x: 0, y: 0, width: w, height: leadHeight)
+        headerHost.view.frame = CGRect(x: 0, y: leadHeight, width: w, height: restHeight)
         tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
 
         // 分页内容从 headerHeight 开始，顶部的 50pt 由列表自身留白，滚上去时内容直接透在悬浮液态玻璃标签下方。

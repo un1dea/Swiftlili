@@ -23,6 +23,8 @@ public struct Video: Identifiable, Hashable {
     public var seasonID: Int64?
     /// 历史记录里的观看进度（0...1，看完为 1）；没有进度就是 nil。
     public var watchedFraction: Double?
+    /// 画面宽高比：列表接口带尺寸时才有，视频页据此先把画面区摆成对应比例。
+    public var aspect: Double?
     public var isLive: Bool { liveRoomID != nil }
     public var bvid: String { id }
 
@@ -32,6 +34,7 @@ public struct Video: Identifiable, Hashable {
         published = Formatters.relativeDate(api.pubdate); duration = Formatters.duration(api.duration)
         thumbnailURL = URL(string: api.pic.replacingOccurrences(of: "http://", with: "https://"))
         ownerID = api.owner.mid
+        aspect = api.dimension?.aspect
         danmaku = Self.countText(api.stat.danmaku, "弹幕"); comments = Self.countText(api.stat.reply, "评论")
     }
 

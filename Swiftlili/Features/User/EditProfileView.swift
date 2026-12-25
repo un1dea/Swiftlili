@@ -34,7 +34,7 @@ struct EditProfileView: View {
                 }
                 .frame(width: 72, height: 72).clipShape(Circle())
                 VStack(alignment: .leading, spacing: 6) {
-                    Button("更换头像…", action: pickAvatar)
+                    Button("更换头像…", action: pickAvatar).buttonStyle(.pill)
                     Text("会居中裁成正方形").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -44,19 +44,19 @@ struct EditProfileView: View {
             VStack(alignment: .leading, spacing: 14) {
                 row("昵称") {
                     VStack(alignment: .leading, spacing: 4) {
-                        TextField("昵称", text: $model.name).textFieldStyle(.roundedBorder)
+                        AppTextField(placeholder: "昵称", text: $model.name)
                         Text(model.nicknameIsFree ? "本次改名免费。" : "改名可能需要消耗硬币，且有次数限制，以 B 站提示为准。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 row("个性签名") {
-                    TextField("介绍一下自己", text: $model.sign).textFieldStyle(.roundedBorder)
+                    AppTextField(placeholder: "介绍一下自己", text: $model.sign)
                 }
                 row("性别") {
-                    Picker("", selection: $model.sex) {
-                        ForEach(ProfileSex.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    FullWidthSegmented(options: ProfileSex.allCases.map { ($0.title, $0) }, selection: $model.sex)
+                        .frame(width: 200, height: 28)
+                        // 控件内部没有可对齐的文字基线，按垂直居中的 13pt 文字给一个。
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
                 }
                 row("生日") {
                     HStack(spacing: 10) {
@@ -83,8 +83,9 @@ struct EditProfileView: View {
                 }
                 Spacer()
                 if model.isSaving { ProgressView().controlSize(.small) }
-                Button("取消") { onFinish(false) }.keyboardShortcut(.cancelAction)
+                Button("取消") { onFinish(false) }.buttonStyle(.pill).keyboardShortcut(.cancelAction)
                 Button("保存") { Task { await save() } }
+                    .buttonStyle(.pillProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.hasChanges || model.isLoading || model.isSaving)
             }

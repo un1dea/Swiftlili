@@ -83,11 +83,11 @@ struct DynamicView: View {
         if let error = model.errorMessage, !model.items.isEmpty {
             Button { Task { await model.loadMore() } } label: {
                 Label("\(error)，点击重试", systemImage: "exclamationmark.circle")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .font(.system(size: 12))
                     .padding(.horizontal, 12).padding(.vertical, 8)
             }
             .buttonStyle(.plain)
-            .background(.regularMaterial, in: Capsule())
+            .glassSurface(.panel, in: .capsule)
             .padding(12)
         }
     }
@@ -98,7 +98,7 @@ struct DynamicView: View {
                 TimelineSkeleton(columnWidth: columnWidth)
             } else if let error = model.errorMessage {
                 statusMessage(symbol: "wifi.exclamationmark", title: "加载失败", detail: error) {
-                    Button("重试") { Task { await model.load() } }.buttonStyle(.borderedProminent)
+                    Button("重试") { Task { await model.load() } }.buttonStyle(.pillProminent)
                 }
             } else {
                 statusMessage(symbol: "bolt.horizontal", title: "还没有动态",
@@ -112,7 +112,7 @@ struct DynamicView: View {
     private var signedOut: some View {
         statusMessage(symbol: "person.crop.circle.badge.questionmark", title: "登录后查看动态",
                       detail: "这里显示你关注的 UP 主发布的动态。") {
-            Button("扫码登录…") { appState.isShowingLogin = true }.buttonStyle(.borderedProminent)
+            Button("扫码登录…") { appState.isShowingLogin = true }.buttonStyle(.pillProminent)
         }
     }
 

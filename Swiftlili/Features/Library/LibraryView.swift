@@ -16,20 +16,19 @@ struct LibraryView: View {
     var body: some View {
         ZStack {
             VideoGrid(
-                videos: model.filteredVideos,
+                videos: model.videos,
                 context: cardContext,
                 header: hasHeader ? AnyView(header) : nil,
                 onNearEnd: {
-                    // 搜索没命中时继续翻页 —— 想找的记录可能还在后面的页里。
                     Task { await model.loadMoreIfNeeded(user: appState.user) }
                 },
                 onRemoved: { model.remove($0) },
                 restoreKey: scrollKey,
-                isLoadingMore: !model.filteredVideos.isEmpty && (model.isLoading || model.hasMore)
+                isLoadingMore: !model.videos.isEmpty && (model.isLoading || model.hasMore)
             )
             .ignoresSafeArea(.container, edges: .top)
             GridStatus(
-                isEmpty: model.filteredVideos.isEmpty,
+                isEmpty: model.videos.isEmpty,
                 isLoading: model.isLoading,
                 errorMessage: model.errorMessage,
                 emptySymbol: model.hasNoMatches ? "magnifyingglass" : "tray",
@@ -65,11 +64,8 @@ struct LibraryView: View {
                 historySearchField
             }
             if !model.folders.isEmpty {
-                Picker("收藏夹", selection: $model.selectedFolderID) {
-                    ForEach(model.folders) { Text("\($0.title)（\($0.mediaCount)）").tag(Optional($0.id)) }
-                }
-                .labelsHidden()
-                .fixedSize()
+                FilterMenu(name: "收藏夹", options: model.folders.map { ("\($0.title)（\($0.mediaCount)）", Optional($0.id)) },
+                           selection: $model.selectedFolderID, symbol: "folder")
             }
             Spacer(minLength: 0)
         }
@@ -80,21 +76,9 @@ struct LibraryView: View {
     }
 
     private var historySearchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索浏览记录", text: $model.searchText).textFieldStyle(.plain)
-            if !model.searchText.isEmpty {
-                Button { model.searchText = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("清空搜索")
-                .accessibilityLabel("清空搜索")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(width: 240, height: 28)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        AppTextField(placeholder: "搜索浏览记录", text: $model.searchText, systemImage: "magnifyingglass",
+                     onClear: { model.searchText = "" })
+            .frame(width: 240)
     }
 
     private var cardContext: VideoCardLibraryContext {

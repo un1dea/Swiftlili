@@ -9,6 +9,8 @@ final class VideoDetailViewModel: ObservableObject {
     @Published var selectedQuality = 80
     @Published var isLoading = true
     @Published var errorMessage: String?
+    /// 当前地区没有版权：播放区直接说明原因，不给重试。
+    @Published private(set) var isRegionLocked = false
     @Published private(set) var isLiked = false
     @Published private(set) var isFavorited = false
     @Published private(set) var userCoinCount = 0
@@ -229,11 +231,20 @@ final class VideoDetailViewModel: ObservableObject {
         return playlist?.entries.first { $0.bvid == bvid && $0.cid == currentPartCID }
     }
 
+    /// 开始加载时播放器的关闭次数。
+    private var closeToken = 0
+
+    /// 加载途中用户点了叉号：后面的步骤都不做了。
+    private func checkNotClosed() throws {
+        if vlcController.closeCount != closeToken { throw CancellationError() }
+    }
+
     func load(quality: Int = 80, autoplay: Bool = true, resumeTime: Double? = nil,
               preferredCID: Int64? = nil) async {
         // `.task` 在取消后会重跑，重跑时不能把已经接手的播放又停掉重来。
         guard !hasLoaded else { return }
         hasLoaded = true
+        closeToken = vlcController.closeCount
         Task { [weak self] in
             await self?.loadRelatedVideos()
         }
@@ -241,7 +252,7 @@ final class VideoDetailViewModel: ObservableObject {
         let needsPlayerLoadingOverlay = vlcController.bvid != bvid || !vlcController.hasMedia
             || (preferredCID != nil && preferredCID != vlcController.cid)
         if needsPlayerLoadingOverlay { vlcController.setVideoLoading(true) }
-        isLoading = true; errorMessage = nil
+        isLoading = true; errorMessage = nil; isRegionLocked = false
         selectedQuality = quality
         // 番剧：并行拉分集列表，建好再 applyPlaylist。
         let seasonTask: Task<BangumiSeason?, Never>? = seasonID.map { id in
@@ -252,6 +263,7 @@ final class VideoDetailViewModel: ObservableObject {
             guard envelope.code == 0, let detail = envelope.data, let page = detail.pages.first else {
                 throw APIError.server(code: envelope.code, message: envelope.message)
             }
+            try checkNotClosed()
             // 历史等入口只给了 bvid：稿件是番剧分集时按番剧打开。
             var redirected: BangumiSeason?
             if seasonID == nil, let episode = detail.bangumiEpisodeID {
@@ -261,8 +273,12 @@ final class VideoDetailViewModel: ObservableObject {
             // 番剧要在发布 detail 之前拿到：标题一次就是对的。
             var loadedSeason = redirected
             if loadedSeason == nil { loadedSeason = await seasonTask?.value }
+            try checkNotClosed()
             bangumiTitle = loadedSeason?.playbackTitle(bvid: bvid)
+            let shownPage = detail.pages.first { $0.cid == preferredCID } ?? page
+            if let aspect = shownPage.dimension?.aspect { vlcController.videoAspect = aspect }
             self.detail = detail
+            if vlcController.loadingCover == nil { vlcController.loadingCover = URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")) }
             likeCount = detail.stat.like
             coinCount = detail.stat.coin
             favoriteCount = detail.stat.favorite
@@ -312,7 +328,15 @@ final class VideoDetailViewModel: ObservableObject {
             }
             configureDanmakuLoading(cid: target.cid, duration: target.duration)
         } catch {
+            // 已经关掉：播放器可能正给别的视频用，不要碰它。
+            guard vlcController.closeCount == closeToken else { isLoading = false; return }
+            let error = await BangumiRegion.explain(error, bvid: bvid, seasonID: seasonID)
+            guard vlcController.closeCount == closeToken else { isLoading = false; return }
             if needsPlayerLoadingOverlay { vlcController.setVideoLoading(false) }
+            isRegionLocked = APIError.isRegionLocked(error)
+            hasLoaded = false   // 「重试」要能重新走一遍
+            // 上一个视频别在提示后面接着播。
+            if isRegionLocked { vlcController.stop() }
             errorMessage = error.localizedDescription
             isLoading = false
         }
@@ -440,6 +464,7 @@ final class VideoDetailViewModel: ObservableObject {
         guard vlcController.hasVIPAccess || !vlcController.vipRequiredQualities.contains(quality) else {
             return
         }
+        closeToken = vlcController.closeCount
         qualityRequestGeneration += 1
         let requestGeneration = qualityRequestGeneration
         // 记下操作这一刻的进度并定格，新清晰度从同一位置接上。
@@ -461,7 +486,7 @@ final class VideoDetailViewModel: ObservableObject {
                 frozen: frozen
             )
         } catch {
-            guard requestGeneration == qualityRequestGeneration else { return }
+            guard requestGeneration == qualityRequestGeneration, vlcController.closeCount == closeToken else { return }
             vlcController.setVideoLoading(false)
             errorMessage = error.localizedDescription
             // 没换成：旧流还在，接着放。
@@ -479,6 +504,7 @@ final class VideoDetailViewModel: ObservableObject {
         let candidates = try await PlaybackService.shared.streamCandidates(
             bvid: bvid, cid: cid, quality: quality
         )
+        try checkNotClosed()
         let payload = candidates.payload
         if let qualityRequestGeneration,
            qualityRequestGeneration != self.qualityRequestGeneration { return }

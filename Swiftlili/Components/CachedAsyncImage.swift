@@ -13,6 +13,8 @@ struct CachedAsyncImage: View {
     var maximumPixelSize = ImageRepository.defaultMaximumPixelSize
     /// 加载中转圈、失败显示「点击重试」（评论配图、动态图用）。
     var showsStatus = false
+    /// 图片加载好后给出它的亮度和主色小样（见 `CoverImage`、`glassImage`）。
+    var onLuma: ((ImageLuma?) -> Void)?
     @State private var image: NSImage?
     @State private var failed = false
     @State private var attempt = 0
@@ -51,6 +53,7 @@ struct CachedAsyncImage: View {
                 maximumPixelSize: maximumPixelSize
             )
             image = loaded
+            onLuma?(loaded?.luma)
             if loaded == nil, !Task.isCancelled { failed = true }
         }
     }

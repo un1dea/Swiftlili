@@ -73,6 +73,7 @@ struct LaptopStage: View {
                 // 按画面比例自适应、长边铺满、不裁切；底边贴着折痕（上半屏底部对齐），上方空出的部分保持纯黑。
                 PlayerSurface(playback: playback, overlay: danmaku.canvas, attachesPiP: true)
                     .frame(width: video.width, height: video.height)
+                    .overlay(CommandDanmakuOverlay(playback: playback, controlsOverlapVideo: false))
                     .frame(width: geo.size.width, height: upper, alignment: .bottom)
 
                 ZStack(alignment: .top) {

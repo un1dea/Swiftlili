@@ -12,7 +12,7 @@ struct MiniPlayerView: View {
             Button {
                 guard let bvid = session.bvid else { return }
                 if bvid.hasPrefix("live:"), let room = Int64(bvid.dropFirst(5)) { appState.openLiveRoom(room) }
-                else { appState.openVideo(bvid) }
+                else { appState.openVideo(bvid, cover: session.loadingCover) }
             } label: {
                 Text(session.title)
                     .font(.system(size: 12, weight: .medium))
@@ -25,9 +25,8 @@ struct MiniPlayerView: View {
             .help(session.isLive ? "回到直播间" : "回到视频页")
         }
         .frame(width: 320)
-        .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        .glassSurface(.panel, in: .rounded(12), behind: true)
         .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
     }
 }

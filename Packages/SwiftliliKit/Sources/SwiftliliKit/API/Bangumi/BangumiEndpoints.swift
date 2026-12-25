@@ -267,6 +267,8 @@ public struct BangumiEpisode: Identifiable, Hashable, Sendable {
     public let badge: String
     public let cover: URL?
     public let durationSeconds: Int
+    /// 画面宽高比；剧集信息里没给就是 nil。
+    public var aspect: Double? = nil
     public var id: Int64 { epID }
 }
 
@@ -333,8 +335,9 @@ public struct BangumiSeason: Decodable, Sendable {
         let id: Int64; let aid: Int64; let cid: Int64; let bvid: String
         let title: String?; let longTitle: String?; let showTitle: String?; let badge: String?
         let cover: String?; let duration: Int?
+        let dimension: VideoDetailPayload.Dimension?
         enum CodingKeys: String, CodingKey {
-            case id, aid, cid, bvid, title, longTitle = "long_title", showTitle = "show_title", badge, cover, duration
+            case id, aid, cid, bvid, title, longTitle = "long_title", showTitle = "show_title", badge, cover, duration, dimension
         }
     }
     private struct Ref: Decodable {
@@ -378,7 +381,7 @@ public struct BangumiSeason: Decodable, Sendable {
         episodes = ((try? c.decode([Lossy<Ep>].self, forKey: .episodes)) ?? []).compactMap(\.value).map {
             BangumiEpisode(epID: $0.id, aid: $0.aid, cid: $0.cid, bvid: $0.bvid, number: $0.title ?? "",
                            longTitle: $0.longTitle ?? "", showTitle: $0.showTitle ?? "", badge: $0.badge ?? "",
-                           cover: secureURL($0.cover), durationSeconds: ($0.duration ?? 0) / 1000)
+                           cover: secureURL($0.cover), durationSeconds: ($0.duration ?? 0) / 1000, aspect: $0.dimension?.aspect)
         }
         seasons = ((try? c.decode([Lossy<Ref>].self, forKey: .seasons)) ?? []).compactMap(\.value).map {
             BangumiSeasonRef(seasonID: $0.seasonID, title: $0.seasonTitle ?? $0.title ?? "", cover: secureURL($0.cover), badge: $0.badge ?? "")

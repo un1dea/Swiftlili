@@ -11,6 +11,8 @@ struct BangumiCollection: UIViewRepresentable {
     let cards: [BangumiCard]
     var showsRank = false
     var topInset: CGFloat = 0
+    /// 页面自绘页头时，把滚动视图交给它做系统滚动边缘效果。
+    var edgeLink: ScrollEdgeLink?
     var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 90 : 30
     var header: AnyView?
     /// 页头固定高度。自适应高度的托管格子滑到顶部安全区时会随安全区反复变高变矮，整个列表来回弹。
@@ -35,6 +37,9 @@ struct BangumiCollection: UIViewRepresentable {
         view.backgroundColor = .clear
         view.contentInsetAdjustmentBehavior = .never
         view.alwaysBounceVertical = true
+        // 和首页一样：导航栏下是柔和的渐隐，不要默认那条硬边。
+        if #available(iOS 26.0, *) { view.topEdgeEffect.style = .soft }
+        edgeLink?.scrollView = view
         view.delegate = coordinator
         coordinator.configure(view)
         if onRefresh != nil {
@@ -77,13 +82,10 @@ struct BangumiCollection: UIViewRepresentable {
                 guard let self, let card = self.byID[id] else { return }
                 cell.configure(card, showsRank: self.parent.showsRank)
             }
-            let headerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
-                cell.contentConfiguration = UIHostingConfiguration {
-                    (self?.parent.header ?? AnyView(EmptyView()))
-                        .frame(height: self?.parent.headerHeight ?? 0)
-                        .ignoresSafeArea()
-                }.margins(.all, 0)
-                cell.backgroundConfiguration = .clear()
+            let headerCell = UICollectionView.CellRegistration<BangumiHeaderCell, Int> { [weak self] cell, _, _ in
+                cell.set(AnyView((self?.parent.header ?? AnyView(EmptyView()))
+                    .frame(height: self?.parent.headerHeight ?? 0)
+                    .ignoresSafeArea()))
             }
             let footerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
                 cell.contentConfiguration = UIHostingConfiguration { self?.parent.footer ?? AnyView(EmptyView()) }.margins(.all, 0)
@@ -216,12 +218,47 @@ struct BangumiCollection: UIViewRepresentable {
     }
 }
 
+// MARK: - 页头格子
+
+/// 筛选条 / 榜单切换。不用 `UIHostingConfiguration`：它的内容会跟着顶部安全区下移，
+/// 滑到导航栏下面时和第一排海报叠在一起。这里关掉托管视图的安全区。
+private final class BangumiHeaderCell: UICollectionViewCell {
+    private var host: UIHostingController<AnyView>?
+
+    func set(_ view: AnyView) {
+        if let host { host.rootView = view; return }
+        let host = UIHostingController(rootView: view)
+        if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
+        host.view.backgroundColor = .clear
+        host.view.frame = contentView.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(host.view)
+        self.host = host
+        attach()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attach()
+    }
+
+    /// 挂到所在页面的控制器上，筛选菜单才能正常弹出。
+    private func attach() {
+        guard window != nil, let host, host.parent == nil else { return }
+        var responder: UIResponder? = self
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard let parent = responder as? UIViewController else { return }
+        parent.addChild(host)
+        host.didMove(toParent: parent)
+    }
+}
+
 // MARK: - 海报格子
 
 /// 竖版海报（2:3）+ 标题 + 副标题；评分在右下，名次在左下，会员 / 独家角标在左上。
 final class BangumiPosterCell: UICollectionViewCell {
-    private let cover = UIImageView()
-    private let scrim = BangumiScrimView()
+    private let cover = CoverView(radius: BangumiPosterCell.radius)
+    private var badge = ""
     private let badgeLabel = UILabel()
     private let rankLabel = UILabel()
     private let scoreLabel = UILabel()
@@ -247,35 +284,22 @@ final class BangumiPosterCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        cover.contentMode = .scaleAspectFill
-        cover.clipsToBounds = true
-        cover.layer.cornerRadius = Self.radius
-        cover.layer.cornerCurve = .continuous
-        cover.backgroundColor = .secondarySystemFill
-        cover.layer.borderWidth = 0.5
-        cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
-
         badgeLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
         badgeLabel.textColor = .white
         badgeLabel.textAlignment = .center
-        badgeLabel.layer.cornerRadius = 9
+        badgeLabel.layer.cornerRadius = CoverPalette.tagRadius
         badgeLabel.layer.cornerCurve = .continuous
         badgeLabel.clipsToBounds = true
         rankLabel.font = Self.rounded(24, .heavy)
         scoreLabel.font = Self.rounded(12, .bold)
         scoreLabel.textAlignment = .right
-        for label in [rankLabel, scoreLabel] {
-            label.textColor = .white
-            label.layer.shadowColor = UIColor.black.cgColor
-            label.layer.shadowOpacity = 0.4
-            label.layer.shadowRadius = 2
-            label.layer.shadowOffset = .zero
-        }
+        for label in [rankLabel, scoreLabel] { label.textColor = .white }
+        cover.scrimHeight = CoverPalette.scrimHeight
         titleLabel.textColor = .label
         subtitleLabel.textColor = .secondaryLabel
 
         contentView.addSubview(cover)
-        [scrim, badgeLabel, rankLabel, scoreLabel].forEach { cover.addSubview($0) }
+        [badgeLabel, rankLabel, scoreLabel].forEach { cover.addSubview($0) }
         [titleLabel, subtitleLabel].forEach { contentView.addSubview($0) }
         applyFonts()
         isAccessibilityElement = true
@@ -293,9 +317,8 @@ final class BangumiPosterCell: UICollectionViewCell {
         let w = contentView.bounds.width
         let coverH = ceil(w * 1.5)
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
-        scrim.frame = CGRect(x: 0, y: coverH - 44, width: w, height: 44)
         let bw = ceil(badgeLabel.intrinsicContentSize.width) + 12
-        badgeLabel.frame = CGRect(x: 5, y: 5, width: bw, height: 18)
+        badgeLabel.frame = CGRect(x: 6, y: 6, width: bw, height: 18)
         rankLabel.frame = CGRect(x: 7, y: coverH - 31, width: w * 0.5, height: 29)
         scoreLabel.frame = CGRect(x: w - 6 - 60, y: coverH - 22, width: 60, height: 16)
         var y = cover.frame.maxY + Self.coverToTitle
@@ -314,10 +337,10 @@ final class BangumiPosterCell: UICollectionViewCell {
         scoreLabel.isHidden = score.isEmpty
         rankLabel.text = rank.map(String.init)
         rankLabel.isHidden = rank == nil
-        scrim.isHidden = score.isEmpty && rank == nil
+        cover.showsScrim = !score.isEmpty || rank != nil
+        badge = card.badge
         badgeLabel.text = card.badge
         badgeLabel.isHidden = card.badge.isEmpty
-        badgeLabel.backgroundColor = card.badge.contains("会员") ? (UIColor(named: "AccentColor") ?? .systemPink) : UIColor.black.withAlphaComponent(0.55)
         accessibilityLabel = [card.badge, rank.map { "第\($0)名" }, card.title, score.isEmpty ? nil : "评分\(score)", subtitleLabel.text]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         setNeedsLayout()
@@ -327,19 +350,24 @@ final class BangumiPosterCell: UICollectionViewCell {
         loadTask?.cancel()
         cover.layer.removeAllAnimations()
         if let hit = ImageCache.shared.cachedImage(for: url) {
-            cover.image = hit
+            setCover(hit)
             cover.alpha = 1
             return
         }
-        cover.image = nil
+        setCover(nil)
         guard let url else { return }
         loadTask = Task { [weak self] in
             let image = await ImageCache.shared.load(url)
             guard !Task.isCancelled, let self, self.imageURL == url else { return }
-            self.cover.image = image
+            self.setCover(image)
             self.cover.alpha = 0
             UIView.animate(withDuration: 0.22) { self.cover.alpha = 1 }
         }
+    }
+
+    private func setCover(_ image: UIImage?) {
+        cover.image = image
+        badgeLabel.backgroundColor = CoverStyle.tag(for: badge, image)
     }
 
     override func prepareForReuse() {
@@ -363,13 +391,6 @@ final class BangumiPosterCell: UICollectionViewCell {
         }
     }
 
-    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
-        super.traitCollectionDidChange(previous)
-        if previous?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
-        }
-    }
-
     /// B 站图床支持按尺寸裁剪缩小：列表里只要 ~2× 的小图。
     private static func thumbnailURL(_ url: URL?) -> URL? {
         guard let url, let host = url.host, host.hasSuffix("hdslb.com") else { return url }
@@ -377,17 +398,6 @@ final class BangumiPosterCell: UICollectionViewCell {
         guard !s.contains("@") else { return url }
         return URL(string: s + "@360w_540h_1c.webp") ?? url
     }
-}
-
-private final class BangumiScrimView: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        let layer = self.layer as! CAGradientLayer
-        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.55).cgColor]
-    }
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// 骨架海报：灰块 + 两条文字占位，整体轻轻呼吸（只是一个 opacity 动画，滚动时不费事）。

@@ -21,6 +21,14 @@ final class SettingsStore: ObservableObject {
     @Published var lowPowerMode: Bool { didSet { defaults.set(lowPowerMode, forKey: "lowPowerMode") } }
     @Published var reduceAnimations: Bool { didSet { defaults.set(reduceAnimations, forKey: "reduceAnimations") } }
     @Published var disableCardHover: Bool { didSet { defaults.set(disableCardHover, forKey: "disableCardHover") } }
+    @Published var disableBlur: Bool { didSet { defaults.set(disableBlur, forKey: GlassPreference.key); GlassPreference.notifyChanged() } }
+    /// 设置里的「玻璃效果」。
+    var glassEffects: Bool {
+        get { !disableBlur }
+        set { disableBlur = !newValue }
+    }
+    /// 液态玻璃按身后的画面自动调深浅。
+    @Published var glassSampling: Bool { didSet { defaults.set(glassSampling, forKey: GlassPreference.samplingKey); GlassPreference.notifyChanged() } }
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
     /// 一集播完后停下来，不自动接下一集。
     ///
@@ -116,6 +124,8 @@ final class SettingsStore: ObservableObject {
         lowPowerMode = defaults.bool(forKey: "lowPowerMode")
         reduceAnimations = defaults.bool(forKey: "reduceAnimations")
         disableCardHover = defaults.bool(forKey: "disableCardHover")
+        disableBlur = defaults.bool(forKey: GlassPreference.key)
+        glassSampling = GlassPreference.samples
         // **缺省视为开启**：需求是"默认连续播放"。
         // `defaults.bool(forKey:)` 在键不存在时返回 `false`，直接用它会让
         // 首次启动的 App 打开视频就停着、自动连播到下一集也停着 —— 与需求相反。

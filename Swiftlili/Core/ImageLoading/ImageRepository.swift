@@ -19,7 +19,7 @@ final class ImageRepository {
     private let cache = NSCache<NSString, NSImage>()
     private let loader: ImageDataLoader
     private let decoder = ImageDecoder()
-    private var requests: [DecodeKey: Task<CGImage, Error>] = [:]
+    private var requests: [DecodeKey: Task<DecodedImage, Error>] = [:]
 
     private init() {
         cache.totalCostLimit = 96 * 1024 * 1024
@@ -62,7 +62,7 @@ final class ImageRepository {
         let diskLimitMB = Self.configuredLimitMB
         let loader = loader
         let decoder = decoder
-        let request = Task<CGImage, Error> {
+        let request = Task<DecodedImage, Error> {
             let data = try await loader.data(
                 for: Self.cdnURL(for: url, maximumPixelSize: maximumPixelSize),
                 diskLimitMB: diskLimitMB
@@ -105,11 +105,13 @@ final class ImageRepository {
         "\(key.maximumPixelSize)|\(key.url.absoluteString)" as NSString
     }
 
-    private func makeImage(from cgImage: CGImage) -> NSImage {
-        NSImage(
-            cgImage: cgImage,
-            size: NSSize(width: cgImage.width, height: cgImage.height)
+    private func makeImage(from decoded: DecodedImage) -> NSImage {
+        let image = NSImage(
+            cgImage: decoded.image,
+            size: NSSize(width: decoded.image.width, height: decoded.image.height)
         )
+        image.luma = decoded.luma
+        return image
     }
 
     private func store(_ image: NSImage, for key: DecodeKey) {
@@ -242,8 +244,13 @@ private actor ImageDataLoader {
     }
 }
 
+private struct DecodedImage: Sendable {
+    let image: CGImage
+    let luma: ImageLuma?
+}
+
 private actor ImageDecoder {
-    func thumbnail(from data: Data, maximumPixelSize: Int) throws -> CGImage {
+    func thumbnail(from data: Data, maximumPixelSize: Int) throws -> DecodedImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw APIError.invalidResponse
         }
@@ -256,7 +263,8 @@ private actor ImageDecoder {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw APIError.invalidResponse
         }
-        return Self.compositorReady(image)
+        let ready = Self.compositorReady(image)
+        return DecodedImage(image: ready, luma: ImageLuma(ready))
     }
 
     /// 转成 Core Animation 的原生像素格式（BGRA、预乘 alpha、sRGB）。

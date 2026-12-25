@@ -23,6 +23,7 @@ extension BangumiEpisode {
         var video = Video(id: bvid, title: showTitle.isEmpty ? longTitle : showTitle, creator: "", views: "", published: "",
                           duration: Formatters.duration(durationSeconds), thumbnailURL: cover, ownerID: nil)
         video.seasonID = seasonID
+        video.aspect = aspect
         return video
     }
 }
@@ -49,32 +50,46 @@ struct BangumiScreen: View {
     @Environment(\.padSidebarButtonInset) private var sidebarInset
 
     @State private var heroIndex = 0
-    /// 向上滚过的距离：顶部毛玻璃只在滚起来后浮现，停在顶部时让海报的氛围色铺满状态栏。
-    @State private var scrolled: CGFloat = 0
     @Environment(\.openVideo) private var openVideo
     /// 逐帧的滚动距离只给氛围色用；用 @State 持有（不订阅），滚动时不重算整个页面。
     @State private var offset = BangumiScrollOffset()
+    /// 顶部用和首页一样的系统滚动边缘效果，需要拿到滚动视图。
+    @State private var reloading = false
+    @StateObject private var edgeLink = ScrollEdgeLink()
+    /// 已经滚过通栏主视觉：此时才打开顶部效果。
+    @State private var pastHero = false
 
     var body: some View {
         GeometryReader { screen in
         let height = screen.size.height + screen.safeAreaInsets.top + screen.safeAreaInsets.bottom
+        // 窄屏（iPhone）：主视觉通栏顶到屏幕上沿；宽屏沿用居中海报。
+        let immersive = screen.size.width < 600
+        let heroHeight = min(height * 0.68, screen.size.width * 1.5)
         ZStack(alignment: .top) {
             // 氛围色垫在滚动视图后面、钉在屏幕顶端：下拉刷新时它不动，顶部不可能露白。
-            BangumiAmbience(offset: offset, card: featured.indices.contains(heroIndex) ? featured[heroIndex] : nil)
-                .ignoresSafeArea(edges: [.top, .horizontal])
+            if !immersive {
+                BangumiAmbience(offset: offset, card: featured.indices.contains(heroIndex) ? featured[heroIndex] : nil)
+                    .ignoresSafeArea(edges: [.top, .horizontal])
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("番剧").font(.largeTitle.weight(.heavy))
-                                .padding(.leading, max(16, sidebarInset > 0 ? 12 + sidebarInset : 0))
-                                .accessibilityAddTraits(.isHeader)
-                            entries
+                    if immersive {
+                        immersiveTop(width: screen.size.width, height: heroHeight,
+                                     // Duo 合上：状态栏在右侧竖排，画面要铺到它下面，否则右边是一条白、白色状态栏文字也看不见。
+                                     bleed: SafeInsets.hasSideStatusBar ? screen.safeAreaInsets.trailing : 0)
+                    } else {
+                        VStack(alignment: .leading, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("番剧").font(.largeTitle.weight(.bold))
+                                    .padding(.leading, max(16, sidebarInset > 0 ? 12 + sidebarInset : 0))
+                                    .accessibilityAddTraits(.isHeader)
+                                entries
+                            }
+                            hero(width: screen.size.width, maxHeight: height * 0.56)
                         }
-                        hero(width: screen.size.width, maxHeight: height * 0.56)
+                        .padding(.top, SafeInsets.barTop(height: 44))
                     }
-                    .padding(.top, SafeInsets.barTop(height: 44))
                     ranking
                     shelf("热门追番", withoutFeatured(model.hotShelf), more: .index(order: "3", style: nil))
                     styles
@@ -86,24 +101,31 @@ struct BangumiScreen: View {
                     }
                 }
                 .padding(.bottom, UIDevice.current.userInterfaceIdiom == .phone ? 90 : 30)
+                .background(BangumiScrollFinder(link: edgeLink))
+                .background { if immersive { BangumiPullLimiter(refresh: reload) } }
                 .background(GeometryReader { geo in
                     Color.clear.preference(key: BangumiScrollKey.self, value: -geo.frame(in: .named("bangumi")).minY)
                 })
             }
             .coordinateSpace(name: "bangumi")
             .onPreferenceChange(BangumiScrollKey.self) { value in
-                offset.value = max(value, 0)
-                let clamped = min(max(value, 0), 80)
-                if clamped != scrolled { scrolled = clamped }
+                if #unavailable(iOS 18.0) { offset.value = max(value, 0) }
             }
-            .refreshable {
-                await model.loadDiscover()
-                await model.loadTimeline()
-            }
+            .modifier(BangumiSystemRefresh(enabled: !immersive, action: reload))
+            .modifier(BangumiScrollReader(offset: offset, start: immersive ? max(heroHeight - SafeInsets.top - 80, 0) : 0, past: $pastHero))
+            // 开关交给 SwiftUI：直接改 UIScrollView 会在首次加载时被它覆盖回去。
+            .modifier(BangumiTopEdge(hidden: !pastHero))
             .ignoresSafeArea(edges: .top)
 
-            TopBlurBar(height: SafeInsets.top + 8, solid: 0.7)
-                .opacity(scrolled / 80)
+            // 通栏时等主视觉快滚出屏幕才浮现毛玻璃；状态栏文字跟着换色。
+            BangumiTopBar(offset: offset, link: edgeLink, start: immersive ? max(heroHeight - SafeInsets.top - 80, 0) : 0, lightStatus: immersive)
+
+            if immersive && reloading {
+                ProgressView().tint(.white).controlSize(.large)
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("正在刷新")
+            }
         }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -147,6 +169,55 @@ struct BangumiScreen: View {
         return cards.filter { !used.contains($0.seasonID) }
     }
 
+    @MainActor private func reload() async {
+        guard !reloading else { return }
+        reloading = true
+        await model.loadDiscover()
+        await model.loadTimeline()
+        reloading = false
+    }
+
+    /// 通栏主视觉，页面标题和栏目入口压在画面上沿。
+    private func immersiveTop(width: CGFloat, height: CGFloat, bleed: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            if !featured.isEmpty {
+                GeometryReader { proxy in
+                    let pull = max(proxy.frame(in: .global).minY, 0)
+                    BangumiHero(cards: featured, index: $heroIndex, maxHeight: height + pull, immersive: true, bleed: bleed,
+                                open: openBangumi, play: play)
+                        .frame(width: width + bleed, height: height + pull)
+                        .offset(y: -pull)
+                }
+                .frame(width: width + bleed, height: height)
+                .frame(width: width, alignment: .leading)
+            } else {
+                immersiveSkeleton(width: width, height: height, bleed: bleed)
+                    .frame(width: width, alignment: .leading)
+            }
+            HStack {
+                Text("番剧").font(.largeTitle.weight(.bold)).foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 8, y: 1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Menu {
+                    NavigationLink(value: BangumiListRoute.index(order: "3", style: nil)) { Label("索引", systemImage: "square.grid.2x2") }
+                    NavigationLink(value: BangumiListRoute.rank) { Label("排行榜", systemImage: "chart.bar") }
+                    NavigationLink(value: BangumiListRoute.timeline) { Label("时间表", systemImage: "calendar") }
+                } label: {
+                    Image(systemName: "square.grid.2x2").font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .modifier(FloatingGlassCircle())
+                        .environment(\.colorScheme, .dark)
+                }
+                .accessibilityLabel("索引、排行榜和时间表")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, SafeInsets.barTop(height: 44))
+        }
+        .frame(width: width)
+    }
+
     /// 标题下的一排小胶囊（Netflix「剧集 / 电影 / 类别」那一行）。
     private var entries: some View {
         HStack(spacing: 8) {
@@ -177,6 +248,32 @@ struct BangumiScreen: View {
     // MARK: 骨架屏（版式与真实内容一一对应，数据到了原地换上，页面不跳）
 
     private var isWaiting: Bool { model.discoverError == nil }
+
+    /// 通栏主视觉的占位：深色底上按标题、信息行、按钮、页码点的实际位置摆放。
+    private func immersiveSkeleton(width: CGFloat, height: CGFloat, bleed: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            SkeletonBar(width: 180, height: 28, radius: 7)
+            SkeletonBar(width: 130, height: 12)
+                .padding(.vertical, 2)
+            HStack(spacing: 12) {
+                Color.clear.frame(width: 48, height: 48)
+                SkeletonBar(width: 180, height: 48, radius: 24)
+                SkeletonCircle(size: 48)
+            }
+            .padding(.top, 8)
+        }
+        .padding(.bottom, 40)
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 8) { ForEach(0..<5, id: \.self) { _ in SkeletonCircle(size: 7) } }
+                .padding(.bottom, 16)
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .padding(.trailing, bleed)
+        .skeleton()
+        // 标题和状态栏是白字，占位底色固定用深色。
+        .background(Color(white: 0.14))
+        .environment(\.colorScheme, .dark)
+    }
 
     private func heroSkeleton(container: CGFloat, maxHeight: CGFloat) -> some View {
         // 与 BangumiHero 同一套宽度规则。
@@ -276,14 +373,14 @@ struct BangumiScreen: View {
         .contentShape(Rectangle())
     }
 
-    /// 排行榜：超大描边名次压在海报左侧（Netflix Top 10 的写法），名次本身就是视觉主体。
+    /// 排行榜：名次与片名排在海报下面，画面保持完整。
     @ViewBuilder private var ranking: some View {
         let top = Array(model.rank.prefix(10))
         if !top.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                header("排行榜 Top 10", more: .rank)
+                header("排行榜", more: .rank)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .bottom, spacing: 6) {
+                    LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(Array(top.enumerated()), id: \.element.id) { i, card in
                             Button { openBangumi(card.seasonID) } label: { rankPoster(card, rank: i + 1) }
                                 .buttonStyle(BangumiPressStyle())
@@ -292,15 +389,12 @@ struct BangumiScreen: View {
                     }
                     .padding(.horizontal, 16)
                 }
-                .frame(height: 189)
             }
         } else if isWaiting {
-            rowSkeleton("排行榜 Top 10") {
-                Color.clear.frame(height: 189).overlay(alignment: .leading) {
-                    HStack(spacing: 30) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            SkeletonBar(width: 126, height: 189, radius: 8).padding(.leading, 50)
-                        }
+            rowSkeleton("排行榜") {
+                Color.clear.frame(height: 250).overlay(alignment: .topLeading) {
+                    HStack(spacing: 12) {
+                        ForEach(0..<4, id: \.self) { _ in SkeletonBar(width: 140, height: 210, radius: 10) }
                     }
                     .padding(.leading, 16)
                     .fixedSize()
@@ -311,15 +405,22 @@ struct BangumiScreen: View {
     }
 
     private func rankPoster(_ card: BangumiCard, rank: Int) -> some View {
-        HStack(alignment: .bottom, spacing: -8) {
-            BangumiRankNumber(rank: rank)
-                .fixedSize()
-                .padding(.bottom, -22)
-            Color.secondary.opacity(0.12).frame(width: 126, height: 189)
+        VStack(alignment: .leading, spacing: 8) {
+            Color.secondary.opacity(0.12).frame(width: 140, height: 210)
                 .overlay { CachedImage(url: card.cover) }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: .black.opacity(0.22), radius: 6, x: -3)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(rank)").font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(.primary)
+                    .frame(minWidth: 14, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(card.title).font(.footnote.weight(.semibold)).lineLimit(1).foregroundStyle(.primary)
+                    Text(card.subtitle.isEmpty ? card.follow : card.subtitle)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
         }
+        .frame(width: 140, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -400,21 +501,30 @@ private struct BangumiListScreen: View {
     @ObservedObject private var model = BangumiViewModel.shared
     @State private var prepared = false
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var sideBar = SafeInsets.hasSideStatusBar
+    @StateObject private var edgeLink = ScrollEdgeLink()
+
     var body: some View {
         GeometryReader { geo in
-            let top = geo.safeAreaInsets.top + 8
-            Group {
-                switch route {
-                case .index: BangumiIndexPage(model: model, topInset: top)
-                case .rank: BangumiRankPage(model: model, topInset: top)
-                case .timeline: BangumiTimelinePage(model: model, topInset: top)
+            // 侧边状态栏（Duo 合上）时返回交给系统竖栏；否则页头画在页面里。
+            let top = geo.safeAreaInsets.top + (sideBar ? 8 : 60)
+            ZStack(alignment: .top) {
+                Group {
+                    switch route {
+                    case .index: BangumiIndexPage(model: model, topInset: top, edgeLink: edgeLink)
+                    case .rank: BangumiRankPage(model: model, topInset: top, edgeLink: edgeLink)
+                    case .timeline: BangumiTimelinePage(model: model, topInset: top, edgeLink: edgeLink)
+                    }
                 }
+                .ignoresSafeArea(edges: .vertical)
+                if !sideBar { header(safeTop: geo.safeAreaInsets.top) }
             }
-            .ignoresSafeArea(edges: .vertical)
         }
+        .background(Color(.systemBackground))
         .navigationTitle(route.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        // 系统导航栏在返回到无导航栏的首页时，返回按钮会在松手瞬间贴到页面边缘，所以自绘页头。
+        .duoSystemBack($sideBar) { dismiss() }
         .task {
             // 只在第一次进来时套用入口带的条件：从详情页返回不能把用户改过的筛选冲掉。
             if !prepared {
@@ -432,12 +542,44 @@ private struct BangumiListScreen: View {
             await model.loadInitialIfNeeded()
         }
     }
+
+    private func header(safeTop: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            Group {
+                if #available(iOS 26.0, *) {
+                    ScrollEdgeElement(link: edgeLink)
+                        .frame(height: safeTop + 60)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                } else {
+                    TopScrim(height: safeTop + 68)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+
+            Text(route.title).font(.headline)
+                .frame(height: 44).frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+                .overlay(alignment: .leading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.backward").font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .modifier(FloatingGlassCircle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回")
+                    .padding(.leading, 16)
+                }
+        }
+    }
 }
 
 /// 时间表页的竖向滚动容器：顶部让出导航栏，底部让出标签栏。
 private struct BangumiPageScroll<Content: View>: View {
     let topInset: CGFloat
     var onRefresh: (() async -> Void)?
+    var edgeLink: ScrollEdgeLink?
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -447,6 +589,7 @@ private struct BangumiPageScroll<Content: View>: View {
                 content()
                 Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 90 : 30)
             }
+            .background { if let edgeLink { BangumiScrollFinder(link: edgeLink) } }
         }
         .refreshable { await onRefresh?() }
         .ignoresSafeArea(edges: .top)
@@ -462,28 +605,6 @@ private struct BangumiPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
-/// 超大名次数字（UILabel：可用负字距把两位数收紧）。
-private struct BangumiRankNumber: UIViewRepresentable {
-    let rank: Int
-
-    func makeUIView(context: Context) -> UILabel {
-        let label = UILabel()
-        label.isAccessibilityElement = false
-        return label
-    }
-
-    func updateUIView(_ label: UILabel, context: Context) {
-        let base = UIFont.systemFont(ofSize: 124, weight: .black)
-        let font = base.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 124) } ?? base
-        label.attributedText = NSAttributedString(string: "\(rank)", attributes: [
-            .font: font,
-            .kern: -12,
-            // 实心：前三名主题粉，其余浅灰；浅色底上只描边会发虚。
-            .foregroundColor: rank <= 3 ? (UIColor(named: "AccentColor") ?? .systemPink) : UIColor.systemGray3,
-        ])
     }
 }
 
@@ -539,6 +660,58 @@ private final class BangumiScrollOffset: ObservableObject {
     @Published var value: CGFloat = 0
 }
 
+private struct BangumiTopBar: View {
+    @ObservedObject var offset: BangumiScrollOffset
+    @ObservedObject var link: ScrollEdgeLink
+    /// 滚过这么多之后才出现顶部效果（通栏主视觉上不加）。
+    let start: CGFloat
+    let lightStatus: Bool
+
+    var body: some View {
+        let past = offset.value > start + 1
+        let onHero = lightStatus && !past
+        Group {
+            if #available(iOS 26.0, *) {
+                ScrollEdgeElement(link: link)
+                    .frame(height: SafeInsets.top + 60)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .ignoresSafeArea(edges: .top)
+            } else {
+                TopScrim(height: SafeInsets.top + 68).opacity(past ? 1 : 0)
+            }
+        }
+        .background(BangumiStatusBar(light: onHero))
+        .allowsHitTesting(false)
+    }
+}
+
+/// 页面顶部是深色画面时用浅色状态栏。用 UIKit 的出现 / 消失时机（与视频页一致），推入、返回时先后顺序才可靠。
+private struct BangumiStatusBar: UIViewControllerRepresentable {
+    let light: Bool
+
+    final class Controller: UIViewController {
+        var light = false
+        var visible = false
+        func apply() { StatusBarStyleCenter.shared.set(light ? .lightContent : .default) }
+        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); visible = true; apply() }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            visible = false
+            StatusBarStyleCenter.shared.set(.default)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.light = light
+        if controller.visible { controller.apply() }
+    }
+}
+
 /// 当前海报放大虚化铺在顶部，向下融进页面底色：颜色跟着轮播走，上滑时跟内容一起移走。
 private struct BangumiAmbience: View {
     @ObservedObject var offset: BangumiScrollOffset
@@ -570,10 +743,16 @@ private struct BangumiHero: View {
     @Binding var index: Int
     /// 矮屏（iPhone Duo 合上）按高度收窄海报，首屏还能看到下一栏。
     let maxHeight: CGFloat
+    /// 通栏：整屏宽、无圆角，高度就是 `maxHeight`。
+    var immersive = false
+    /// 通栏画面向右多铺出的宽度（侧边状态栏）；文字和按钮仍避开它。
+    var bleed: CGFloat = 0
     let open: @Sendable (Int64) -> Void
     let play: (BangumiCard) -> Void
     @State private var drag: CGFloat = 0
     @State private var dragging = false
+    /// 最近一次横滑的时间：从按钮上起手滑动轮播，松手时按钮仍会收到点击，要忽略掉。
+    @State private var lastSwipe = Date.distantPast
     @State private var containerWidth: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let timer = Timer.publish(every: 7, on: .main, in: .common).autoconnect()
@@ -583,48 +762,35 @@ private struct BangumiHero: View {
 
     private var cardWidth: CGFloat {
         let width = containerWidth > 0 ? containerWidth : 390
+        if immersive { return width }
         return min(max(width - Self.side * 2, 240), 400, max(maxHeight / Self.aspect, 240))
     }
 
     var body: some View {
-        let width = cardWidth, height = width * Self.aspect, stride = width + Self.gap
+        let width = cardWidth, height = immersive ? maxHeight : width * Self.aspect
+        let stride = width + (immersive ? 0 : Self.gap)
+        // 通栏首尾继续往外拖时不平移（会露出底色），只把底图原地放大作为回弹反馈，文字和按钮不动。
+        let overscroll = immersive && ((drag > 0 && index == 0) || (drag < 0 && index == cards.count - 1))
         VStack(spacing: 12) {
             ZStack {
                 ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
-                    page(card)
+                    Group { if immersive { immersivePage(card, width: width, height: height, zoom: overscroll && i == index && !reduceMotion ? 1 + abs(drag) / width * 0.4 : 1) } else { page(card) } }
                         .frame(width: width, height: height)
-                        .scaleEffect(i == index || reduceMotion ? 1 : 0.92)
-                        .offset(x: CGFloat(i - index) * stride + drag)
+                        .contentShape(Rectangle())
+                        .scaleEffect(i == index || reduceMotion || immersive ? 1 : 0.92)
+                        .offset(x: CGFloat(i - index) * stride + (overscroll ? 0 : drag))
                         .onTapGesture { i == index ? open(card.seasonID) : go(i) }
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: height)
+            .modifier(BangumiClipIf(active: immersive))
             .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 12)
-                .onChanged { v in
-                    // 竖向为主时交给外层列表滚动。
-                    guard dragging || abs(v.translation.width) > abs(v.translation.height) else { return }
-                    dragging = true
-                    let x = v.translation.width
-                    let blocked = (x > 0 && index == 0) || (x < 0 && index == cards.count - 1)
-                    drag = blocked ? x * 0.3 : x
-                }
-                .onEnded { v in
-                    guard dragging else { return }
-                    dragging = false
-                    let predicted = v.predictedEndTranslation.width
-                    if drag < -stride * 0.18 || predicted < -stride * 0.5 { go(index + 1) }
-                    else if drag > stride * 0.18 || predicted > stride * 0.5 { go(index - 1) }
-                    else { go(index) }
-                })
-            HStack(spacing: 6) {
-                ForEach(cards.indices, id: \.self) { i in
-                    Capsule().fill(Color.primary.opacity(i == index ? 0.75 : 0.18))
-                        .frame(width: i == index ? 16 : 6, height: 6)
-                }
-            }
+            .modifier(BangumiHorizontalPan(changed: panChanged,
+                                           ended: { panEnded(predicted: $0, stride: stride) }))
+            if !immersive { dots(.primary) }
         }
+        .overlay(alignment: .bottom) { if immersive { dots(.white).padding(.bottom, 16).padding(.trailing, bleed) } }
         .background(GeometryReader { proxy in
             Color.clear.onAppear { containerWidth = proxy.size.width }
                 .onChange(of: proxy.size.width) { containerWidth = $0 }
@@ -633,6 +799,57 @@ private struct BangumiHero: View {
             guard !dragging, cards.count > 1 else { return }
             go((index + 1) % cards.count)
         }
+    }
+
+    /// 通栏主视觉：画面铺满，底部压暗后居中放标题、一行信息和一个主按钮。
+    private func immersivePage(_ card: BangumiCard, width: CGFloat, height: CGFloat, zoom: CGFloat) -> some View {
+        let meta = [card.badge, card.subtitle, card.score.isEmpty ? card.follow : "★ " + card.score.replacingOccurrences(of: "分", with: "")]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return Color(white: 0.14)
+            .frame(width: width, height: height)
+            .overlay(alignment: .top) { CachedImage(url: card.cover).scaleEffect(zoom) }
+            .clipped()
+            .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.4), location: 0), .init(color: .clear, location: 0.22),
+                                            .init(color: .clear, location: 0.48), .init(color: .black.opacity(0.78), location: 0.71),
+                                            .init(color: .black.opacity(0.94), location: 0.82), .init(color: .black.opacity(0.96), location: 1)], startPoint: .top, endPoint: .bottom))
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 8) {
+                    Text(card.title).font(.title.weight(.bold)).foregroundStyle(.white)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                    Text(meta).font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                    HStack(spacing: 12) {
+                        // 左侧占位，让主按钮正好居中。
+                        Color.clear.frame(width: 48, height: 48)
+                        Button { tap { play(card) } } label: {
+                            Label("播放", systemImage: "play.fill").font(.headline).foregroundStyle(.black)
+                                .frame(width: 180, height: 48)
+                                .background(.white, in: Capsule())
+                        }
+                        Button { tap { open(card.seasonID) } } label: {
+                            Image(systemName: "info").font(.headline).foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .modifier(FloatingGlassCircle())
+                                .environment(\.colorScheme, .dark)
+                        }
+                        .accessibilityLabel("详情")
+                    }
+                    .buttonStyle(BangumiPressStyle())
+                    .padding(.top, 8)
+                }
+                .padding(.horizontal, 24)
+                .padding(.trailing, bleed)
+                // 给叠在画面里的页码点留位置。
+                .padding(.bottom, 40)
+            }
+    }
+
+    private func dots(_ color: Color) -> some View {
+        HStack(spacing: 8) {
+            ForEach(cards.indices, id: \.self) { i in
+                Circle().fill(color.opacity(i == index ? 0.9 : 0.3)).frame(width: 7, height: 7)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func page(_ card: BangumiCard) -> some View {
@@ -644,15 +861,15 @@ private struct BangumiHero: View {
             VStack(spacing: 8) {
                 Text(card.title).font(.title.weight(.heavy)).foregroundStyle(.white)
                     .multilineTextAlignment(.center).lineLimit(2)
-                Text([card.score, card.subtitle, card.follow].filter { !$0.isEmpty }.joined(separator: "  ·  "))
+                Text([card.subtitle, card.score.isEmpty ? card.follow : "★ " + card.score.replacingOccurrences(of: "分", with: "")].filter { !$0.isEmpty }.joined(separator: "  ·  "))
                     .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1).minimumScaleFactor(0.8)
                 HStack(spacing: 10) {
-                    Button { play(card) } label: {
+                    Button { tap { play(card) } } label: {
                         Label("播放", systemImage: "play.fill").font(.headline).foregroundStyle(.black)
                             .frame(maxWidth: .infinity).frame(height: 44)
                             .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    Button { open(card.seasonID) } label: {
+                    Button { tap { open(card.seasonID) } } label: {
                         Label("详情", systemImage: "info.circle").font(.headline).foregroundStyle(.white)
                             .frame(maxWidth: .infinity).frame(height: 44)
                             .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -663,10 +880,31 @@ private struct BangumiHero: View {
             }
             .padding(16)
         }
-        .overlay(alignment: .topLeading) { if !card.badge.isEmpty { BangumiBadge(text: card.badge).padding(12) } }
+        .overlay(alignment: .topLeading) { if !card.badge.isEmpty { BangumiBadge(text: card.badge, color: Color(uiColor: CoverStyle.tag(for: card.badge, ImageCache.shared.cachedImage(for: card.cover)))).padding(12) } }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.22), radius: 18, y: 10)
+    }
+
+    private func tap(_ action: () -> Void) {
+        guard !dragging, Date().timeIntervalSince(lastSwipe) > 0.25 else { return }
+        action()
+    }
+
+    private func panChanged(_ x: CGFloat) {
+        dragging = true
+        lastSwipe = Date()
+        let blocked = (x > 0 && index == 0) || (x < 0 && index == cards.count - 1)
+        drag = blocked ? x * 0.3 : x
+    }
+
+    private func panEnded(predicted: CGFloat, stride: CGFloat) {
+        guard dragging else { return }
+        dragging = false
+        lastSwipe = Date()
+        if drag < -stride * 0.18 || predicted < -stride * 0.5 { go(index + 1) }
+        else if drag > stride * 0.18 || predicted > stride * 0.5 { go(index - 1) }
+        else { go(index) }
     }
 
     private func go(_ i: Int) {
@@ -676,11 +914,147 @@ private struct BangumiHero: View {
     }
 }
 
+private struct BangumiClipIf: ViewModifier {
+    let active: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if active { content.clipped() } else { content }
+    }
+}
+
+/// iOS 18 起直接读滚动位置：靠 PreferenceKey 传出来的值在新系统上滚动时不更新。
+private struct BangumiScrollReader: ViewModifier {
+    let offset: BangumiScrollOffset
+    let start: CGFloat
+    @Binding var past: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { max($0.contentOffset.y + $0.contentInsets.top, 0) }
+                action: { _, value in
+                    offset.value = value
+                    if past != (value > start + 1) { past = value > start + 1 }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private struct BangumiSystemRefresh: ViewModifier {
+    let enabled: Bool
+    let action: () async -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled { content.refreshable { await action() } } else { content }
+    }
+}
+
+/// 通栏页面的下拉刷新：系统刷新控件会在触发时把内容整体顶下去，画面拉伸跟不上就露白，
+/// 所以这里限制下拉距离，拉到位后松手刷新，内容位置不被额外改动。
+private struct BangumiPullLimiter: UIViewRepresentable {
+    let refresh: () async -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.refresh = refresh }
+
+    final class Probe: UIView {
+        private static let limit: CGFloat = 90
+        private static let trigger: CGFloat = 70
+        var refresh: (() async -> Void)?
+        private weak var scroll: UIScrollView?
+        private var observation: NSKeyValueObservation?
+        private var armed = false
+        private let haptic = UIImpactFeedbackGenerator(style: .medium)
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let v = view, !(v is UIScrollView) { view = v.superview }
+            guard window != nil, let found = view as? UIScrollView else { detach(); return }
+            guard found !== scroll else { return }
+            detach()
+            scroll = found
+            observation = found.observe(\.contentOffset) { [weak self] scroll, _ in
+                MainActor.assumeIsolated { self?.moved(scroll) }
+            }
+            found.panGestureRecognizer.addTarget(self, action: #selector(panned(_:)))
+        }
+
+        private func detach() {
+            observation = nil
+            scroll?.panGestureRecognizer.removeTarget(self, action: #selector(panned(_:)))
+            scroll = nil
+        }
+
+        private func moved(_ scroll: UIScrollView) {
+            let top = -scroll.adjustedContentInset.top
+            if scroll.contentOffset.y < top - Self.limit { scroll.contentOffset.y = top - Self.limit; return }
+            guard scroll.isDragging else { return }
+            let reached = top - scroll.contentOffset.y >= Self.trigger
+            if reached && !armed { haptic.impactOccurred() }
+            armed = reached
+        }
+
+        @objc private func panned(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, armed else {
+                if pan.state == .cancelled { armed = false }
+                return
+            }
+            armed = false
+            Task { await refresh?() }
+        }
+    }
+}
+
+/// 放在滚动内容里，往上找到承载它的 `UIScrollView`。
+private struct BangumiScrollFinder: UIViewRepresentable {
+    let link: ScrollEdgeLink
+
+    func makeUIView(context: Context) -> Probe { Probe(link: link) }
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        let link: ScrollEdgeLink
+        init(link: ScrollEdgeLink) {
+            self.link = link
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let v = view, !(v is UIScrollView) { view = v.superview }
+            if let scroll = view as? UIScrollView, link.scrollView !== scroll {
+                link.scrollView = scroll
+            }
+        }
+    }
+}
+
+/// iOS 26 的顶部滚动边缘效果：和首页一样柔和过渡，停在主视觉上时关掉。
+private struct BangumiTopEdge: ViewModifier {
+    let hidden: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .top).scrollEdgeEffectHidden(hidden, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: 索引
 
 private struct BangumiIndexPage: View {
     @ObservedObject var model: BangumiViewModel
     let topInset: CGFloat
+    let edgeLink: ScrollEdgeLink
     @Environment(\.openBangumi) private var openBangumi
 
     var body: some View {
@@ -688,6 +1062,7 @@ private struct BangumiIndexPage: View {
         BangumiCollection(
             cards: model.indexCards,
             topInset: topInset,
+            edgeLink: edgeLink,
             header: AnyView(filterBar),
             headerHeight: 32,
             footer: model.indexCards.isEmpty && !model.isLoadingIndex
@@ -751,6 +1126,7 @@ private struct BangumiIndexPage: View {
 private struct BangumiRankPage: View {
     @ObservedObject var model: BangumiViewModel
     let topInset: CGFloat
+    let edgeLink: ScrollEdgeLink
     @Environment(\.openBangumi) private var openBangumi
 
     var body: some View {
@@ -758,6 +1134,7 @@ private struct BangumiRankPage: View {
             cards: model.rank,
             showsRank: true,
             topInset: topInset,
+            edgeLink: edgeLink,
             header: AnyView(BiliSegmentedPicker(items: [3, 7], title: { $0 == 3 ? "三日榜" : "周榜" }, selection: $model.rankDays)
                 .padding(.horizontal, 16)),
             headerHeight: TabSwitcherView.height,
@@ -776,13 +1153,14 @@ private struct BangumiRankPage: View {
 private struct BangumiTimelinePage: View {
     @ObservedObject var model: BangumiViewModel
     let topInset: CGFloat
+    let edgeLink: ScrollEdgeLink
     @Environment(\.openBangumi) private var openBangumi
 
     private static let weekdays = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     private var day: BangumiTimelineDay? { model.days.first { $0.id == model.selectedDayID } }
 
     var body: some View {
-        BangumiPageScroll(topInset: topInset, onRefresh: { await model.loadTimeline() }) {
+        BangumiPageScroll(topInset: topInset, onRefresh: { await model.loadTimeline() }, edgeLink: edgeLink) {
             VStack(alignment: .leading, spacing: 12) {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -821,6 +1199,7 @@ private struct BangumiTimelinePage: View {
                 }
             }
         }
+        .modifier(BangumiTopEdge(hidden: false))
     }
 
     private func row(_ ep: BangumiTimelineDay.Episode) -> some View {
@@ -844,12 +1223,54 @@ private struct BangumiTimelinePage: View {
 
 // MARK: - 通用组件
 
+/// 分集卡：剧照向下融进取自剧照的深色底，底上放集数、标题和时长。没有模糊和遮罩，横向滚动时不费事。
+private struct BangumiEpisodeCard: View {
+    let ep: BangumiEpisode
+    let width: CGFloat
+    @State private var loaded: UIImage?
+
+    var body: some View {
+        let imageHeight = width * 9 / 16
+        let image = ImageCache.shared.cachedImage(for: ep.cover) ?? loaded
+        let base = CoverStyle.tag(image)
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(width: width, height: imageHeight)
+                .overlay { CachedImage(url: ep.cover, onImage: { loaded = $0 }) }
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [0, 0.5, 1].map { Color(uiColor: base.withAlphaComponent($0)) }, startPoint: .top, endPoint: .bottom)
+                        .frame(height: imageHeight * 0.5)
+                }
+                .overlay(alignment: .topLeading) {
+                    if !ep.badge.isEmpty { BangumiBadge(text: ep.badge, color: Color(uiColor: CoverStyle.tag(for: ep.badge, image))).padding(8) }
+                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(ep.ordinal).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                Text(ep.longTitle.isEmpty ? ep.showTitle : ep.longTitle).font(.headline).foregroundStyle(.white)
+                    .multilineTextAlignment(.leading).lineLimit(2, reservesSpace: true)
+                if ep.durationSeconds > 0 {
+                    Label("\(max(ep.durationSeconds / 60, 1)) 分钟", systemImage: "play.fill").labelStyle(BangumiTightLabel())
+                        .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.75))
+                        .padding(.top, 6)
+                }
+            }
+            .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 14)
+            .frame(width: width, alignment: .leading)
+        }
+        .background(Color(uiColor: base))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color(uiColor: CoverStyle.edge), lineWidth: 0.5))
+    }
+}
+
 struct BangumiBadge: View {
     let text: String
+    /// 压在封面上时传取自封面的深色。
+    var color: Color?
     var body: some View {
         Text(text).font(.caption2.weight(.semibold)).foregroundStyle(.white)
             .padding(.horizontal, 6).frame(height: 18)
-            .background(text.contains("会员") ? Color("AccentColor") : Color.black.opacity(0.55), in: Capsule())
+            .background(color ?? Color(uiColor: CoverStyle.tag(for: text, nil)), in: RoundedRectangle(cornerRadius: CoverPalette.tagRadius, style: .continuous))
     }
 }
 
@@ -862,29 +1283,15 @@ struct BangumiPoster: View {
     var body: some View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 6) {
-                Color.secondary.opacity(0.12).aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    .overlay { CachedImage(url: card.cover) }
-                    .overlay(alignment: .bottom) {
-                        if showsRank || !card.score.isEmpty {
-                            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom).frame(height: 44)
-                        }
+                CoverImage(url: card.cover, radius: 12, tag: card.badge, scrimHeight: showsRank || !card.score.isEmpty ? CoverPalette.scrimHeight : 0) {
+                    HStack(alignment: .lastTextBaseline) {
+                        if showsRank, let rank = card.rank { Text("\(rank)").font(.system(size: 24, weight: .heavy, design: .rounded)) }
+                        Spacer(minLength: 0)
+                        Text(card.score.replacingOccurrences(of: "分", with: "")).font(.system(size: 12, weight: .bold, design: .rounded))
                     }
-                    .overlay(alignment: .topLeading) { if !card.badge.isEmpty { BangumiBadge(text: card.badge).padding(5) } }
-                    .overlay(alignment: .bottomLeading) {
-                        if showsRank, let rank = card.rank {
-                            Text("\(rank)").font(.system(size: 24, weight: .heavy, design: .rounded)).foregroundStyle(.white)
-                                .shadow(radius: 2).padding(.leading, 7).padding(.bottom, 1)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if !card.score.isEmpty {
-                            Text(card.score.replacingOccurrences(of: "分", with: ""))
-                                .font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                                .shadow(radius: 2).padding(6)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .padding(.horizontal, 8).padding(.bottom, 5)
+                }
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 Text(card.title).font(.footnote.weight(.semibold)).lineLimit(1).foregroundStyle(.primary)
                 Text(showsRank && !card.follow.isEmpty ? card.follow : (card.subtitle.isEmpty ? card.follow : card.subtitle))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -930,46 +1337,74 @@ final class BangumiDetailModel: ObservableObject {
     }
 }
 
-/// 番剧详情：封面模糊做背景、海报 + 信息 + 立即播放，下面是正片分集货架与系列作品。
+/// 番剧详情：版式参照 Apple TV —— 标题、按钮、简介和规格都叠在主视觉及其氛围底色上（固定深色），
+/// 下方内容和资料弹层跟随系统外观。
 struct BangumiDetailScreen: View {
     @StateObject private var model: BangumiDetailModel
     @Environment(\.openVideo) private var openVideo
     @Environment(\.openBangumi) private var openBangumi
-    @State private var expanded = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showsInfo = false
     @State private var showsAllEpisodes = false
+    @ScaledMetric(relativeTo: .subheadline) private var lineHeight: CGFloat = 20
 
     init(seasonID: Int64) { _model = StateObject(wrappedValue: BangumiDetailModel(seasonID: seasonID)) }
 
     @State private var sideBar = SafeInsets.hasSideStatusBar
+    @StateObject private var edgeLink = ScrollEdgeLink()
+    @State private var offset = BangumiScrollOffset()
+    @State private var scrolled = false
 
     var body: some View {
         GeometryReader { geo in
-            // iPhone Duo 侧边状态栏：滚动区铺到右边缘（只让背景图延伸过去），内容按安全区内缩。
+            // iPhone Duo 侧边状态栏：画面铺到右边缘，文字和按钮按安全区内缩。
             let trailing = sideBar ? geo.safeAreaInsets.trailing : 0
-            // Duo 内屏够宽：海报与信息并排，按钮和简介收进右栏，不再整行拉伸。
-            let wide = UIDevice.current.userInterfaceIdiom == .phone && geo.size.width >= 600
-            ScrollView {
-                if let season = model.season {
-                    VStack(alignment: .leading, spacing: 24) {
-                        header(season, wide: wide, trailing: trailing)
-                        if !season.episodes.isEmpty { episodes(season, trailing: trailing) }
-                        if season.seasons.count > 1 { series(season, trailing: trailing) }
-                        if !season.actors.isEmpty || !season.staff.isEmpty { credits(season).padding(.trailing, trailing) }
+            let width = geo.size.width + trailing
+            let wide = geo.size.width >= 600
+            let screen = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            // 标题以上留给画面的高度。
+            let art = min(width * 1.02, screen * 0.5)
+            let start = wide ? 8 : max(art - SafeInsets.top - 60, 0)
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        if let season = model.season {
+                            if wide { wideHeader(season, width: width, trailing: trailing) }
+                            else { header(season, width: width, art: art, trailing: trailing) }
+                            if !season.episodes.isEmpty { episodes(season, width: geo.size.width, trailing: trailing) }
+                            if season.seasons.count > 1 { series(season, trailing: trailing) }
+                        } else if let error = model.errorMessage {
+                            BangumiMessage(text: error, retry: { Task { await model.load() } }).padding(.top, 160)
+                        } else {
+                            skeleton(width: width, art: art, wide: wide, trailing: trailing)
+                        }
                     }
                     .padding(.bottom, 40)
-                } else if let error = model.errorMessage {
-                    BangumiMessage(text: error, retry: { Task { await model.load() } }).padding(.top, 120)
-                } else {
-                    GlassLoadingView().frame(maxWidth: .infinity).padding(.top, 160)
+                    .background(BangumiScrollFinder(link: edgeLink))
                 }
+                .modifier(BangumiScrollReader(offset: offset, start: start, past: $scrolled))
+                .modifier(BangumiTopEdge(hidden: !scrolled))
+                .ignoresSafeArea(edges: sideBar ? [.top, .trailing] : .top)
+
+                topBar(onHero: model.errorMessage == nil && !scrolled)
             }
-            .ignoresSafeArea(edges: sideBar ? [.top, .trailing] : .top)
+            .background(Color(.systemBackground).ignoresSafeArea())
+            // 状态栏压在主视觉上时用白字，滚过去之后跟随系统。
+            .background(BangumiStatusBar(light: model.errorMessage == nil && !scrolled))
         }
         .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
-        .onAppear { sideBar = SafeInsets.hasSideStatusBar }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        // 自绘返回按钮：系统导航栏返回到无导航栏的页面时，按钮会在松手瞬间贴到页面边缘。
+        .duoSystemBack($sideBar) { dismiss() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if sideBar, let url = shareURL { ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }.tint(.primary) }
+            }
+        }
         .task { await model.load() }
+        .sheet(isPresented: $showsInfo) {
+            if let s = model.season { BangumiInfoSheet(season: s) }
+        }
         .sheet(isPresented: $showsAllEpisodes) {
             if let s = model.season {
                 BangumiEpisodeSheet(episodes: s.episodes, currentBVID: nil) { ep in
@@ -980,164 +1415,261 @@ struct BangumiDetailScreen: View {
         }
     }
 
-    private func header(_ s: BangumiSeason, wide: Bool, trailing: CGFloat) -> some View {
-        // 返回按钮在侧边竖栏里时，顶部不用再给导航栏让位。
-        let top = SafeInsets.top + (sideBar ? 8 : 56)
-        return ZStack(alignment: .topLeading) {
-            Color.secondary.opacity(0.1)
-                .overlay { CachedImage(url: s.cover).blur(radius: 40).scaleEffect(1.4).opacity(0.6) }
-                .frame(height: (wide ? (sideBar ? 272 : 320) : (sideBar ? 352 : 400)) + SafeInsets.top).clipped()
-                .overlay(LinearGradient(colors: [.clear, Color(.systemBackground)], startPoint: .center, endPoint: .bottom))
-            Group {
-                if wide {
-                    HStack(alignment: .top, spacing: 18) {
-                        poster(s, width: 160)
-                        VStack(alignment: .leading, spacing: 10) {
-                            titleBlock(s)
-                            ratingRow(s)
-                            playButton(s).frame(maxWidth: 320)
-                            evaluation(s, lines: 3)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack(alignment: .top, spacing: 14) {
-                            poster(s, width: 124)
-                            VStack(alignment: .leading, spacing: 6) {
-                                titleBlock(s)
-                                Spacer(minLength: 0)
-                                scoreLine(s)
-                                statsRow(s)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: 186, alignment: .top)
-                        }
-                        playButton(s)
-                        evaluation(s, lines: 4)
+    private var shareURL: URL? {
+        model.season.flatMap { URL(string: "https://www.bilibili.com/bangumi/play/ss\($0.seasonID)") }
+    }
+
+    private func topBar(onHero: Bool) -> some View {
+        ZStack(alignment: .top) {
+            if #available(iOS 26.0, *) {
+                ScrollEdgeElement(link: edgeLink)
+                    .frame(height: SafeInsets.top + 60)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+            } else if scrolled {
+                TopScrim(height: SafeInsets.top + 68)
+            }
+            if !sideBar {
+                HStack {
+                    Button { dismiss() } label: { barIcon("chevron.backward") }
+                        .accessibilityLabel("返回")
+                    Spacer()
+                    if let url = shareURL {
+                        ShareLink(item: url) { barIcon("square.and.arrow.up") }
+                            .accessibilityLabel("分享")
                     }
                 }
-            }
-            .padding(.leading, 16).padding(.trailing, 16 + trailing).padding(.top, top)
-        }
-    }
-
-    private func poster(_ s: BangumiSeason, width: CGFloat) -> some View {
-        Color.secondary.opacity(0.12).frame(width: width, height: width * 1.5)
-            .overlay { CachedImage(url: s.cover) }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-    }
-
-    @ViewBuilder private func titleBlock(_ s: BangumiSeason) -> some View {
-        Text(s.title).font(.title3.weight(.bold)).lineLimit(2)
-        Text(meta(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        if !s.styles.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(s.styles.prefix(5), id: \.self) { style in
-                        Text(style).font(.caption2.weight(.medium))
-                            .padding(.horizontal, 8).frame(height: 22)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
-                    }
-                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .environment(\.colorScheme, onHero ? .dark : colorScheme)
             }
         }
     }
 
-    private func scoreLine(_ s: BangumiSeason) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let score = s.score {
-                Text(String(format: "%.1f", score)).font(.system(size: 42, weight: .heavy, design: .rounded)).monospacedDigit().foregroundStyle(Color("AccentColor"))
-                Text("\(Formatters.count(s.ratingCount))人评分").font(.caption2).foregroundStyle(.secondary)
+    private func barIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.title3.weight(.semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .modifier(FloatingGlassCircle())
+    }
+
+    // MARK: 头部
+
+    /// 窄屏：海报在上，底部融进由它自身模糊出的底色；信息叠在交界处往下排。
+    private func header(_ s: BangumiSeason, width: CGFloat, art: CGFloat, trailing: CGFloat) -> some View {
+        let posterHeight = width * 4 / 3
+        return VStack(spacing: 14) {
+            Color.clear.frame(height: max(art - 80, 0))
+            VStack(spacing: 10) {
+                statusPill(s)
+                Text(s.title).font(.largeTitle.weight(.heavy))
+                    .multilineTextAlignment(.center).lineLimit(3).minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Text(categories(s)).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+            }
+            playButton(s).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 12) {
+                synopsis(s)
+                specs(s)
             }
         }
+        .padding(.leading, 20).padding(.trailing, 20 + trailing)
+        .padding(.bottom, 22)
+        .frame(width: width)
+        .environment(\.colorScheme, .dark)
+        .background(alignment: .top) { BangumiStretch {
+            ZStack(alignment: .top) {
+                ambient(s.cover)
+                Color.clear.frame(width: width, height: width * 4 / 3)
+                    .overlay(alignment: .top) { CachedImage(url: s.cover) }
+                    .clipped()
+                    // 海报下部多半印着自己的片名，要在页面标题之前淡完（矮屏如 Duo 合上时标题更靠上）。
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                 .init(color: .black, location: max(art - 165, 0) / posterHeight),
+                                                 .init(color: .black.opacity(0.35), location: max(art - 65, 0) / posterHeight),
+                                                 .init(color: .clear, location: art / posterHeight)],
+                                         startPoint: .top, endPoint: .bottom))
+                LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom).frame(height: 130)
+            }
+            .clipped()
+        } }
     }
 
-    private func statsRow(_ s: BangumiSeason) -> some View {
-        HStack(spacing: 12) {
-            stat(Formatters.count(Int(s.views)), "播放")
-            stat(Formatters.count(Int(s.danmakus)), "弹幕")
-            if !s.followText.isEmpty { stat(s.followText.replacingOccurrences(of: "系列追番", with: "").replacingOccurrences(of: "追番", with: ""), "追番") }
+    /// 宽屏（iPad / Duo 展开）：同一套氛围底色和文字层级，海报在左、信息靠左排。
+    private func wideHeader(_ s: BangumiSeason, width: CGFloat, trailing: CGFloat) -> some View {
+        HStack(alignment: .bottom, spacing: 28) {
+            Color.white.opacity(0.08).frame(width: 220, height: 293)
+                .overlay { CachedImage(url: s.cover) }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+            VStack(alignment: .leading, spacing: 12) {
+                statusPill(s)
+                Text(s.title).font(.largeTitle.weight(.heavy)).lineLimit(2).minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Text(categories(s)).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                playButton(s)
+                synopsis(s)
+                specs(s)
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            Spacer(minLength: 0)
         }
+        .padding(.leading, 24).padding(.trailing, 24 + trailing)
+        .padding(.top, sideBar ? SafeInsets.barTop(height: 44) + 12 : SafeInsets.top + 60)
+        .padding(.bottom, 28)
+        .frame(width: width)
+        .environment(\.colorScheme, .dark)
+        .background { BangumiStretch { ambient(s.cover) } }
     }
 
-    private func ratingRow(_ s: BangumiSeason) -> some View {
-        HStack(alignment: .center, spacing: 24) {
-            scoreLine(s)
-            statsRow(s)
-        }
+    private func ambient(_ cover: URL?) -> some View {
+        Color(white: 0.12)
+            .overlay { CachedImage(url: cover).blur(radius: 60, opaque: true) }
+            .overlay(Color.black.opacity(0.5))
+            .clipped()
+    }
+
+    private func statusPill(_ s: BangumiSeason) -> some View {
+        let text = s.isFinish ? "全 \(s.episodes.count) 话现已上线" : (s.newEpDesc.isEmpty ? "连载中" : s.newEpDesc)
+        return Text(text).font(.footnote.weight(.semibold)).lineLimit(1)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func categories(_ s: BangumiSeason) -> String {
+        let kind = [2: "电影", 3: "纪录片", 4: "国创", 5: "电视剧"][s.type] ?? "番剧"
+        return ([kind] + s.styles.prefix(2)).joined(separator: " · ")
     }
 
     @ViewBuilder private func playButton(_ s: BangumiSeason) -> some View {
         if let first = s.episodes.first {
             Button { openVideo(first.asVideo(seasonID: s.seasonID)) } label: {
-                Label("立即播放", systemImage: "play.fill").font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(Color("AccentColor"), in: Capsule())
+                Label(s.episodes.count > 1 ? "播放\(first.ordinal)" : "播放", systemImage: "play.fill")
+                    .font(.headline).foregroundStyle(.black).lineLimit(1)
+                    .padding(.horizontal, 28).frame(minWidth: 230, minHeight: 52)
+                    .background(.white, in: Capsule())
+            }
+            .buttonStyle(BangumiPressStyle())
+        }
+    }
+
+    /// 两行简介，末尾「更多」打开完整资料。
+    private func synopsis(_ s: BangumiSeason) -> some View {
+        Button { showsInfo = true } label: {
+            Text(s.evaluate.replacingOccurrences(of: "\n", with: " "))
+                .font(.subheadline).foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.leading).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                        HStack(spacing: 0) {
+                            Rectangle()
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 44)
+                            Color.clear.frame(width: 56)
+                        }
+                        .frame(height: lineHeight)
+                    }
+                }
+                .overlay(alignment: Alignment(horizontal: .trailing, vertical: .lastTextBaseline)) {
+                    Text("更多").font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 3)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("简介与详细资料")
+    }
+
+    private func specs(_ s: BangumiSeason) -> some View {
+        HStack(spacing: 8) {
+            Text(([s.year] + s.areas.prefix(1)).filter { !$0.isEmpty }.joined(separator: " · "))
+            if let score = s.score { Label(String(format: "%.1f", score), systemImage: "star.fill").labelStyle(BangumiTightLabel()) }
+            if s.episodes.contains(where: { $0.badge.contains("会员") }) { BangumiSpecTag(text: "大会员") }
+            Spacer(minLength: 0)
+        }
+        .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+    }
+
+    // MARK: 骨架
+
+    private func skeleton(width: CGFloat, art: CGFloat, wide: Bool, trailing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Group {
+                if wide {
+                    HStack(alignment: .bottom, spacing: 28) {
+                        SkeletonBar(width: 220, height: 293, radius: 14)
+                        VStack(alignment: .leading, spacing: 12) {
+                            SkeletonBar(width: 110, height: 24, radius: 9)
+                            SkeletonBar(width: 280, height: 32, radius: 8)
+                            SkeletonBar(width: 160, height: 13)
+                            SkeletonBar(width: 230, height: 52, radius: 26)
+                            SkeletonBar(width: 480, height: 13)
+                            SkeletonBar(width: 380, height: 13)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, sideBar ? SafeInsets.barTop(height: 44) + 12 : SafeInsets.top + 60)
+                    .padding(.bottom, 28)
+                } else {
+                    VStack(spacing: 14) {
+                        Color.clear.frame(height: max(art - 80, 0))
+                        SkeletonBar(width: 130, height: 26, radius: 9)
+                        SkeletonBar(width: 220, height: 36, radius: 9)
+                        SkeletonBar(width: 150, height: 13)
+                        SkeletonBar(width: 230, height: 52, radius: 26)
+                        VStack(alignment: .leading, spacing: 9) {
+                            SkeletonBar(height: 13)
+                            SkeletonBar(width: 240, height: 13)
+                            SkeletonBar(width: 170, height: 11).padding(.top, 8)
+                        }
+                    }
+                    .padding(.leading, 20).padding(.trailing, 20 + trailing)
+                    .padding(.bottom, 22)
+                }
+            }
+            .frame(width: width)
+            // 扫光只能套在灰块上：底板是不透明的，一起套上会整片扫出亮带。
+            .skeleton()
+            .environment(\.colorScheme, .dark)
+            .background(Color(white: 0.11))
+            VStack(alignment: .leading, spacing: 12) {
+                SkeletonBar(width: 90, height: 22, radius: 6).padding(.leading, 16)
+                Color.clear.frame(height: 260)
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 12) {
+                            ForEach(0..<4, id: \.self) { _ in SkeletonBar(width: 264, height: 260, radius: 16) }
+                        }
+                        .fixedSize()
+                        .padding(.leading, 16)
+                    }
+                    .clipped()
+            }
+            .skeleton()
+        }
+    }
+
+    // MARK: 分集与系列
+
+    private func episodes(_ s: BangumiSeason, width: CGFloat, trailing: CGFloat) -> some View {
+        let card: CGFloat = width >= 600 ? 280 : min(width * 0.68, 290)
+        return VStack(alignment: .leading, spacing: 12) {
+            Button { showsAllEpisodes = true } label: {
+                HStack(spacing: 4) {
+                    Text("正片").font(.title2.weight(.bold)).foregroundStyle(.primary)
+                    Image(systemName: "chevron.right").font(.headline).foregroundStyle(.secondary)
+                }
             }
             .buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder private func evaluation(_ s: BangumiSeason, lines: Int) -> some View {
-        if !s.evaluate.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(s.evaluate).font(.subheadline).lineSpacing(2).lineLimit(expanded ? nil : lines)
-                if s.evaluate.count > 90 {
-                    Button(expanded ? "收起" : "展开") { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
-                        .font(.footnote.weight(.medium))
-                }
-            }
-        }
-    }
-
-    private func meta(_ s: BangumiSeason) -> String {
-        var parts: [String] = []
-        parts.append(s.isFinish ? "已完结" : (s.newEpDesc.isEmpty ? "连载中" : s.newEpDesc))
-        parts.append(contentsOf: s.areas.prefix(1))
-        return parts.joined(separator: " · ")
-    }
-
-    private func stat(_ value: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-        }
-    }
-
-    private func episodes(_ s: BangumiSeason, trailing: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("正片 · 共 \(s.episodes.count) 集").font(.title3.weight(.bold))
-                Spacer()
-                Button { showsAllEpisodes = true } label: {
-                    HStack(spacing: 2) { Text("全部"); Image(systemName: "chevron.right").font(.caption2.weight(.bold)) }
-                        .font(.subheadline)
-                }
-            }
-            .padding(.leading, 16).padding(.trailing, 16 + trailing)
+            .accessibilityLabel("正片，查看全部")
+            .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(s.episodes) { ep in
-                        Button { openVideo(ep.asVideo(seasonID: s.seasonID)) } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Color.secondary.opacity(0.12).aspectRatio(16.0 / 9.0, contentMode: .fit)
-                                    .overlay { CachedImage(url: ep.cover) }
-                                    .overlay(alignment: .topLeading) { if !ep.badge.isEmpty { BangumiBadge(text: ep.badge).padding(5) } }
-                                    .overlay(alignment: .bottomTrailing) {
-                                        if ep.durationSeconds > 0 {
-                                            Text(Formatters.duration(ep.durationSeconds)).font(.caption2.monospacedDigit().weight(.medium))
-                                                .foregroundStyle(.white).padding(.horizontal, 6).frame(height: 18)
-                                                .background(.black.opacity(0.55), in: Capsule()).padding(5)
-                                        }
-                                    }
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                Text(ep.showTitle.isEmpty ? ep.number : ep.showTitle).font(.footnote.weight(.semibold)).lineLimit(1).foregroundStyle(.primary)
-                            }
-                            .frame(width: 200, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
+                        Button { openVideo(ep.asVideo(seasonID: s.seasonID)) } label: { episodeCard(ep, width: card) }
+                            .buttonStyle(BangumiPressStyle())
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 16 + trailing)
@@ -1145,9 +1677,11 @@ struct BangumiDetailScreen: View {
         }
     }
 
+    private func episodeCard(_ ep: BangumiEpisode, width: CGFloat) -> some View { BangumiEpisodeCard(ep: ep, width: width) }
+
     private func series(_ s: BangumiSeason, trailing: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("系列作品").font(.title3.weight(.bold)).padding(.horizontal, 16)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("系列作品").font(.title2.weight(.bold)).padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(s.seasons) { ref in
@@ -1162,21 +1696,156 @@ struct BangumiDetailScreen: View {
             }
         }
     }
+}
 
-    private func credits(_ s: BangumiSeason) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if !s.actors.isEmpty { block("声优", s.actors) }
-            if !s.staff.isEmpty { block("制作", s.staff) }
+/// 轮播的横向拖动。iOS 18 起 SwiftUI 的 `DragGesture` 会挡住外层滚动（竖着划轮播页面不动），
+/// 改用只在横向为主时才开始的 UIKit 手势。
+private struct BangumiHorizontalPan: ViewModifier {
+    let changed: (CGFloat) -> Void
+    /// 参数是按松手速度预估的最终位移。
+    let ended: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(BangumiPanRecognizer(changed: changed, ended: ended))
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 12)
+                .onChanged { v in
+                    if abs(v.translation.width) > abs(v.translation.height) { changed(v.translation.width) }
+                }
+                .onEnded { ended($0.predictedEndTranslation.width) })
         }
-        .padding(.horizontal, 16)
+    }
+}
+
+@available(iOS 18.0, *)
+private struct BangumiPanRecognizer: UIGestureRecognizerRepresentable {
+    let changed: (CGFloat) -> Void
+    let ended: (CGFloat) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan = gesture as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y)
+        }
     }
 
-    private func block(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title3.weight(.bold))
-            Text(text).font(.footnote).foregroundStyle(.secondary).lineSpacing(3)
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let x = pan.translation(in: pan.view).x
+        switch pan.state {
+        case .changed: changed(x)
+        case .ended: ended(x + pan.velocity(in: pan.view).x * 0.2)
+        case .cancelled, .failed: ended(x)
+        default: break
         }
     }
+}
+
+/// 顶部下拉回弹时把底图向上拉伸，不露出页面底色。
+private struct BangumiStretch<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        GeometryReader { proxy in
+            let pull = max(proxy.frame(in: .global).minY, 0)
+            content.frame(width: proxy.size.width, height: proxy.size.height + pull).offset(y: -pull)
+        }
+    }
+}
+
+/// 详细资料弹层：完整简介、资讯、数据、声优与制作。
+private struct BangumiInfoSheet: View {
+    let season: BangumiSeason
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                Text(season.title).font(.headline).multilineTextAlignment(.center).lineLimit(2)
+                if !season.styles.isEmpty {
+                    Text(season.styles.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 64)
+            .frame(maxWidth: .infinity, minHeight: 72)
+            .overlay(alignment: .trailing) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .modifier(FloatingGlassCircle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+                .padding(.trailing, 16)
+            }
+            .padding(.top, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 30) {
+                    if !season.evaluate.isEmpty { Text(season.evaluate).font(.body).lineSpacing(4) }
+                    group("资讯", [("首播", season.pubTimeShow), ("地区", season.areas.joined(separator: "、")),
+                                   ("状态", season.isFinish ? "已完结，全 \(season.episodes.count) 话" : season.newEpDesc)])
+                    group("数据", [("评分", season.score.map { String(format: "%.1f（%@ 人评分）", $0, Formatters.count(season.ratingCount)) } ?? ""),
+                                   ("播放", Formatters.count(Int(season.views))), ("弹幕", Formatters.count(Int(season.danmakus))),
+                                   ("追番", season.followText.replacingOccurrences(of: "系列追番", with: "").replacingOccurrences(of: "追番", with: ""))])
+                    group("演职员", [("声优", season.actors), ("制作", season.staff)])
+                }
+                .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 40)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ rows: [(String, String)]) -> some View {
+        let rows = rows.filter { !$0.1.isEmpty }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                ForEach(rows, id: \.0) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.0).font(.subheadline.weight(.medium))
+                        Text(row.1).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+}
+
+private struct BangumiSpecTag: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.caption2.weight(.bold))
+            .padding(.horizontal, 5).padding(.vertical, 1.5)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.5), lineWidth: 1))
+    }
+}
+
+private struct BangumiTightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) { configuration.icon.imageScale(.small); configuration.title }
+    }
+}
+
+private extension BangumiSeason {
+    /// 首播年份（`pubTimeShow` 以年份开头）。
+    var year: String {
+        let digits = pubTimeShow.prefix { $0.isNumber }
+        return digits.count == 4 ? String(digits) : ""
+    }
+}
+
+private extension BangumiEpisode {
+    /// 「第 3 话」；番外、OVA 这类非数字编号原样显示。
+    var ordinal: String { Int(number) != nil ? "第 \(number) 话" : (number.isEmpty ? showTitle : number) }
 }
 
 
@@ -1190,6 +1859,7 @@ struct BangumiEpisodeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var group = 0
     @State private var descending = false
+    @State private var detent: PresentationDetent = .medium
 
     private let groupSize = 50
     private var groupCount: Int { max(1, (episodes.count + groupSize - 1) / groupSize) }
@@ -1244,6 +1914,8 @@ struct BangumiEpisodeSheet: View {
                 }
                 .padding(16)
             }
+            // Duo 合上：半高时弹层在右侧系统栏下方，不用让位；全高时系统栏叠在弹层上，保留安全区。
+            .ignoresSafeArea(.container, edges: SafeInsets.hasSideStatusBar && detent == .medium ? .horizontal : [])
             .navigationTitle("全部分集 · \(episodes.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1256,7 +1928,7 @@ struct BangumiEpisodeSheet: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .onAppear {
             if let i = episodes.firstIndex(where: { $0.bvid == currentBVID }) { group = i / groupSize }
         }

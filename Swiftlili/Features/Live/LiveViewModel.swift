@@ -45,8 +45,12 @@ final class LiveViewModel: ObservableObject {
         guard !isLoading, hasMore else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
         let requestedArea = area
+        defer {
+            isLoading = false
+            // 加载期间切了分区：那次切换因为正在加载没有发请求，这里补上，否则新分区会一直空着。
+            if requestedArea != area { Task { await loadMore() } }
+        }
         do {
             let nextPage = page + 1
             let response = try await APIClient.shared.send(
@@ -64,6 +68,7 @@ final class LiveViewModel: ObservableObject {
         } catch is CancellationError {
             // 卡片滚出可视区时任务会被取消，这是预期行为，不当成错误。
         } catch {
+            guard requestedArea == area else { return }
             errorMessage = error.localizedDescription
         }
     }

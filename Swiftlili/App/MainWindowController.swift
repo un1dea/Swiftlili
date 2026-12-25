@@ -9,6 +9,7 @@ extension NSToolbarItem.Identifier {
     static let search = NSToolbarItem.Identifier("swiftlili.search")
     static let account = NSToolbarItem.Identifier("swiftlili.account")
     static let refresh = NSToolbarItem.Identifier("swiftlili.refresh")
+    static let bangumiTabs = NSToolbarItem.Identifier("swiftlili.bangumiTabs")
     static let inspectorTracking = NSToolbarItem.Identifier("swiftlili.inspectorTracking")
     static let inspectorToggle = NSToolbarItem.Identifier("swiftlili.inspectorToggle")
 }
@@ -373,8 +374,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     @objc private func goBack() { appState.goBack() }
 
-    @objc private func closeContent() {
-        PlaybackController.shared.stop()
+    @objc func closeContent() {
+        PlaybackController.shared.close()
         if appState.selection == .video { appState.closeVideoToOrigin() } else { appState.goBack() }
     }
 
@@ -409,6 +410,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         var ids = fixedHead
         ids.append(.back)
         if appState.selection == .video || appState.selection == .liveRoom { ids.append(.close) }
+        if appState.selection == .bangumi { ids.append(.bangumiTabs) }
         if Self.refreshablePages.contains(appState.selection) { ids.append(.refresh) }
         ids.append(.flexibleSpace)
         ids.append(.search)
@@ -424,7 +426,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        fixedHead + [.back, .close, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
+        fixedHead + [.back, .close, .bangumiTabs, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -463,6 +465,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         refresh.isBordered = true; refresh.autovalidates = false
         items[.refresh] = refresh
 
+        // 番剧的分区切换，占标题的位置。
+        let tabs = NSToolbarItem(itemIdentifier: .bangumiTabs)
+        tabs.label = "番剧分区"; tabs.paletteLabel = "番剧分区"
+        tabs.view = ToolbarHostingView(rootView: BangumiTabBar())
+        tabs.visibilityPriority = .high          // 窗口变窄时先压缩搜索框
+        items[.bangumiTabs] = tabs
+
         searchField.placeholderString = "搜索视频 / UP 主"
         searchField.delegate = self
         searchField.target = self
@@ -470,6 +479,10 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         searchField.sendsSearchStringImmediately = false
         searchField.sendsWholeSearchString = true  // 只在按下回车时触发搜索，输入过程中不触发
         searchField.onFocus = { [weak self] in self?.suggestions.present() }
+        searchField.onClear = { [weak self] in
+            self?.appState.searchText = ""
+            self?.suggestions.textChanged()
+        }
         searchItem.searchField = searchField
         searchItem.label = "搜索"; searchItem.paletteLabel = "搜索"
         if #available(macOS 13.0, *) { searchItem.preferredWidthForSearchField = 300 }
@@ -529,6 +542,11 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         let page = appState.selection
         let title = appState.titleOverride ?? page.title
         if window.title != title { window.title = title }
+
+        // 番剧首页标题的位置放分区切换，详情页的主视觉顶到窗口上沿、标题压在画面上读不清；侧栏已经标明位置。
+        // 视频页和直播间的画面下面就有标题，工具栏不重复。
+        let hidesTitle = [.bangumiDetail, .bangumi, .video, .liveRoom].contains(page)
+        if window.titleVisibility != (hidesTitle ? .hidden : .visible) { window.titleVisibility = hidesTitle ? .hidden : .visible }
 
         // 增减页面专属的工具栏项（NSToolbarItem.isHidden 需要 macOS 15，所以用 insert/remove）。
         syncToolbarItems()
@@ -768,4 +786,10 @@ final class MainSplitViewController: NSSplitViewController {
         super.splitViewDidResizeSubviews(notification)
         onDidResize?()
     }
+}
+
+/// 工具栏里的 SwiftUI 控件：按住拖动是在操作控件，不是拖窗口；也不按标题栏的安全区内缩。
+private final class ToolbarHostingView<Content: View>: NSHostingView<Content> {
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
 }

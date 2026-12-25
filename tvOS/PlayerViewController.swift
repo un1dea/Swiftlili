@@ -163,7 +163,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 }
                 load(page: index, resumeAt: start)
             } catch {
-                fail(error)
+                fail(await BangumiRegion.explain(error, bvid: video.bvid, seasonID: season?.seasonID))
             }
         }
     }
@@ -225,6 +225,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                     .sink { [weak self] _ in MainActor.assumeIsolated { self?.playNext(after: current) } }
                 player?.replaceCurrentItem(with: item)
                 selectDefaultSubtitle(in: item, subtitles: subtitles)
+                addChapterMarkers(to: item, aid: detail.aid, bvid: video.bvid, cid: cid)
                 if let resumeAt, exact ? resumeAt > 0 : resumeAt > 5 && resumeAt < Double(detail.pages[index].duration) - 5 {
                     await item.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
@@ -253,6 +254,43 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
             catch { lastError = error }
         }
         throw lastError
+    }
+
+    /// 章节交给系统播放器：进度条上的分段标记和「章节」面板都是它自带的。先放标题，缩略图下完再换上。
+    private func addChapterMarkers(to item: AVPlayerItem, aid: Int64, bvid: String, cid: Int64) {
+        Task { @MainActor [weak item] in
+            let chapters = await ChapterService.load(aid: aid, bvid: bvid, cid: cid)
+            guard !chapters.isEmpty else { return }
+            item?.navigationMarkerGroups = [Self.markerGroup(chapters, artwork: [:])]
+            var artwork: [Double: Data] = [:]
+            await withTaskGroup(of: (Double, Data?).self) { group in
+                for chapter in chapters {
+                    guard let url = chapter.imageURL else { continue }
+                    group.addTask { (chapter.start, try? await URLSession.shared.data(from: url).0) }
+                }
+                for await (start, data) in group { artwork[start] = data }
+            }
+            guard !artwork.isEmpty else { return }
+            item?.navigationMarkerGroups = [Self.markerGroup(chapters, artwork: artwork)]
+        }
+    }
+
+    private static func markerGroup(_ chapters: [VideoChapter], artwork: [Double: Data]) -> AVNavigationMarkersGroup {
+        func metadata(_ identifier: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol) -> AVMutableMetadataItem {
+            let item = AVMutableMetadataItem()
+            item.identifier = identifier
+            item.value = value
+            item.extendedLanguageTag = "und"
+            return item
+        }
+        let groups = chapters.map { chapter in
+            var items = [metadata(.commonIdentifierTitle, chapter.title as NSString)]
+            if let data = artwork[chapter.start] { items.append(metadata(.commonIdentifierArtwork, data as NSData)) }
+            return AVTimedMetadataGroup(items: items, timeRange: CMTimeRange(
+                start: CMTime(seconds: chapter.start, preferredTimescale: 600),
+                end: CMTime(seconds: chapter.end, preferredTimescale: 600)))
+        }
+        return AVNavigationMarkersGroup(title: nil, timedNavigationMarkers: groups)
     }
 
     /// 默认关闭字幕；有非 AI 的中文字幕时自动打开它。
@@ -447,6 +485,11 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     private func fail(_ error: Error) {
         spinner.stopAnimating()
         guard presentedViewController == nil else { return }
+        if APIError.isRegionLocked(error) {
+            let alert = UIAlertController(title: "无法播放", message: error.localizedDescription, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "返回", style: .cancel) { [weak self] _ in self?.dismiss(animated: true) })
+            return present(alert, animated: true)
+        }
         // 无权观看会员集时服务端只回「啥都木有」这类文案，按分集角标说明原因。
         let isMemberOnly = season?.episodes.first { $0.bvid == video.bvid }?.badge.contains("会员") == true
         let message = isMemberOnly

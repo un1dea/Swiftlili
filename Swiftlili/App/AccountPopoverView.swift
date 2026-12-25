@@ -22,9 +22,9 @@ struct AccountPopoverView: View {
                         if user.isVIP {
                             Text("大")
                                 .font(.system(size: 10, weight: .heavy))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.glassOnHighlight)
                                 .frame(width: 18, height: 18)
-                                .background(Circle().fill(AppTheme.accent))
+                                .background(Circle().fill(Color.glassHighlight))
                                 .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
                                 .offset(x: 2, y: 2)
                                 .accessibilityHidden(true)
@@ -33,24 +33,24 @@ struct AccountPopoverView: View {
                 VStack(spacing: 2) {
                     Text(user.name)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(user.isVIP ? AppTheme.accent : Color.primary)
+                        .foregroundStyle(user.isVIP ? Color.glassHighlightText : Color.glassPrimary)
                         .lineLimit(1)
                     Text("UID \(String(user.id))")
-                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color.glassSecondary)
                         .textSelection(.enabled)
                 }
                 HStack(spacing: 8) {
                     if user.isVIP {
                         Text(user.vipTitle)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.glassOnHighlight)
                             .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(Capsule().fill(AppTheme.accent))
+                            .background(Capsule().fill(Color.glassHighlight))
                     }
                     if let level = nav?.levelInfo?.currentLevel {
                         Text("LV\(level)")
                             .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.glassOnHighlight)
                             .padding(.horizontal, 5).padding(.vertical, 2)
                             .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Color(red: 0.95, green: 0.25, blue: 0.2)))
@@ -75,12 +75,13 @@ struct AccountPopoverView: View {
             Divider()
 
             VStack(spacing: 0) {
-                ActionRow(title: "编辑资料…", symbol: "square.and.pencil", action: editProfile)
-                ActionRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.right", action: logOut)
+                ActionRow(title: "编辑资料…", icon: "AccountEdit", action: editProfile)
+                ActionRow(title: "退出登录", icon: "AccountLogout", action: logOut)
             }
             .padding(6)
         }
         .frame(width: 260)
+        .glassPopover()
         .task {
             async let navResponse = try? APIClient.shared.send(CurrentUserEndpoint())
             async let statResponse = try? APIClient.shared.send(NavStatEndpoint())
@@ -91,7 +92,7 @@ struct AccountPopoverView: View {
 
     private func wallet(_ title: String, _ value: Double?) -> some View {
         HStack(spacing: 4) {
-            Text(title).foregroundStyle(.secondary)
+            Text(title).foregroundStyle(Color.glassSecondary)
             Text(value.map { $0.formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) } ?? "—")
                 .monospacedDigit()
         }
@@ -110,12 +111,12 @@ private struct CountButton: View {
             VStack(spacing: 2) {
                 Text(value.map { $0 >= 10_000 ? String(format: "%.1f万", Double($0) / 10_000) : String($0) } ?? "—")
                     .font(.system(size: 16, weight: .semibold).monospacedDigit())
-                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 11)).foregroundStyle(Color.glassSecondary)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(hovering ? 0.08 : 0)))
+                .fill(hovering ? Color.glassHover : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -126,22 +127,23 @@ private struct CountButton: View {
 
 private struct ActionRow: View {
     let title: String
-    let symbol: String
+    let icon: String
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).frame(width: 16)
+                // 自绘图标：同一网格、同样的外框和线宽，上下两行严格对齐（系统符号各自大小不一）。
+                Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 18, height: 18)
                 Text(title)
                 Spacer(minLength: 0)
             }
             .font(.system(size: 13))
             .padding(.horizontal, 8).frame(height: 28)
-            .foregroundStyle(hovering ? Color.white : Color.primary)
+            .foregroundStyle(hovering ? Color.glassOnHighlight : Color.glassPrimary)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(hovering ? Color.accentColor : Color.clear))
+                .fill(hovering ? Color.glassHighlight : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

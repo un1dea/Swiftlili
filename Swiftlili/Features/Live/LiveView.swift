@@ -64,37 +64,18 @@ struct LiveView: View {
 
     // MARK: 分区
 
-    /// 一级分区切换。选中态用系统强调色；选中底色在各项之间滑动（和个人中心的分段控件同一种弹簧）。
-    @Namespace private var areaNS
+    private func select(_ area: LiveParentArea) {
+        Task { await model.select(area) }
+    }
+
+    /// 一级分区切换。窗口太窄放不下时横向滚动。
     private var areaPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(LiveParentArea.all) { area in
-                    let isSelected = model.area == area
-                    Button { Task { await model.select(area) } } label: {
-                        Text(area.title)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.secondary)
-                            .padding(.horizontal, 14)
-                            .frame(height: 28)
-                            .background {
-                                if isSelected {
-                                    Capsule().fill(Color.accentColor)
-                                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                                        .matchedGeometryEffect(id: "area-pill", in: areaNS)
-                                }
-                            }
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(Color.primary.opacity(0.06), in: Capsule())
-            .animation(.interpolatingSpring(stiffness: 420, damping: 30), value: model.area)
-            .padding(.horizontal, VideoGridMetrics.horizontalInset)
-            .padding(.top, 6)
+            FullWidthSegmented(options: LiveParentArea.all.map { ($0.title, $0) },
+                               selection: Binding(get: { model.area }, set: { select($0) }),
+                               fitsContent: true)
+                .padding(.horizontal, VideoGridMetrics.horizontalInset)
+                .padding(.top, 6)
         }
         .frame(height: 44)
     }

@@ -190,7 +190,7 @@ private final class MobileLibraryModel: ObservableObject {
                     throw APIError.server(code: resp.code, message: resp.message)
                 }
                 watchLaterVideos = data.list.map { item in
-                    Video(
+                    var video = Video(
                         id: item.bvid,
                         title: item.title,
                         creator: item.owner.name,
@@ -202,6 +202,8 @@ private final class MobileLibraryModel: ObservableObject {
                         danmaku: item.stat.danmaku,
                         comments: item.stat.reply
                     )
+                    video.aspect = item.dimension?.aspect
+                    return video
                 }
                 hasMoreTabs[.watchLater] = false
             case .favorites:

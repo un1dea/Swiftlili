@@ -101,11 +101,23 @@ final class DanmakuCanvasView: UIView {
         if bounds.size != lastSize { lastSize = bounds.size; needsReset = true }
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if safeTop() != topReserve { needsReset = true }
+    }
+
     // MARK: 排版参数
 
+    /// 顶部让出的高度：竖着全屏时画布顶到屏幕上沿，弹幕从灵动岛 / 刘海下面开始排。
+    private var topReserve: CGFloat = 0
+    /// 画布压在顶部安全区里的那一段；内联播放时画布本来就在安全区下面，算出来是 0。
+    private func safeTop() -> CGFloat {
+        guard let window, bounds.height > bounds.width else { return 0 }
+        return max(0, window.safeAreaInsets.top - convert(bounds, to: window).minY)
+    }
     private var fontSize: CGFloat { max(12, min(26, bounds.height * 0.075)) * CGFloat(fontScale) }
     private var lineHeight: CGFloat { ceil(fontSize * 1.4) }
-    private var scrollTrackCount: Int { max(1, Int(bounds.height * 0.82 * CGFloat(areaFraction) / lineHeight)) }
+    private var scrollTrackCount: Int { max(1, Int((bounds.height - topReserve) * 0.82 * CGFloat(areaFraction) / lineHeight)) }
     private var fixedTrackCount: Int { max(1, Int(bounds.height * 0.25 / lineHeight)) }
 
     // MARK: 每一帧
@@ -153,6 +165,7 @@ final class DanmakuCanvasView: UIView {
 
     private func rebuild(at now: Double) {
         needsReset = false
+        topReserve = safeTop()
         likeSyncedFrom = -1e9
         shown = DanmakuMarks.merged(messages, cid: cid)
         closeBubble()
@@ -214,7 +227,7 @@ final class DanmakuCanvasView: UIView {
 
     private func trackY(_ kind: Kind, _ track: Int) -> CGFloat {
         switch kind {
-        case .scroll, .top: return 4 + CGFloat(track) * lineHeight
+        case .scroll, .top: return topReserve + 4 + CGFloat(track) * lineHeight
         case .bottom: return bounds.height - 4 - lineHeight * CGFloat(track + 1) - bounds.height * 0.06
         }
     }

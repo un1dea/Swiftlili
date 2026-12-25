@@ -732,34 +732,25 @@ struct SearchScreen: View {
     }
 
     private var userResultsScroll: some View {
-        let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
-        return ScrollView {
-            Color.clear.frame(height: (isPad ? 52 : 92) + SafeInsets.top)
-            if model.isLoadingUsers && model.users.isEmpty {
-                UserRowsSkeleton().padding(.top, 14)
-            } else if let error = model.userError, model.users.isEmpty {
-                errorView(error) { Task { await model.retry(scope: .user) } }
-            } else if model.hasLoadedUsers, model.users.isEmpty {
-                emptyResultView("没有找到与「\(model.activeQuery)」相关的 UP 主")
-            } else {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(model.users) { user in
-                        SearchUserCard(user: user)
-                            .onAppear {
-                                if user.id == model.users.last?.id {
-                                    Task { await model.loadMoreUsersIfNeeded() }
-                                }
-                            }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                loadMoreFooter(isLoadingMore: model.isLoadingMoreUsers, hasMore: model.hasMoreUsers)
-            }
-            Color.clear.frame(height: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20)
+        RowCollection(items: model.users, minColumnWidth: 300, margin: 14, rowSpacing: 12,
+                      contentTop: (isPad ? 52 : 92) + SafeInsets.top + 8,
+                      bottomInset: UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20,
+                      footer: userFooter,
+                      onNearEnd: { Task { await model.loadMoreUsersIfNeeded() } }) { user in
+            SearchUserCard(user: user)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .onTapGesture { isFocused = false; dismissKeyboard() }
+        .ignoresSafeArea(edges: .vertical)
+        .simultaneousGesture(TapGesture().onEnded { isFocused = false; dismissKeyboard() })
+    }
+
+    private var userFooter: AnyView {
+        if !model.users.isEmpty {
+            return AnyView(loadMoreFooter(isLoadingMore: model.isLoadingMoreUsers, hasMore: model.hasMoreUsers).padding(.top, 8))
+        }
+        if model.isLoadingUsers { return AnyView(UserRowsSkeleton().padding(.top, 6)) }
+        if let error = model.userError { return AnyView(errorView(error) { Task { await model.retry(scope: .user) } }) }
+        if model.hasLoadedUsers { return AnyView(emptyResultView("没有找到与「\(model.activeQuery)」相关的 UP 主")) }
+        return AnyView(EmptyView())
     }
 
     private func errorView(_ message: String, retry: @escaping () -> Void) -> some View {

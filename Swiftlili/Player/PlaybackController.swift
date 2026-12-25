@@ -34,6 +34,14 @@ final class PlaybackController: NSObject, ObservableObject {
 
     @Published private(set) var isPlaying = false { didSet { systemNowPlaying.update() } }
     @Published private(set) var hasStartedPlayback = false
+    /// 起播前铺在播放区的封面。
+    /// 当前分集的章节，没有则为空。
+    @Published private(set) var chapters: [VideoChapter] = []
+    /// 这一集的评分 / 投票互动。
+    @Published var commands: [CommandDanmaku] = []
+    @Published var loadingCover: URL?
+    /// 点播视频的显示宽高比：视频页按它定播放区高度。未知为 nil（按 16:9）。
+    @Published var videoAspect: CGFloat?
     /// 外挂字幕轨（系统 AVMediaSelection 提供；没有外挂字幕就是空，菜单里不显示）。`(id, 名称)`。
     @Published private(set) var subtitleOptions: [(id: Int, name: String)] = []
     /// 当前选中的字幕轨；`nil` = 关闭（默认）。
@@ -224,7 +232,16 @@ final class PlaybackController: NSObject, ObservableObject {
             clock.bufferedSeconds = end
         }
         Self.core.onTimeChange = { [weak self] time, total in
-            MainActor.assumeIsolated { self?.applyProgress(time: time, duration: total) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // 以解码出来的实际尺寸为准（接口里的尺寸偶尔缺失或不准）。
+                let size = Self.core.videoSize
+                if !self.isLive, size.width > 0, size.height > 0,
+                   abs(size.width / size.height - (self.videoAspect ?? 0)) > 0.01 {
+                    self.videoAspect = size.width / size.height
+                }
+                self.applyProgress(time: time, duration: total)
+            }
         }
         Self.core.onSubtitleOptions = { [weak self] options, selected in
             MainActor.assumeIsolated {
@@ -250,6 +267,7 @@ final class PlaybackController: NSObject, ObservableObject {
               startTime: Double? = nil) async -> Bool {
         guard let firstVideo = videoURLs.first, let firstAudio = audioURLs.first else { return false }
         systemNowPlaying.configure(title: title, artist: artist, artworkURL: artworkURL, isLive: false)
+        let session = closeCount
         let attempts = max(videoURLs.count, audioURLs.count)
         for index in 0..<max(1, attempts) {
             let video = videoURLs[min(index, videoURLs.count - 1)]
@@ -257,8 +275,11 @@ final class PlaybackController: NSObject, ObservableObject {
             load(videoURL: video, audioURL: audio, bvid: bvid, title: title,
                  aid: aid, cid: cid, duration: duration, autoplay: autoplay,
                  startTime: startTime, isRetry: index > 0)
+            let generation = loadGeneration
             // load() 是异步的，等核心回执（成功 / 失败 / 超时）。
             let succeeded = await Self.core.awaitCurrentLoad()
+            // 等的时候用户关掉了，或已经换成别的视频：不再试下一个节点。
+            guard closeCount == session, loadGeneration == generation else { return false }
             if succeeded {
                 if index > 0 { PlayerLog.write("[retry] 第 \(index + 1) 个节点装载成功") }
                 return true
@@ -298,6 +319,8 @@ final class PlaybackController: NSObject, ObservableObject {
 
         // 外挂字幕：这里就开始取（和取分片索引并行），桥生成播放列表时再用；失败 / 超时都当没有字幕。
         Self.core.setSubtitleSource(Task { await SubtitleService.load(aid: aid, bvid: bvid, cid: cid) })
+        loadChapters(aid: aid, bvid: bvid, cid: cid)
+        loadCommands(aid: aid, cid: cid)
         // 音频是独立的一条流，必须在文件加载完成后挂（`audio-add`）。
         // 早于 FILE_LOADED 调用会回 "error running command"。
         Self.core.setAudioURL(audioURL.absoluteString)
@@ -311,12 +334,39 @@ final class PlaybackController: NSObject, ObservableObject {
         report(playedTime: 0)
     }
 
+    private func loadCommands(aid: Int64, cid: Int64) {
+        commands = []
+        Task { [weak self] in
+            let loaded = await CommandDanmakuService.load(aid: aid, cid: cid)
+            guard let self, self.cid == cid, !self.isLive else { return }
+            self.commands = loaded
+        }
+    }
+
+    /// 提交评分 / 投票，成功后就地更新卡片。
+    func submitCommand(_ item: CommandDanmaku, value: Int) async throws {
+        guard let aid, let cid else { return }
+        try await CommandDanmakuService.submit(item, value: value, aid: aid, cid: cid, progress: clock.timeSeconds)
+        guard let index = commands.firstIndex(where: { $0.id == item.id }) else { return }
+        commands[index].apply(value)
+    }
+
+    private func loadChapters(aid: Int64, bvid: String, cid: Int64) {
+        chapters = []
+        Task { [weak self] in
+            let loaded = await ChapterService.load(aid: aid, bvid: bvid, cid: cid)
+            guard let self, self.cid == cid, !self.isLive else { return }
+            self.chapters = loaded
+        }
+    }
+
     /// 装载一条直播流。`urls` 是按优先级排好的候选地址，前面的失败就换下一个。
     ///
     /// 与点播的区别：没有独立音轨、没有起播位置、不存进度、不上报历史；
     /// 用 `bvid = "live:<房间号>"` 占位，让"页面里有没有播放器"这类判断照常工作。
     @discardableResult
     func loadLive(urls: [URL], roomID: Int64, title: String, artist: String, artworkURL: URL?, autoplay: Bool = true) async -> Bool {
+        chapters = []
         guard !urls.isEmpty else {
             errorMessage = "没有可用的直播流"
             return false
@@ -324,6 +374,7 @@ final class PlaybackController: NSObject, ObservableObject {
         // 先收尾上一条点播的进度（此时 isLive 还是 false，才会真的保存）。
         reportProgress()
         isLive = true
+        videoAspect = nil
         errorMessage = nil
         hasReachedEnd = false
         bvid = "live:\(roomID)"
@@ -343,12 +394,15 @@ final class PlaybackController: NSObject, ObservableObject {
         // 直播不要倍速，免得上一个视频的倍速带进来。
         setRate(1)
 
+        let session = closeCount, generation = loadGeneration
         for (index, url) in urls.enumerated() {
             Self.core.load(url: url.absoluteString, startTime: nil, autoplay: autoplay,
                            httpHeaders: Self.streamHeaders())
             Self.core.setPaused(!autoplay)
             isPlaying = autoplay
-            if await Self.core.awaitCurrentLoad() {
+            let succeeded = await Self.core.awaitCurrentLoad()
+            guard closeCount == session, loadGeneration == generation else { return false }
+            if succeeded {
                 if index > 0 { PlayerLog.write("[live] 第 \(index + 1) 个候选地址装载成功") }
                 return true
             }
@@ -374,6 +428,15 @@ final class PlaybackController: NSObject, ObservableObject {
         let after = Self.core.isPaused
         PlayerLog.write("[toggle] 点击播放/暂停：before=\(before) after=\(after)")
         isPlaying = !after
+    }
+
+    /// 用户关闭的次数。页面开始加载时记下它，加载途中发现变了就不再把视频交给播放器，否则会变成小窗继续播。
+    private(set) var closeCount = 0
+
+    /// 用户点叉号关闭：停止播放，还在加载的也作废。
+    func close() {
+        closeCount += 1
+        stop()
     }
 
     func stop() {

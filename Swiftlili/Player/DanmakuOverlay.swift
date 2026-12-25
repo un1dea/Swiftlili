@@ -37,6 +37,8 @@ final class DanmakuFilterCache {
 struct DanmakuOverlay: View {
     let messages: [DanmakuMessage]
     @ObservedObject var controller: PlaybackController
+    /// 控制栏露出时的高度，简洁弹幕据此上移让开。
+    var bottomInset: CGFloat = 0
     @EnvironmentObject private var settings: SettingsStore
 
     /// 过滤结果的缓存。过滤要逐条判断屏蔽词、类型、权重，还要做密度抽稀，弹幕多的视频有几千到几万条；
@@ -78,7 +80,8 @@ struct DanmakuOverlay: View {
             SimpleDanmaku(
                 messages: filtered,
                 controller: controller,
-                settings: settings
+                settings: settings,
+                bottomInset: bottomInset
             )
             .allowsHitTesting(false)
             .accessibilityHidden(true)

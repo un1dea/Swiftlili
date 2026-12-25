@@ -32,12 +32,14 @@ final class LiveRoomViewModel: ObservableObject {
     func load() async {
         isLoading = true
         errorMessage = nil
+        let session = controller.closeCount
         defer { isLoading = false }
         do {
             let infoResponse = try await APIClient.shared.send(LiveRoomInfoEndpoint(roomID: roomID))
             guard infoResponse.code == 0, let info = infoResponse.data else {
                 throw APIError.server(code: infoResponse.code, message: infoResponse.message)
             }
+            guard controller.closeCount == session else { return }
             self.info = info
             LiveRoomEntryEndpoint.reportEntry(roomID: roomID)
 
@@ -74,12 +76,14 @@ final class LiveRoomViewModel: ObservableObject {
     private func startStream(title: String) async {
         guard !isLoadingStream else { return }
         isLoadingStream = true
+        let session = controller.closeCount
         defer { isLoadingStream = false }
         do {
             let response = try await APIClient.shared.send(LivePlayInfoEndpoint(roomID: roomID, qn: desiredQN))
             guard response.code == 0, let payload = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
+            guard controller.closeCount == session else { return }
             let playInfo = payload.makePlayInfo()
             guard playInfo.isLive, !playInfo.candidateURLs.isEmpty else {
                 errorMessage = "主播暂时没有可用的直播流"

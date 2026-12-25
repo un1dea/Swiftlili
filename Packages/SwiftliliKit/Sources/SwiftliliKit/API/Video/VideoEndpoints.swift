@@ -192,7 +192,15 @@ public struct VideoRelationPayload: Decodable, Sendable {
 
 public struct VideoDetailPayload: Decodable, Sendable {
     public struct Owner: Decodable, Sendable { public let mid: Int64; public let name: String; public let face: String }
-    public struct Page: Decodable, Sendable { public let cid: Int64; public let page: Int; public let part: String; public let duration: Int }
+    public struct Dimension: Decodable, Sendable {
+        public let width: Int; public let height: Int; public let rotate: Int?
+        /// 显示宽高比（`rotate` 为 1 时宽高对调）。
+        public var aspect: Double? {
+            guard width > 0, height > 0 else { return nil }
+            return rotate == 1 ? Double(height) / Double(width) : Double(width) / Double(height)
+        }
+    }
+    public struct Page: Decodable, Sendable { public let cid: Int64; public let page: Int; public let part: String; public let duration: Int; public var dimension: Dimension? = nil }
     public struct Stat: Decodable, Sendable { public let view: Int; public let danmaku: Int; public let reply: Int; public let favorite: Int; public let coin: Int; public let share: Int; public let like: Int }
     public let bvid: String
     public let aid: Int64

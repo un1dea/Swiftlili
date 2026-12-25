@@ -43,7 +43,7 @@ struct MobileSettingsScreen: View {
 
                 Section {
                     Toggle("微光效果", isOn: $settings.ambientGlow)
-                } footer: { Text("让画面的光色晕染到视频上下方。关闭后不再取色，更省电。HDR 和杜比视界视频本身不显示微光。") }
+                } footer: { Text("让画面的光色晕染到视频上下方。关闭后不再取色，更省电。竖屏、HDR 和杜比视界视频不显示微光。") }
 
                 Section {
                     Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)

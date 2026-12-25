@@ -226,9 +226,12 @@ public struct LivePlayInfoPayload: Decodable, Sendable {
     public let roomID: Int64
     public let liveStatus: Int
     public let playurlInfo: PlayurlInfo?
+    /// 竖屏直播（主播竖着推流）。
+    public let isPortrait: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case roomID = "room_id", liveStatus = "live_status", playurlInfo = "playurl_info"
+        case isPortrait = "is_portrait"
     }
 
     /// 整理成播放器能用的结构。**只取 AVC（H.264）**：HEVC 在部分机器上硬解不稳，

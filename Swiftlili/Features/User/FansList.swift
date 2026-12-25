@@ -151,8 +151,8 @@ private final class FanRowView: NSView {
     private let avatar = NSView()
     private let name = NSTextField(labelWithString: "")
     private let sign = NSTextField(labelWithString: "")
-    private let followButton = NSButton()
-    private let followedMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let followButton = PillNSButton(title: "回关")
+    private let followedMenu = PillNSButton(title: "已互粉")
     private var avatarURL: URL?
     private var imageTask: Task<Void, Never>?
     private var isVIP = false
@@ -173,14 +173,11 @@ private final class FanRowView: NSView {
         sign.font = .systemFont(ofSize: 11)
         sign.textColor = .secondaryLabelColor
         for label in [name, sign] { label.lineBreakMode = .byTruncatingTail }
-        followButton.title = "回关"
-        followButton.bezelStyle = .rounded
         followButton.target = self
         followButton.action = #selector(follow)
-        followedMenu.addItem(withTitle: "已互粉")
-        followedMenu.addItem(withTitle: "取消关注")
-        followedMenu.lastItem?.target = self
-        followedMenu.lastItem?.action = #selector(unfollow)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "取消关注", action: #selector(unfollow), keyEquivalent: "").target = self
+        followedMenu.pullDownMenu = menu
         [avatar, name, sign, followButton, followedMenu].forEach(addSubview)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }

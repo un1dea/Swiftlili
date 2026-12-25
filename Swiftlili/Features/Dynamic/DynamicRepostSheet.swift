@@ -34,6 +34,7 @@ struct DynamicRepostSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @FocusState private var focused: Bool
+    @State private var editorHasText = false
 
     private var summary: String {
         let body = item.modules.moduleDynamic
@@ -51,7 +52,7 @@ struct DynamicRepostSheet: View {
                     .scrollContentBackgroundHidden()
                     .focused($focused)
                     .accessibilityLabel("转发附言")
-                if text.isEmpty {
+                if text.isEmpty, !editorHasText {
                     // 与 TextEditor 内部文字起点对齐。
                     Text("说点什么…（可留空）")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
@@ -61,6 +62,7 @@ struct DynamicRepostSheet: View {
             }
             .padding(8)
             .frame(height: 96)
+            .background(EditorTextMonitor(isActive: focused, hasText: $editorHasText))
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
@@ -83,11 +85,11 @@ struct DynamicRepostSheet: View {
             HStack(spacing: 8) {
                 Spacer()
                 if isSubmitting { ProgressView().controlSize(.small) }
-                Button("取消", role: .cancel) { dismiss() }
+                Button("取消", role: .cancel) { dismiss() }.buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button("转发", action: submit)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pillProminent)
                     .help("转发（⌘↩）")
                     .disabled(isSubmitting)
             }

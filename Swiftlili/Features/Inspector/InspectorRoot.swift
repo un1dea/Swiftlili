@@ -113,6 +113,10 @@ private struct VideoInspector: View {
             GeometryReader { proxy in
                 CommentsView(subject: .video(aid: detail.aid), paneWidth: proxy.size.width, embeddedInCard: false)
             }
+        } else if model.errorMessage != nil {
+            // 视频没打开，不会再有评论，别一直停在骨架屏。
+            Text("视频无法打开，暂无评论").font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             CommentsSkeleton()
         }
@@ -166,51 +170,18 @@ private struct EpisodesList: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(playlist.entries) { entry in
-                            row(entry, isCurrent: entry.bvid == model.bvid && entry.cid == model.currentPartCID)
-                                .id(entry.id)
-                        }
-                    }
-                }
-                .onAppear {
-                    if let current = playlist.entries.first(where: { $0.bvid == model.bvid && $0.cid == model.currentPartCID }) {
-                        proxy.scrollTo(current.id, anchor: .center)
-                    }
-                }
-            }
+            RowList<EpisodeRowView>(
+                items: playlist.entries.map {
+                    EpisodeRow(entry: $0, isCurrent: $0.bvid == model.bvid && $0.cid == model.currentPartCID)
+                },
+                // 打开时把正在播的那一集滚到中间。
+                initialID: playlist.entries.first { $0.bvid == model.bvid && $0.cid == model.currentPartCID }?.id,
+                onSelect: { row in
+                    guard !row.isCurrent else { return }
+                    // 用户主动点某一集：算一次明确的跳转，记进导航历史（与自动连播不同）。
+                    appState.openVideo(row.entry.bvid, cid: row.entry.cid)
+                })
         }
-    }
-
-    private func row(_ entry: PlaylistEntry, isCurrent: Bool) -> some View {
-        Button {
-            guard !isCurrent else { return }
-            // 用户主动点某一集：算一次明确的跳转，记进导航历史（与自动连播不同）。
-            appState.openVideo(entry.bvid, cid: entry.cid)
-        } label: {
-            HStack(spacing: 10) {
-                Text("\(entry.index)")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
-                    .frame(width: 26, alignment: .trailing)
-                Text(entry.title)
-                    .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.accentColor : .primary)
-                    .lineLimit(2).multilineTextAlignment(.leading)
-                Spacer(minLength: 8)
-                if entry.duration > 0 {
-                    Text(Formatters.duration(entry.duration))
-                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(isCurrent ? Color.accentColor.opacity(0.10) : .clear)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }
 

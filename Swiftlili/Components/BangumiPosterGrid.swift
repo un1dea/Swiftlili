@@ -14,6 +14,7 @@ struct BangumiPosterGrid: NSViewRepresentable {
     var header: AnyView?
     var onNearEnd: (() -> Void)?
     var onOpen: (BangumiCard) -> Void
+    var onScrolled: ((Bool) -> Void)?
 
     static let skeletonPrefix = "__skeleton-"
 
@@ -25,11 +26,13 @@ struct BangumiPosterGrid: NSViewRepresentable {
         container.addSubview(coordinator.scrollView)
         coordinator.scrollView.frame = container.bounds
         coordinator.scrollView.autoresizingMask = [.width, .height]
+        coordinator.scrollView.onScrolled = onScrolled
         coordinator.update(self)
         return container
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.scrollView.onScrolled = onScrolled
         context.coordinator.update(self)
     }
 
@@ -316,8 +319,11 @@ final class BangumiPosterItem: NSCollectionViewItem {
 final class BangumiPosterCardView: NSView {
     private let poster = CALayer()
     private let imageLayer = CALayer()
-    private let scrim = CAGradientLayer()
-    private let badgeBackground = CALayer()
+    private let scrim = CoverScrimLayer(radius: BangumiPosterCardView.radius)
+    private let edge = CALayer()
+    private let restShadow = CoverShadowLayer(radius: BangumiPosterCardView.radius)
+    /// 「会员」类角标是粉色；其它（独家、出品等）取海报自己的深色。
+    private let badgeBackground = CoverTagLayer()
     private let badgeText = CATextLayer()
     private let rankText = CATextLayer()
     private let scoreText = CATextLayer()
@@ -332,6 +338,7 @@ final class BangumiPosterCardView: NSView {
     private var isSkeleton = false
     private var showsScrim = false
     private var badge = ""
+    private var luma: ImageLuma?
     private(set) var isHovered = false
 
     private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -354,26 +361,24 @@ final class BangumiPosterCardView: NSView {
 
         hoverShadow.shadowColor = NSColor.black.cgColor
         hoverShadow.shadowOpacity = 0
-        hoverShadow.shadowRadius = 14
-        hoverShadow.shadowOffset = CGSize(width: 0, height: 8)
+        hoverShadow.shadowRadius = 10
+        hoverShadow.shadowOffset = CGSize(width: 0, height: 6)
         hoverShadow.actions = noImplicitActions
         layer?.addSublayer(hoverShadow)
 
-        poster.masksToBounds = true
-        poster.cornerRadius = Self.radius
-        poster.cornerCurve = .continuous
-        poster.borderWidth = 0.5
+        layer?.addSublayer(restShadow)
+
+        // 圆角落在图片自己身上，不让容器裁切：带子图层的裁切每帧都要离屏绘制。
+        for l in [imageLayer, edge] { l.cornerRadius = Self.radius; l.cornerCurve = .continuous }
+        edge.borderWidth = 0.5
+        edge.actions = noImplicitActions
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         poster.addSublayer(imageLayer)
-        scrim.colors = [NSColor.clear.cgColor, NSColor.black.withAlphaComponent(0.55).cgColor]
-        scrim.startPoint = CGPoint(x: 0.5, y: 0); scrim.endPoint = CGPoint(x: 0.5, y: 1)
-        scrim.actions = noImplicitActions
         poster.addSublayer(scrim)
+        poster.addSublayer(edge)
         layer?.addSublayer(poster)
 
-        badgeBackground.cornerRadius = 9
-        badgeBackground.cornerCurve = .continuous
         for (t, font) in [(badgeText, Self.badgeFont), (rankText, Self.rankFont), (scoreText, Self.scoreFont),
                           (titleLayer, Self.titleFont), (subtitleLayer, Self.subtitleFont)] {
             t.font = font; t.fontSize = font.pointSize
@@ -381,11 +386,11 @@ final class BangumiPosterCardView: NSView {
             t.allowsFontSubpixelQuantization = true
             t.actions = noImplicitActions
         }
-        for t in [badgeText, rankText, scoreText] { t.foregroundColor = NSColor.white.cgColor }
+        for t in [badgeText, rankText, scoreText] { t.foregroundColor = NSColor.white.cgColor }      // 直接写在海报上
         scoreText.alignmentMode = .right
         for l in [badgeBackground, badgeText, rankText, scoreText, titleLayer, subtitleLayer] { layer?.addSublayer(l) }
         for bar in skeletonBars { bar.cornerRadius = 4; bar.isHidden = true; bar.actions = noImplicitActions; layer?.addSublayer(bar) }
-        for l in [badgeBackground, poster, scrim] { l.actions = noImplicitActions }
+        poster.actions = noImplicitActions
         updateColors()
     }
 
@@ -406,7 +411,7 @@ final class BangumiPosterCardView: NSView {
         badge = card.badge
 
         let cached = card.cover.flatMap { ImageRepository.shared.cachedImage(for: $0, maximumPixelSize: 480) }
-        setImage(cached?.cgImage(forProposedRect: nil, context: nil, hints: nil), animated: false)
+        setImage(cached, animated: false)
         if cached == nil, card.cover != nil { startPulse() } else { stopPulse() }
 
         CATransaction.begin()
@@ -416,10 +421,10 @@ final class BangumiPosterCardView: NSView {
         scoreText.string = score
         rankText.string = rank.map(String.init)
         badgeText.string = badge
-        badgeBackground.backgroundColor = (badge.contains("会员")
-            ? NSColor(srgbRed: 0.984, green: 0.447, blue: 0.6, alpha: 1) : NSColor.black.withAlphaComponent(0.55)).cgColor
         scrim.isHidden = !showsScrim
-        badgeText.isHidden = badge.isEmpty; badgeBackground.isHidden = badge.isEmpty
+        badgeText.isHidden = badge.isEmpty
+        badgeBackground.isHidden = badge.isEmpty
+        updateBadgeColor()
         scoreText.isHidden = score.isEmpty; rankText.isHidden = rank == nil
         CATransaction.commit()
         needsLayout = true
@@ -430,10 +435,9 @@ final class BangumiPosterCardView: NSView {
         imageTask = Task { [weak self] in
             let loaded = try? await ImageRepository.shared.image(for: url, maximumPixelSize: 480)
             if loaded == nil, !Task.isCancelled { await MainActor.run { [weak self] in if self?.seasonID == id { self?.stopPulse() } } }
-            guard let image = loaded, !Task.isCancelled, let self, self.seasonID == id,
-                  let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            guard let image = loaded, !Task.isCancelled, let self, self.seasonID == id else { return }
             let waited = CACurrentMediaTime() - self.configuredAt
-            self.setImage(cg, animated: waited > 0.06)
+            self.setImage(image, animated: waited > 0.06)
         }
     }
 
@@ -488,7 +492,7 @@ final class BangumiPosterCardView: NSView {
         poster.removeAnimation(forKey: "pulse")
     }
 
-    private func setImage(_ image: CGImage?, animated: Bool) {
+    private func setImage(_ image: NSImage?, animated: Bool) {
         imageLayer.removeAnimation(forKey: "fade")
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let fade = CATransition()
@@ -498,8 +502,12 @@ final class BangumiPosterCardView: NSView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        imageLayer.contents = image
+        imageLayer.contents = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         CATransaction.commit()
+        luma = image?.luma
+        scrim.tint(luma)
+        updateBadgeColor()
+        updateRestShadow()
         if image != nil { stopPulse() }
     }
 
@@ -545,8 +553,10 @@ final class BangumiPosterCardView: NSView {
         poster.frame = CGRect(x: 0, y: 0, width: width, height: posterHeight)
         hoverShadow.frame = poster.frame
         hoverShadow.shadowPath = CGPath(roundedRect: hoverShadow.bounds, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil)
-        imageLayer.frame = poster.bounds
-        scrim.frame = CGRect(x: 0, y: posterHeight - 56, width: width, height: 56)
+        restShadow.place(under: poster.frame)
+        imageLayer.frame = poster.bounds; edge.frame = poster.bounds
+        let scrimHeight = CoverStyle.scrimHeight + 12
+        scrim.frame = CGRect(x: 0, y: posterHeight - scrimHeight, width: width, height: scrimHeight)
         if !badge.isEmpty {
             let w = ceil((badge as NSString).size(withAttributes: [.font: Self.badgeFont]).width)
             badgeBackground.frame = CGRect(x: 6, y: 6, width: w + 12, height: 18)
@@ -570,10 +580,25 @@ final class BangumiPosterCardView: NSView {
         updateColors()
     }
 
+    private var isMemberBadge: Bool { badge.contains("会员") }
+
+    private func updateBadgeColor() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        badgeBackground.backgroundColor = (isMemberBadge ? CoverStyle.accentTag : CoverStyle.tag(luma)).cgColor
+        CATransaction.commit()
+    }
+
+    /// 深色背景上看不见投影，也不必合成它；图没出来时占位是半透明的，会透出影子。
+    private func updateRestShadow() {
+        restShadow.isHidden = imageLayer.contents == nil || effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
     private func updateColors() {
+        updateBadgeColor()
+        updateRestShadow()
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            poster.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-            poster.borderColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+            imageLayer.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+            edge.borderColor = CoverStyle.edge.cgColor
             for bar in skeletonBars { bar.backgroundColor = NSColor.quaternaryLabelColor.cgColor }
             titleLayer.foregroundColor = NSColor.labelColor.cgColor
             subtitleLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor

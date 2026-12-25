@@ -506,18 +506,15 @@ final class TopAnchoredCollectionView: UICollectionView {
 // MARK: - 视频卡片格子
 
 /// 视频卡片（Apple 风格：内容为主、文字安静）。
-/// - 封面：16:9，12pt 连续圆角，极细内描边（白底上封面边缘不发虚），底部轻微渐隐托住时长徽标。
-/// - 时长：毛玻璃小胶囊；直播：左上角粉色「直播」标识（带圆点），右下不再放时长。
+/// - 封面：见 `CoverView`；数据和时长用白字直接写在底部渐变上，没有玻璃和胶囊。
+/// - 直播：左上角粉色「直播」标识（带圆点），右下不再放时长。
 /// - 文字：标题（Subheadline / Medium，两行）→ UP 主（Caption / 次要色）→ 播放与时间（Caption2 / 三级色）。
 ///   列表里不放弹幕数、评论数（进详情页才看）。字体走 `UIFontMetrics`，跟随系统字号。
 /// - 按下：弹性缩放到 0.97，松开回弹。
 final class VideoCardCell: UICollectionViewCell {
-    private let cover = UIImageView()
-    private let scrim = GradientView()
+    private let cover = CoverView(radius: VideoCardCell.coverRadius)
     private let statsLabel = UILabel()
     private let durationLabel = UILabel()
-    /// 仅「历史记录」卡片（有观看进度）：数据 / 时长各垫一枚深色胶囊。普通卡片不加，封面保持原样。
-    private let statsPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark)), durationPill = UIView()
     private let liveBadge = InsetLabel()
     private let liveDot = UIView()
     private var liveIsOffline = false
@@ -549,41 +546,18 @@ final class VideoCardCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        cover.contentMode = .scaleAspectFill
-        cover.clipsToBounds = true
-        cover.layer.cornerRadius = Self.coverRadius
-        cover.layer.cornerCurve = .continuous
-        cover.backgroundColor = .secondarySystemFill
-        cover.layer.borderWidth = 0.5
-        cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
-
         statsLabel.textColor = .white
         statsLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         durationLabel.textColor = .white
         durationLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         durationLabel.textAlignment = .right
-        for label in [statsLabel, durationLabel] {
-            // 浅色封面上的白字：给一点点阴影托住，配合底部渐变保证对比度。
-            label.layer.shadowColor = UIColor.black.cgColor
-            label.layer.shadowOpacity = 0.35
-            label.layer.shadowRadius = 2
-            label.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-        }
-
-        for pill in [statsPill, durationPill] {
-            let tint = UIColor.black.withAlphaComponent(pill === statsPill ? 0.30 : 0.72)
-            if let glass = pill as? UIVisualEffectView { glass.contentView.backgroundColor = tint } else { pill.backgroundColor = tint }
-            pill.clipsToBounds = true
-            pill.layer.cornerCurve = .continuous
-            pill.isUserInteractionEnabled = false
-            pill.isHidden = true
-        }
-
         liveBadge.text = "直播"
         liveBadge.font = .systemFont(ofSize: 11, weight: .bold)
         liveBadge.textColor = .white
         liveBadge.textAlignment = .center
-        liveBadge.backgroundColor = UIColor(named: "AccentColor") ?? .systemPink
+        liveBadge.backgroundColor = CoverStyle.accentTag
+        liveBadge.layer.cornerRadius = CoverPalette.tagRadius
+        liveBadge.layer.cornerCurve = .continuous
         liveBadge.clipsToBounds = true
 
         titleLabel.numberOfLines = Self.titleLines
@@ -593,9 +567,6 @@ final class VideoCardCell: UICollectionViewCell {
         bylineLabel.lineBreakMode = .byTruncatingTail
 
         contentView.addSubview(cover)
-        cover.addSubview(scrim)
-        cover.addSubview(statsPill)
-        cover.addSubview(durationPill)
         cover.addSubview(statsLabel)
         cover.addSubview(durationLabel)
         cover.addSubview(liveBadge)
@@ -627,7 +598,6 @@ final class VideoCardCell: UICollectionViewCell {
         let w = contentView.bounds.width
         let coverH = w * MobileCoverAspect.current.heightRatio
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
-        scrim.frame = CGRect(x: 0, y: coverH * 0.5, width: w, height: coverH * 0.5)
         var y = cover.frame.maxY + Self.coverToTitle
         let titleH = ceil(Self.titleFont.lineHeight) * CGFloat(Self.titleLines)
         // 顶对齐：单行标题不要在两行的高度里居中（UILabel 默认垂直居中）。
@@ -638,27 +608,12 @@ final class VideoCardCell: UICollectionViewCell {
 
         let hasBar = !progressTrack.isHidden
         let barInset: CGFloat = 10, barH: CGFloat = 4, barGap: CGFloat = 8
-        statsPill.isHidden = !hasBar || (statsLabel.attributedText?.string.isEmpty ?? true)
-        durationPill.isHidden = !hasBar || durationLabel.isHidden
+        cover.scrimHeight = CoverPalette.scrimHeight + (hasBar ? 24 : 0)
         if hasBar {
-            // 历史记录：内缩圆头进度条；数据行 / 时长各一枚胶囊，共用水平中线，外缘与进度条两端对齐，
-            // 数据行距进度条与进度条距封面底边都是 barGap。
+            // 历史记录：内缩圆头进度条，数据行在它上面，和进度条左对齐。
             let barW = max(0, w - barInset * 2)
             let barY = coverH - barGap - barH
-            let pillH: CGFloat = 22, pad: CGFloat = 9
-            let rowY = barY - barGap - pillH
-            durationLabel.sizeToFit()
-            let dw = durationLabel.isHidden ? 0 : ceil(durationLabel.bounds.width)
-            let dPillW = dw + pad * 2
-            durationPill.frame = CGRect(x: w - barInset - dPillW, y: rowY, width: dPillW, height: pillH)
-            durationLabel.frame = CGRect(x: durationPill.frame.minX + pad, y: rowY, width: dw, height: pillH)
-            statsLabel.sizeToFit()
-            let maxStatsW = max(0, w - barInset * 2 - (dw > 0 ? dPillW + 6 : 0) - pad * 2)
-            let sw = min(ceil(statsLabel.bounds.width), maxStatsW)
-            statsPill.frame = CGRect(x: barInset, y: rowY, width: sw + pad * 2, height: pillH)
-            statsPill.layer.cornerRadius = pillH / 2
-            durationPill.layer.cornerRadius = pillH / 2
-            statsLabel.frame = CGRect(x: barInset + pad, y: rowY, width: sw, height: pillH)
+            statsLabel.frame = CGRect(x: barInset, y: barY - 21, width: barW, height: 16)
             progressTrack.frame = CGRect(x: barInset, y: barY, width: barW, height: barH)
             progressFill.frame = CGRect(x: 0, y: 0, width: watchedFraction > 0 ? min(barW, max(barH, barW * watchedFraction)) : 0, height: barH)
         } else {
@@ -672,7 +627,6 @@ final class VideoCardCell: UICollectionViewCell {
             statsLabel.frame = CGRect(x: sx, y: rowY, width: max(0, w - inset * 2 - dw - 6), height: rowH)
         }
         liveBadge.frame = CGRect(x: 8, y: 8, width: liveIsOffline ? 52 : 50, height: 20)
-        liveBadge.layer.cornerRadius = 10
         liveDot.frame = CGRect(x: 9, y: 7.5, width: 5, height: 5)
     }
 
@@ -719,7 +673,7 @@ final class VideoCardCell: UICollectionViewCell {
         // 未开播：灰色标记（"未开播"），圆点与封面一起淡下去，和"直播中"的粉色区分开。
         let offline = isLive && video.liveOffline
         liveBadge.text = offline ? "未开播" : "直播"
-        liveBadge.backgroundColor = offline ? UIColor.systemGray : (UIColor(named: "AccentColor") ?? .systemPink)
+        liveBadge.backgroundColor = offline ? UIColor(white: 0.32, alpha: 1) : CoverStyle.accentTag
         liveDot.isHidden = offline
         liveIsOffline = offline
         liveBadge.leftInset = offline ? 0 : 10
@@ -795,7 +749,7 @@ final class VideoCardCell: UICollectionViewCell {
         // 层次：看到的时间是主角，总时长退一档。
         if video.watchedFraction != nil, !video.duration.isEmpty,
            let r = result.string.range(of: (views.hasPrefix("看到") ? " / " : " · ") + video.duration, options: .backwards) {
-            result.addAttribute(.foregroundColor, value: UIColor.white.withAlphaComponent(0.62), range: NSRange(r, in: result.string))
+            result.addAttribute(.foregroundColor, value: UIColor.white.withAlphaComponent(0.78), range: NSRange(r, in: result.string))
         }
         item("IconDanmaku", video.danmaku, unit: "弹幕")
         return result
@@ -822,13 +776,6 @@ final class VideoCardCell: UICollectionViewCell {
         }
     }
 
-    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
-        super.traitCollectionDidChange(previous)
-        if previous?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            cover.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
-        }
-    }
-
     /// B 站图床支持按尺寸裁剪缩小（`@宽w_高h_1c.webp`）：列表里只要 ~2× 的小图，不要几百 KB 的原图。
     static func thumbnailURL(_ url: URL?, large: Bool = false) -> URL? {
         guard let url, let host = url.host, host.hasSuffix("hdslb.com") else { return url }
@@ -843,19 +790,6 @@ final class VideoCardCell: UICollectionViewCell {
 private final class InsetLabel: UILabel {
     var leftInset: CGFloat = 10
     override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: UIEdgeInsets(top: 0, left: leftInset, bottom: 0, right: 0))) }
-}
-
-/// 封面底部的渐隐（托住白色的播放 / 弹幕 / 时长文字，避免浅色封面上发虚）。
-private final class GradientView: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        let layer = self.layer as! CAGradientLayer
-        layer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.18).cgColor, UIColor.black.withAlphaComponent(0.62).cgColor]
-        layer.locations = [0, 0.45, 1]
-    }
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 // MARK: - 页脚（加载中 / 错误 / 没有更多 / 空）
@@ -965,6 +899,6 @@ final class ScrollBench: NSObject {
 
 /// 页头单元格不参与安全区避让：`UIHostingConfiguration` 默认会在单元格滑进状态栏区域时把内容往下顶，
 /// 页头文字就跟着手指移位、压到下面的卡片上。
-private final class UnshiftedHostingCell: UICollectionViewCell {
+final class UnshiftedHostingCell: UICollectionViewCell {
     override var safeAreaInsets: UIEdgeInsets { .zero }
 }

@@ -27,6 +27,8 @@ final class VideoPageModel: ObservableObject {
     @Published var pageIndex = 0
     /// 画面宽高比：按视频本身的比例排版，4:3 的老视频就不会左右留黑边。
     @Published var aspectRatio: CGFloat = 16 / 9
+    /// 画面区比例的可用范围：竖屏视频按 1:1 摆。
+    private static func clampedAspect(_ value: CGFloat) -> CGFloat { min(max(value, 1.0), 2.4) }
     let danmaku = DanmakuSession()
     @Published var comments = MobileCommentsModel()
     enum SideTab: Hashable { case related, comments }
@@ -34,7 +36,9 @@ final class VideoPageModel: ObservableObject {
     @Published var related: [Video] = []
     @Published var isLoadingRelated = false
     @Published var relatedFailed = false
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? { didSet { if errorMessage == nil { isRegionLocked = false } } }
+    /// 当前地区没有版权：只说明原因，不给重试。
+    private(set) var isRegionLocked = false
     @Published var isPreparing = false
     struct QualityOption: Identifiable, Hashable { let qn: Int; let title: String; var id: Int { qn } }
     /// 这个视频真正能选的清晰度（取流结果里确实有对应视频流的档位）。
@@ -54,7 +58,8 @@ final class VideoPageModel: ObservableObject {
     @Published var isPerformingAction = false
     private var statusObserver: AnyCancellable?
 
-    init(bvid: String, resumeSeconds: Int? = nil, seasonID: Int64? = nil) {
+    init(bvid: String, resumeSeconds: Int? = nil, seasonID: Int64? = nil, aspect: Double? = nil) {
+        if let aspect { aspectRatio = Self.clampedAspect(CGFloat(aspect)) }
         self.bvid = bvid
         self.resumeSeconds = resumeSeconds
         self.seasonID = seasonID
@@ -109,8 +114,15 @@ final class VideoPageModel: ObservableObject {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
         } catch {
+            let error = await BangumiRegion.explain(error, bvid: bvid, seasonID: seasonID)
+            isRegionLocked = APIError.isRegionLocked(error)
             errorMessage = error.localizedDescription
         }
+    }
+
+    func retryLoad() async {
+        errorMessage = nil
+        await load()
     }
 
     func loadRelated() async {
@@ -188,7 +200,7 @@ final class VideoPageModel: ObservableObject {
             currentQuality = streams.videoStream.id
             if let stream = chosen,
                let w = stream.width, let h = stream.height, w > 0, h > 0 {
-                aspectRatio = min(max(CGFloat(w) / CGFloat(h), 1.0), 2.4)
+                aspectRatio = Self.clampedAspect(CGFloat(w) / CGFloat(h))
                 #if DEBUG
                 if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-debugAspect"), let v = Double(ProcessInfo.processInfo.arguments[i + 1]) { aspectRatio = CGFloat(v) }
                 #endif
@@ -217,7 +229,7 @@ final class VideoPageModel: ObservableObject {
                 catch { lastError = error }
             }
             guard let master else { throw lastError ?? APIError.server(code: -1, message: "没有可用的播放地址") }
-            let wasFullscreen = playback?.isFullscreen ?? false
+            let wasFullscreen = playback?.isFullscreen ?? isFullscreen
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
             item.preferredForwardBufferDuration = 30      // 只往前缓冲约 30 秒，随播放往后推（默认策略会把低码率视频整个缓冲完）
             statusObserver = item.publisher(for: \.status).sink { [weak self] status in
@@ -238,10 +250,21 @@ final class VideoPageModel: ObservableObject {
                                       samplesFrames: ![125, 126, 129].contains(currentQuality))
             playback = state
             state.setUpSubtitles(subtitles)
+            // 章节不挡起播：拿到了再填进这一次的播放状态。
+            let aid = detail.aid, videoID = bvid
+            Task { [weak state] in
+                let chapters = await ChapterService.load(aid: aid, bvid: videoID, cid: cid)
+                state?.chapters = chapters
+                let commands = await CommandDanmakuService.load(aid: aid, cid: cid)
+                state?.commandTarget = (aid, cid)
+                state?.commands = commands
+            }
             state.previewSource = (bvid, cid)
             state.fastStart = true          // 点播：快速起播（见 PlaybackState.fastStart）
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
-            if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
+            // 加载中已经横屏全屏、拿到流才知道是竖屏视频：退出来，按竖屏视频的布局放。
+            if playback == nil, isFullscreen, isPortraitVideo { setFullscreen(false) }
+            else if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
             reporter?.stop()
             reporter = PlaybackReporter(aid: detail.aid, bvid: bvid, cid: cid, playback: state, reportsProgress: MobileSettings.shared.rememberProgress)
             // 账号里查不到时，用入口带来的位置（不到开头 / 结尾 5 秒才续播）。
@@ -256,6 +279,8 @@ final class VideoPageModel: ObservableObject {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
         } catch {
+            let error = await BangumiRegion.explain(error, bvid: bvid, seasonID: seasonID)
+            isRegionLocked = APIError.isRegionLocked(error)
             errorMessage = error.localizedDescription
         }
     }
@@ -360,7 +385,7 @@ final class VideoPageModel: ObservableObject {
         switch UIDevice.current.orientation {
         case .landscapeLeft, .landscapeRight: setAutoFullscreen(true)
         // 只撤销"横握"带来的全屏：手动全屏时手机本来就是竖着的，晃一下不该退出。
-        case .portrait: if heldLandscape { setAutoFullscreen(false) }
+        case .portrait: if heldLandscape { setAutoFullscreen(false) } else { wantsFullscreen = false }
         default: break      // 倒置 / 平放 / 未知：保持现状
         }
     }
@@ -368,12 +393,16 @@ final class VideoPageModel: ObservableObject {
     private var heldLandscape = false
 
     private func setAutoFullscreen(_ value: Bool) {
-        heldLandscape = value
         wantsFullscreen = value
         // 竖屏视频：横握手机也不自动全屏（画面本来就是竖的，转过去只会缩成一条）。
         if isPortraitVideo, value { return }
+        heldLandscape = value
         if let playback { if playback.isFullscreen != value { playback.isFullscreen = value } }
+        // 播放器还没建好（加载中）：页面自己先进 / 出全屏，建好后在 `play` 里接过去。
+        else if isFullscreen != value { setFullscreen(value) }
     }
+
+    func exitLoadingFullscreen() { setAutoFullscreen(false) }
 
     private func setFullscreen(_ fullscreen: Bool) {
         if !DeviceLayout.isSmallPhone || isPortraitVideo {
@@ -599,7 +628,7 @@ struct VideoScreen: View {
 
     init(video: Video) {
         self.video = video
-        _model = StateObject(wrappedValue: VideoPageModel(bvid: video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID))
+        _model = StateObject(wrappedValue: VideoPageModel(bvid: video.bvid, resumeSeconds: video.resumeSeconds, seasonID: video.seasonID, aspect: video.aspect))
     }
 
     /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
@@ -650,6 +679,12 @@ struct VideoScreen: View {
                 // 状态栏（刘海 / 灵动岛）那一条也涂黑：播放器顶在它的下沿。
                 Color.black.frame(width: side ? pw : W, height: top + ph)
 
+                // 微光：画面像光源一样向上（状态栏）和向下（标题区）晕开、逐渐消失。垫在详情下面（不给文字染色）、压在播放器下。
+                if let playback = model.playback, !full, !model.isAudioOnly {
+                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph,
+                                showsSpill: side || model.seasonID != nil || !tabsRaised)
+                }
+
                 // 详情 / 评论：全屏时淡出。
                 Group {
                     if side {
@@ -668,12 +703,10 @@ struct VideoScreen: View {
                     } else {
                         Group {
                             if model.seasonID != nil {
-                                ScrollView {
-                                    infoBlock
-                                        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    commentsOnly(bottomInset: (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom)
-                                }
+                                commentsOnly(bottomInset: (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom,
+                                             header: AnyView(infoBlock
+                                                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
+                                                 .frame(maxWidth: .infinity, alignment: .leading)))
                             } else {
                                 stickyPagedTabs
                             }
@@ -685,12 +718,6 @@ struct VideoScreen: View {
                 }
                 .opacity(full ? 0 : 1)
                 .allowsHitTesting(!full)
-
-                // 微光：画面像光源一样向上（状态栏）和向下（标题区）晕开、逐渐消失。盖在详情上、压在播放器下。
-                if let playback = model.playback, !full, !model.isAudioOnly {
-                    AmbientGlow(playback: playback, width: pw, top: top, playerHeight: ph,
-                                showsSpill: side || model.seasonID != nil || !tabsRaised)
-                }
 
                 // 播放器：位置和大小随全屏变化（动画）。
                 // 听视频：背景向上顶满到屏幕顶部（盖住状态栏那条黑），内容仍在状态栏下面。
@@ -796,9 +823,16 @@ struct VideoScreen: View {
     }
 
     private var infoBlock: some View {
+        VStack(alignment: .leading, spacing: Self.infoSpacing) {
+            titleBlock
+            detailBlock
+        }
+    }
+
+    private var detailBlock: some View {
         VStack(alignment: .leading, spacing: 14) {
-            info
-            actionBar
+            authorBlock
+            if !failedToOpen { actionBar }
             if !model.episodes.isEmpty { bangumiEpisodes }
             else if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
         }
@@ -957,84 +991,60 @@ struct VideoScreen: View {
     }
 
     /// 番剧没有相关推荐：只显示评论。
-    private func commentsOnly(bottomInset: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// 详情都没拿到（地区没有版权、视频不存在……）：下面没有内容可放。
+    private var failedToOpen: Bool { model.detail == nil && model.errorMessage != nil }
+
+    /// `header` 是评论上面跟着一起滚动的内容（窄屏时的标题、UP 主、选集）。
+    private func commentsOnly(bottomInset: CGFloat, header: AnyView? = nil) -> some View {
+        commentsList(bottomInset: bottomInset, header: AnyView(VStack(alignment: .leading, spacing: 10) {
+            header
             Text(commentsTitle).font(.headline).padding(.horizontal, 16).padding(.top, 8)
-            if let aid = model.detail?.aid {
-                CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
-            } else {
-                CommentsSkeleton()
-            }
-            Color.clear.frame(height: bottomInset)
-        }
-        .tint(Color("AccentColor"))
+        }.padding(.bottom, 10).frame(maxWidth: .infinity, alignment: .leading)))
+    }
+
+    private func commentsList(contentTop: CGFloat = 0, bottomInset: CGFloat, header: AnyView? = nil) -> some View {
+        CommentsList(model: model.comments, subject: model.detail.map { .video(aid: $0.aid) }, currentUserID: session.user?.id,
+                     isUnavailable: failedToOpen, header: header, contentTop: contentTop, bottomInset: bottomInset)
+            // 换集会换一个评论模型，列表跟着重建。
+            .id(ObjectIdentifier(model.comments))
+            .tint(Color("AccentColor"))
+    }
+
+    private func relatedList(contentTop: CGFloat, bottomInset: CGFloat) -> some View {
+        RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil && !failedToOpen,
+                    failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
+                    open: openVideo, contentTop: contentTop, bottomInset: bottomInset)
+            .tint(Color("AccentColor"))
     }
 
     /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动，顶部液态玻璃切换器悬浮在内容上方。
     private func pagedTabs(topInset: CGFloat) -> some View {
-        let bottomInset: CGFloat = safeBottom
-        let openVideo = openVideo
-        return PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, topInset: topInset) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 50 + topInset)
-                    RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
-                                failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
-                                open: openVideo)
-                    Color.clear.frame(height: bottomInset)
-                }
-            }
-            .tint(Color("AccentColor"))
+        PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, topInset: topInset) {
+            relatedList(contentTop: 50 + topInset, bottomInset: safeBottom)
         } second: {
-            ScrollView {
-                Color.clear.frame(height: 50 + topInset)
-                Group {
-                    if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
-                    } else {
-                        CommentsSkeleton()
-                    }
-                }
-                Color.clear.frame(height: bottomInset)
-            }
-            .tint(Color("AccentColor"))
+            commentsList(contentTop: 50 + topInset, bottomInset: safeBottom)
         }
     }
 
     /// iPhone / iPad 竖屏：标题、UP主、选集、简介与下方两页整体滚动，液态玻璃标签切换器吸附在视频画面底部。
     private var stickyPagedTabs: some View {
         let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
-        let openVideo = openVideo
         return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, onRaisedChange: { tabsRaised = $0 }) {
-            infoBlock
+            titleBlock
+                .environment(\.revealsByClipping, true)
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } header: {
+            detailBlock
+                .padding(.horizontal, 16)
+                .padding(.top, Self.infoSpacing)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } first: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 50)
-                    RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil,
-                                failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
-                                open: openVideo)
-                    Color.clear.frame(height: bottomInset)
-                }
-            }
-            .tint(Color("AccentColor"))
+            relatedList(contentTop: 50, bottomInset: bottomInset)
         } second: {
-            ScrollView {
-                Color.clear.frame(height: 50)
-                Group {
-                    if let aid = model.detail?.aid {
-                        CommentsList(model: model.comments, subject: .video(aid: aid), currentUserID: session.user?.id)
-                    } else {
-                        CommentsSkeleton()
-                    }
-                }
-                Color.clear.frame(height: bottomInset)
-            }
-            .tint(Color("AccentColor"))
+            commentsList(contentTop: 50, bottomInset: bottomInset)
         }
     }
 
@@ -1076,6 +1086,26 @@ struct VideoScreen: View {
         )
     }
 
+    private var loadingBackButton: some View {
+        let full = model.isFullscreen
+        let insets = DeviceLayout.window?.safeAreaInsets ?? .zero
+        return Button {
+            // 横屏全屏时先退回竖屏，和播放中的收起按钮一致。
+            if full { model.exitLoadingFullscreen() } else { model.stop(); dismiss() }
+        } label: {
+            Image(systemName: full ? "chevron.down" : "chevron.left")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44)
+                .modifier(PlayerGlassChip())
+        }
+        .buttonStyle(PlayerPressStyle())
+        .accessibilityLabel(full ? "退出全屏" : "返回")
+        .padding(.leading, full ? max(insets.left, 12) : 12)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
     private var playerContent: some View {
         ZStack {
             Color.black
@@ -1092,25 +1122,43 @@ struct VideoScreen: View {
             if let message = model.errorMessage {
                 failureView(message)
             }
+            // 控制层要等播放器建好才有：加载中 / 失败时也得能返回。Duo 侧边状态栏时用系统返回键。
+            if model.playback == nil, laptopFold == nil, !SafeInsets.hasSideStatusBar {
+                loadingBackButton
+            }
         }
     }
 
     /// 充电专属视频重试也没用，只说明原因；其它失败给重试。
     private func failureView(_ message: String) -> PlayerStatusView {
-        let retry: (title: String, run: () -> Void) = ("重试", { Task { await model.play(pageIndex: model.pageIndex) } })
+        let retry: (title: String, run: () -> Void) = ("重试", {
+            // 详情都没拿到时要从头来，只重新取流什么也不会发生。
+            Task { model.detail == nil ? await model.retryLoad() : await model.play(pageIndex: model.pageIndex) }
+        })
         if model.detail?.chargeNotice != nil {
             return PlayerStatusView(kind: .message(symbol: "bolt.fill", text: message, action: nil))
+        }
+        if model.isRegionLocked {
+            return PlayerStatusView(kind: .message(symbol: "globe", text: message, action: nil))
         }
         return PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: message, action: retry))
     }
 
-    private var info: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// 标题和简介。单独成段：吸顶页头里简介展开时，下面的内容由 UIKit 整块推开（见 `StickyPagedTabs`）。
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: Self.infoSpacing) {
             Text(model.bangumiTitle ?? model.detail?.title ?? video.title).font(.title3.weight(.semibold))
             // 简介：标题下面只占一行，放不下才出现折叠箭头；没有简介就不显示。
             if let desc = model.detail?.desc.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty, desc != "-" {
                 ExpandableText(text: desc)
             }
+        }
+    }
+
+    private static let infoSpacing: CGFloat = 10
+
+    private var authorBlock: some View {
+        VStack(alignment: .leading, spacing: Self.infoSpacing) {
             HStack(spacing: 8) {
                 if let face = model.detail.flatMap({ URL(string: $0.owner.face.replacingOccurrences(of: "http://", with: "https://")) }) {
                     CachedImage(url: face, placeholder: Color.secondary.opacity(0.2))
@@ -1175,7 +1223,8 @@ struct VideoScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("选集").font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                // 分 P 可能有几百个：只建屏幕上的。
+                LazyHStack(spacing: 8) {
                     ForEach(detail.pages.indices, id: \.self) { index in
                         Button { Task { await model.play(pageIndex: index) } } label: {
                             Text("P\(detail.pages[index].page) \(detail.pages[index].part)")
@@ -1278,6 +1327,7 @@ struct PlayerHost: View {
                     }, qualityMenu: qualityMenu, isAudioOnly: false, onToggleAudio: onToggleAudio)
                         .withSideStatusInsets(fullscreen: playback.isFullscreen)
                         .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideStatusBar)
+                    CommandDanmakuOverlay(playback: playback)
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
             }
@@ -1463,36 +1513,71 @@ final class FullscreenCoordinator: ObservableObject {
     func releaseImmersive() { immersiveHolders = max(0, immersiveHolders - 1); videoPageActive = immersiveHolders > 0 }
 }
 
-/// 简介：默认最多 `lineLimit` 行，超出时末尾给"展开"，展开后可"收起"。
-/// 是否被截断用一份不限行数的隐藏文本量高度来判断（`Text` 不直接告诉你"是否被截断"）。
+/// 高度逐帧变化的裁切框：每一帧都是真实布局，外层（番剧评论列表的页头格子、iPad 的滚动视图）跟着一起推开下面的内容。
+/// 手机 / 竖屏的吸顶页头不用它，见 `revealsByClipping`。
+/// 直接动画 `.frame(height:)` 时外层拿到的是终值，下面的内容会先跳过去。
+private struct RevealFrame: ViewModifier, Animatable {
+    var height: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+    func body(content: Content) -> some View {
+        content
+            .frame(height: height, alignment: .top)
+            .clipped()
+    }
+}
+
+private enum AnyReveal: ViewModifier {
+    /// 占位高度立刻到位，多出来的文字照画，由外层的 UIKit 动画裁切。
+    case fixed(CGFloat)
+    case animated(CGFloat)
+    func body(content: Content) -> some View {
+        switch self {
+        case .fixed(let h): content.frame(height: h, alignment: .top)
+        case .animated(let h): content.modifier(RevealFrame(height: h))
+        }
+    }
+}
+
+private struct RevealsByClippingKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// 外层会用动画裁切高度（`StickyPagedTabs` 的 `lead`）：里面的高度直接到位，不逐帧排版。
+    var revealsByClipping: Bool {
+        get { self[RevealsByClippingKey.self] }
+        set { self[RevealsByClippingKey.self] = newValue }
+    }
+}
+
+/// 简介：平时只占一行，放不下才有折叠箭头；点按展开 / 收起。
 struct ExpandableText: View {
     let text: String
     @State private var expanded = false
+    /// 文字的淡入淡出单独一个状态：外层负责裁切时，高度要立刻到位，只有透明度和箭头走动画。
+    @State private var showsFull = false
+    @Environment(\.revealsByClipping) private var revealsByClipping
     @State private var fullHeight: CGFloat = 0
     @State private var oneLineHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 与 `StickyPagedTabsController` 的推开动画同时长、同曲线。
+    static let duration = 0.28
 
     /// 一行放不下 = 需要折叠。用一份不限行数 / 一份限一行的隐藏文本比高度（`Text` 不直接告诉你是否被截断）。
     private var isTruncated: Bool { fullHeight > oneLineHeight + 1 }
 
     var body: some View {
         Button {
-            guard isTruncated else { return }
-            // 文字本身不做 SwiftUI 动画：高度的过渡由外层 UIKit 的头部高度动画统一负责（只向下推）。
-            withAnimation(nil) { expanded.toggle() }
+            toggle()
         } label: {
             HStack(alignment: .top, spacing: 6) {
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(expanded ? nil : 1)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                content.frame(maxWidth: .infinity, alignment: .leading)
                 if isTruncated {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                        .animation(.easeInOut(duration: 0.22), value: expanded)
+                        .rotationEffect(.degrees(showsFull ? 180 : 0))
                         .frame(width: 22, height: 18)
                 }
             }
@@ -1503,6 +1588,32 @@ struct ExpandableText: View {
         .accessibilityLabel(expanded ? "收起简介" : "展开简介")
         .accessibilityValue(text)
         .accessibilityHint(isTruncated ? "双击切换" : "")
+    }
+
+    private func toggle() {
+        guard isTruncated else { return }
+        let open = !expanded
+        let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: Self.duration)
+        if revealsByClipping { expanded = open }
+        withAnimation(animation) { expanded = open; showsFull = open }
+    }
+
+    /// 整段文字一直按完整高度排好，只改露出多少；第一行与带省略号的单行版本交叉淡化。
+    @ViewBuilder private var content: some View {
+        if isTruncated {
+            let height = expanded ? fullHeight : oneLineHeight
+            ZStack(alignment: .topLeading) {
+                line.fixedSize(horizontal: false, vertical: true).opacity(showsFull ? 1 : 0)
+                line.lineLimit(1).opacity(showsFull ? 0 : 1)
+            }
+            .modifier(revealsByClipping ? AnyReveal.fixed(height) : .animated(height))
+        } else {
+            line.lineLimit(1)
+        }
+    }
+
+    private var line: some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
     }
 
     /// 测量用（不可见）：整段高度 vs 一行高度，宽度和正文一致（扣掉箭头位置）。
@@ -1791,7 +1902,7 @@ private struct AmbientGlow: View {
     var body: some View {
         let frame = playback.ambientStrip
         let dimmed = playback.controlsVisible || playback.isScrubbing
-        // 竖屏视频两侧是黑边，光只从画面实际宽度发出来（虚化后自然向两边散开）。
+        // 画面比播放区窄时（如 4:3）两侧有黑边，光只从画面实际宽度发出来（虚化后自然向两边散开）。竖屏视频没有微光。
         let videoWidth = min(width, playerHeight * playback.ambientAspect)
         ZStack(alignment: .top) {
             if let frame {
