@@ -12,7 +12,7 @@
 
 <br />
 
-<img src="docs/screenshots/hero.jpg" alt="Swiftlili 在 Mac、iPad、iPhone 与 iPhone Duo 上的界面" width="100%" />
+<img src="docs/screenshots/hero.png" alt="Swiftlili 在 Apple TV、MacBook、iPad Pro、iPhone Duo 与 iPhone 上的界面" width="100%" />
 
 </div>
 
@@ -22,46 +22,66 @@
 
 ## 界面预览
 
-### iPhone
+[macOS](#macos-端) · [iOS](#ios-端) · [tvOS](#tvos-端) · [登录](#登录)
 
-沉浸式视频页、黑胶唱片风格的“听视频”、番剧发现页，浅色与深色外观均有适配。
+<sub>截图中的账号、观看记录和关注列表为演示数据，视频与番剧均为哔哩哔哩公开内容，版权归原作者所有。</sub>
 
-<img src="docs/screenshots/iphone.jpg" alt="iPhone：视频页、听视频、番剧、深色模式" width="100%" />
+### macOS 端
 
-### iPhone Duo
+侧栏、内容、右侧栏三栏布局。首页顶部是“继续观看”，侧栏直接列出常看的 UP 主，有更新或正在直播会有标记。
 
-针对折叠屏 iPhone Duo 做了专门适配，三种形态各有布局：
+<img src="docs/screenshots/mac-home.png" alt="Mac 首页：继续观看与为你推荐" width="100%" />
 
-<img src="docs/screenshots/duo.jpg" alt="iPhone Duo：展开、合上、半折叠" width="100%" />
+**视频播放**：滚动、固定与高级弹幕，右侧栏切换评论和相关推荐；离开视频页后画面在小窗里继续播放。
 
-- **展开**：按 iPad 的思路布局，视频页左侧播放与简介、右侧相关推荐 / 评论并排；首页搜索框靠左、占一半宽度，不必横跨整块大屏。
-- **合上**：外屏的状态栏在侧边，顶部不再留安全区，内容贴到顶；返回、设置等系统工具栏跟随到右侧一列，视频页与直播间在侧边提供播放 / 暂停和全屏按钮。
-- **半折叠（笔记本形态）**：上屏播放视频，按视频比例铺满长边并贴在折痕上沿，其余留黑；下屏是常驻的控制面板，面板上沿带随画面取色的微光。视频页与直播间都支持。折叠姿态依赖 iOS 27.1 的铰链 API，较低系统上保持普通 iPhone 布局。
-- 横竖屏切换时列表会保持在顶部，不会错位；展开状态的登录页只保留短信验证码登录。
+<img src="docs/screenshots/mac-video.png" alt="Mac 视频页：播放器、弹幕与相关推荐" width="100%" />
 
-### iPad
+**番剧、榜单与关注**：番剧发现页的大图铺到窗口顶部；榜单六个栏目各有版式；关注页左侧选 UP 主，右侧看投稿和动态。
 
-横屏下播放器与相关推荐 / 评论并排；番剧页配合可收起的侧栏。
+<img src="docs/screenshots/mac-bangumi.png" alt="Mac 番剧发现页" width="100%" />
 
-<img src="docs/screenshots/ipad.jpg" alt="iPad：视频页与番剧页" width="100%" />
+<p align="center">
+  <img src="docs/screenshots/mac-chart.png" alt="Mac 榜单：综合热门" width="49%" />
+  <img src="docs/screenshots/mac-following.png" alt="Mac 关注页：全部动态" width="49%" />
+</p>
 
-### Mac
+### iOS 端
 
-侧栏、内容、右侧栏三栏布局。播放器支持滚动、固定与高级弹幕。
+#### iPhone
 
-<img src="docs/screenshots/mac-video.jpg" alt="Mac 视频播放页" width="100%" />
+首页、听视频时的黑胶唱机、番剧发现页，浅色与深色外观均有适配。
 
-搜索覆盖视频、UP 主、直播间与番剧；离开视频页后，画面在小窗中继续播放。
+<img src="docs/screenshots/iphone.png" alt="iPhone：首页、视频页、听视频、番剧" width="100%" />
 
-<img src="docs/screenshots/mac-search.jpg" alt="Mac 搜索结果与小窗播放" width="100%" />
+#### iPhone Duo
 
-<img src="docs/screenshots/mac-bangumi.jpg" alt="Mac 番剧发现页" width="100%" />
+合上、展开、半折叠三种形态各有布局。
 
-### Apple TV
+<img src="docs/screenshots/duo.png" alt="iPhone Duo：合上时的榜单页、展开时的关注页、半折叠时的播放页" width="100%" />
 
-为遥控器与焦点操作设计的大屏界面。
+- **合上**：状态栏和系统工具栏在右侧一列，内容贴到顶；视频页和直播间在侧边提供播放 / 暂停与全屏按钮。
+- **展开**：按 iPad 的思路分栏，视频页左边播放与简介、右边相关推荐 / 评论。
+- **半折叠**：上屏播放视频，下屏是常驻控制面板，面板上沿有随画面取色的微光。需要 iOS 27.1 的铰链 API，较低系统保持普通 iPhone 布局。
 
-<img src="docs/screenshots/appletv.jpg" alt="Apple TV：播放与首页" width="100%" />
+#### iPad
+
+横屏下播放器与相关推荐 / 评论并排；导航是右下角的竖排标签栏，窗口变窄时移到底部。
+
+<img src="docs/screenshots/ipad.png" alt="iPad Pro：首页与视频页" width="100%" />
+
+### tvOS 端
+
+为遥控器与焦点操作设计的大屏界面：首页、番剧详情与选集、播放与弹幕。
+
+<p align="center">
+  <img src="docs/screenshots/tv-home.png" alt="Apple TV 首页" width="49%" />
+  <img src="docs/screenshots/tv-bangumi.png" alt="Apple TV 番剧详情与选集" width="49%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/tv-player.png" alt="Apple TV 播放与弹幕" width="49%" />
+  <img src="docs/screenshots/tv-dynamic.png" alt="Apple TV 动态" width="49%" />
+</p>
 
 ### 登录
 
@@ -106,7 +126,7 @@
 
 ### iPhone / iPad
 
-- **iPhone**：底部玻璃标签栏（首页 / 热门 / 番剧 / 动态 / 我的）；**iPad**：侧栏 + 详情布局，竖屏覆盖、横屏并排，并记住侧栏显隐
+- **iPhone**：底部玻璃标签栏（首页 / 榜单 / 番剧 / 关注 / 我的）；**iPad**：右下角竖排标签栏，窄窗口时移到底部
 - 液态玻璃设计：iOS 26 及以上使用系统 `glassEffect`，较低版本自动回退为系统材质
 - **听视频**模式：黑胶唱片界面，适合后台收听
 - 自绘播放器：横滑调进度、左半屏竖滑调亮度、右半屏竖滑调音量，全屏、画中画、AirPlay
