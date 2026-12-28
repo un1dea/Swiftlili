@@ -1,6 +1,26 @@
 import SwiftUI
 import SwiftliliKit
 
+extension EnvironmentValues {
+    private struct CoveredByPlayerKey: EnvironmentKey { static let defaultValue = false }
+    /// 页面正被全屏播放层盖着。系统的工具提示和跟踪区不管遮挡，下面的页面要自己收掉。
+    var isCoveredByPlayer: Bool {
+        get { self[CoveredByPlayerKey.self] }
+        set { self[CoveredByPlayerKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// 可能被全屏播放层盖住的页面上，用它代替 `help`。
+    func pageHelp(_ text: String) -> some View { modifier(PageHelp(text: text)) }
+}
+
+private struct PageHelp: ViewModifier {
+    @Environment(\.isCoveredByPlayer) private var covered
+    let text: String
+    func body(content: Content) -> some View { content.help(covered ? "" : text) }
+}
+
 struct DetailRoot: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var controller = PlaybackController.shared
@@ -16,7 +36,11 @@ struct DetailRoot: View {
         ZStack(alignment: .bottomTrailing) {
             destinationContent
             if showsMiniPlayer {
-                MiniPlayerView().padding(16)
+                GeometryReader { proxy in
+                    MiniPlayerView(container: proxy.size)
+                        .padding(MiniPlayerView.margin)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
             }
             if controller.isVideoFullscreen {
                 // 全屏：播放器铺满整个内容区（侧栏、右侧栏、工具栏由 `MainWindowController` 收起）。
@@ -42,8 +66,8 @@ struct DetailRoot: View {
             .background(AppTheme.background)
             .contentShape(Rectangle())
             .overlay(alignment: .top) {
-                // 番剧页自己固定页头，渐隐会把页头冲淡。
-                if appState.selection != .bangumi { ToolbarFade(page: "\(appState.selection)-\(appState.videoPresentationID)") }
+                // 番剧页自己固定页头，带自己的底。
+                if appState.selection != .bangumi { ToolbarBackdrop(page: "\(appState.selection)-\(appState.videoPresentationID)") }
             }
             .simultaneousGesture(TapGesture().onEnded {
                 resignTextInputIfClickWasOutside()
@@ -84,10 +108,16 @@ struct DetailRoot: View {
         window.makeFirstResponder(nil)
     }
 
+    @ViewBuilder private var following: some View {
+        if let mid = appState.user?.id { FollowingsView(mid: mid) }
+        else if appState.isRestoringSession { FollowingsSkeleton() }
+        else { PlaceholderFeatureView(destination: .following) }
+    }
+
     @ViewBuilder private var destinationView: some View {
         switch appState.selection {
         case .home: HomeView()
-        case .popular: HomeView(mode: .popular, title: "热门")
+        case .popular: PopularHubView()
         case .search: SearchView()
         case .video:
             if let bvid = appState.selectedBVID {
@@ -104,19 +134,17 @@ struct DetailRoot: View {
             }
             else { PlaceholderFeatureView(destination: .video) }
         case .user:
-            if let mid = appState.selectedUserMID { UserView(mid: mid) }
+            if let mid = appState.selectedUserMID { UserView(mid: mid).id(mid) }
             else { PlaceholderFeatureView(destination: .user) }
         case .profile: ProfileView()
         case .history: LibraryView(mode: .history, title: "历史记录")
         case .watchLater: LibraryView(mode: .watchLater, title: "稍后再看")
         case .favorites: LibraryView(mode: .favorites, title: "收藏")
         case .following:
-            if let mid = appState.user?.id { FollowingsView(mid: mid) }
-            else { PlaceholderFeatureView(destination: .following) }
+            following
         // 「动态」已并入「关注」页：旧入口一律落到关注页。
         case .dynamic:
-            if let mid = appState.user?.id { FollowingsView(mid: mid) }
-            else { PlaceholderFeatureView(destination: .following) }
+            following
         case .fans:
             if let mid = appState.user?.id { FansView(mid: mid).id(mid) }
             else { PlaceholderFeatureView(destination: .fans) }
@@ -143,7 +171,7 @@ private struct ProfileView: View {
         if let mid = appState.user?.id {
             UserView(mid: mid).id(mid)
         } else if appState.isRestoringSession {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            UserPageSkeleton()
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "person.crop.circle.badge.questionmark")
@@ -174,38 +202,19 @@ private struct PlaceholderFeatureView: View {
     }
 }
 
-/// 工具栏下面的柔和淡出：内容滚到工具栏下面时渐渐融进背景，而不是被切断或盖一条实色条。
-/// 标题栏本身是透明的（`MainWindowController`），工具栏按钮浮在这层渐变之上。
-/// 只是一个静态渐变，不含实时模糊，滚动时没有额外开销。
-///
-/// 透明度曲线用 smoothstep、过渡区拉得较长：两端斜率为 0 没有折角，中段也不陡。
-/// （早先用三个停点的折线，落差集中在工具栏下沿一小段里，封面上就会出现一道台阶。）
-private struct ToolbarFade: View {
+/// 工具栏的底：和访达一样，内容滚到工具栏下面时出现一整块均匀的毛玻璃，底边一条细线；停在顶部时没有。
+/// 标题栏本身是透明的（`MainWindowController`），工具栏按钮浮在这层底之上。
+private struct ToolbarBackdrop: View {
     /// 换页标记：页面切换时不一定有滚动事件，靠它重新判断一次。
     let page: String
     /// 0 = 页面停在顶部（不显示），1 = 内容已经滚到工具栏下面。
     @State private var strength: Double = 0
-    /// 工具栏下沿之下，渐隐用掉的高度。
-    private let fadeLength: CGFloat = 56
-    /// 工具栏内最深的遮罩。
-    private let peak: Double = 0.96
-    private let steps = 24
 
     var body: some View {
         GeometryReader { proxy in
-            let bar = proxy.safeAreaInsets.top
-            let height = bar + fadeLength
-            // 在工具栏高度的 25% 处开始变淡，到整条渐变的底部为 0。
-            let start = (bar * 0.25) / max(height, 1)
-            LinearGradient(
-                stops: (0...steps).map { i in
-                    let t = Double(i) / Double(steps)
-                    let x = min(max((t - start) / (1 - start), 0), 1)
-                    let eased = x * x * (3 - 2 * x)       // smoothstep
-                    return .init(color: AppTheme.background.opacity(peak * (1 - eased)), location: t)
-                },
-                startPoint: .top, endPoint: .bottom)
-                .frame(height: height)
+            Color.clear
+                .frame(height: proxy.safeAreaInsets.top)
+                .glassSurface(.bar, in: .rectangle)
                 .opacity(strength)
                 .ignoresSafeArea(.container, edges: .top)
         }
@@ -216,7 +225,7 @@ private struct ToolbarFade: View {
     }
 }
 
-/// 监听本窗口里伸到工具栏下面的纵向滚动区域，把它离顶部的距离换算成渐变强度。
+/// 监听本窗口里伸到工具栏下面的纵向滚动区域，把它离顶部的距离换算成工具栏底的不透明度。
 /// 首页网格、SwiftUI 的 `ScrollView` 底下都是 `NSScrollView`，所以不用每个页面各接一次。
 private struct ScrollOffsetProbe: NSViewRepresentable {
     let page: String
@@ -233,7 +242,7 @@ private struct ScrollOffsetProbe: NSViewRepresentable {
     }
 
     final class ProbeView: NSView {
-        /// 滚过这么多点时渐变完全显现。
+        /// 滚过这么多点时工具栏的底完全显现。
         private static let rampDistance: CGFloat = 32
         var page = ""
         var onChange: (Double) -> Void = { _ in }
@@ -280,6 +289,8 @@ private struct ScrollOffsetProbe: NSViewRepresentable {
 
         private func maxOffset(in view: NSView, area: NSRect, barBottom: CGFloat) -> CGFloat {
             if view.isHidden { return 0 }
+            // 页面自己给固定页头铺底（`PinnedHeaderPage`），工具栏那一段也包括在内。
+            if (view as? VideoGridScrollView)?.onScrolled != nil { return 0 }
             if let scroll = view as? NSScrollView, let document = scroll.documentView {
                 let frame = scroll.convert(scroll.bounds, to: nil)
                 let overlap = min(frame.maxX, area.maxX) - max(frame.minX, area.minX)

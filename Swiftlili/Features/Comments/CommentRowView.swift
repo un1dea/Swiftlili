@@ -14,13 +14,11 @@ struct CommentRowActions {
 
 /// 一行评论。**一个 NSView，所有内容在 `draw(_:)` 里一次画完**（背景块、头像、文字、行内表情、配图、图标），
 /// 层级是 layer-backed：画一次变成位图，滚动时只是搬运这张位图，没有任何子视图要遍历、布局、更新追踪区域。
-/// 只有"正在写回复"的那一行会多一个承载 SwiftUI 输入框的子视图。
 final class CommentRowView: NSView {
     private(set) var rowLayout: CommentRowLayout?
     var actions = CommentRowActions()
     private var tasks: [Task<Void, Never>] = []
     private var pressed: Int?
-    private var composerHost: NSHostingView<AnyView>?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -34,7 +32,7 @@ final class CommentRowView: NSView {
 
     // MARK: 配置
 
-    func configure(_ layout: CommentRowLayout, composer: AnyView?) {
+    func configure(_ layout: CommentRowLayout) {
         cancelTasks()
         self.rowLayout = layout
         // 内存缓存里已有的图同步放上，滚回来不闪占位。
@@ -43,8 +41,6 @@ final class CommentRowView: NSView {
                 layout.loadedImages[item.url] = img; layout.version += 1
             }
         }
-        updateComposer(composer)
-        needsLayout = true
         needsDisplay = true
         loadMissing(layout)
     }
@@ -52,7 +48,6 @@ final class CommentRowView: NSView {
     func recycle() {
         cancelTasks()
         rowLayout = nil
-        updateComposer(nil)
     }
 
     private func allImages(_ l: CommentRowLayout) -> [CommentRowLayout.ImageItem] {
@@ -114,20 +109,6 @@ final class CommentRowView: NSView {
         }
     }
 
-    private func updateComposer(_ composer: AnyView?) {
-        guard let composer else { composerHost?.removeFromSuperview(); composerHost = nil; return }
-        if let host = composerHost { host.rootView = composer } else {
-            let host = NSHostingView(rootView: composer)
-            addSubview(host)
-            composerHost = host
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        if let rect = rowLayout?.composerRect { composerHost?.frame = rect }
-    }
-
     // MARK: 绘制
 
     /// 行内容画成一张位图贴在图层上，并缓存在排版结果里：行被回收后再滚回来，直接换上缓存，不重画。
@@ -171,9 +152,6 @@ final class CommentRowView: NSView {
             f.color.nsColor.setFill()
             NSBezierPath(roundedRect: f.rect, xRadius: f.radius, yRadius: f.radius).fill()
         }
-        CommentColor.separator.nsColor.withAlphaComponent(0.55).setFill()
-        for line in l.lines { line.fill() }
-
         if let a = l.avatar { drawImage(a, circle: true, ctx: ctx, l) }
         for item in l.images { drawImage(item, circle: false, ctx: ctx, l) }
 
@@ -181,12 +159,28 @@ final class CommentRowView: NSView {
             if let box = t.box { box.draw(at: t.rect.origin) }
             else { t.string.draw(with: t.rect, options: [.usesLineFragmentOrigin, .usesFontLeading]) }
         }
-        for s in l.symbols {
-            guard let base = NSImage(systemSymbolName: s.name, accessibilityDescription: nil) else { continue }
-            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-                .applying(.init(paletteColors: [s.color.nsColor]))
-            (base.withSymbolConfiguration(config) ?? base).draw(in: s.rect)
+        for s in l.symbols { drawSymbol(s, ctx: ctx) }
+    }
+
+    private func drawSymbol(_ s: CommentRowLayout.SymbolItem, ctx: CGContext) {
+        if s.isAsset {
+            guard let image = NSImage(named: s.name) else { return }
+            // 模板图：先画形状，再整个换成颜色（颜色可能半透明，不能盖在黑色图形上）。
+            ctx.beginTransparencyLayer(in: s.rect, auxiliaryInfo: nil)
+            image.draw(in: s.rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            s.color.nsColor.setFill()
+            s.rect.fill(using: .sourceIn)
+            ctx.endTransparencyLayer()
+            return
         }
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(.init(paletteColors: [s.color.nsColor]))
+        guard let base = NSImage(systemSymbolName: s.name, accessibilityDescription: nil),
+              let icon = base.withSymbolConfiguration(config), icon.size.width > 0, icon.size.height > 0 else { return }
+        let scale = min(s.rect.width / icon.size.width, s.rect.height / icon.size.height)
+        let size = CGSize(width: icon.size.width * scale, height: icon.size.height * scale)
+        icon.draw(in: CGRect(x: s.rect.midX - size.width / 2, y: s.rect.midY - size.height / 2, width: size.width, height: size.height),
+                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     private func drawImage(_ item: CommentRowLayout.ImageItem, circle: Bool, ctx: CGContext, _ l: CommentRowLayout) {
@@ -309,6 +303,13 @@ final class CommentRowItem: NSCollectionViewItem {
 /// 整个列表只有一个鼠标追踪：指针在可点击的位置上变手型。
 final class CommentCollectionView: NSCollectionView {
     private var showsHand = false
+    /// 每次排版之后（页脚跟着内容末尾走）。
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

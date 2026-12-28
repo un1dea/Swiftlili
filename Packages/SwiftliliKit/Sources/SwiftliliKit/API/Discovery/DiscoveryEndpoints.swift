@@ -54,10 +54,13 @@ public struct LiveSearchEndpoint: BiliEndpoint {
 /// `search_type=live_room` 的结果：直接是直播间数组。
 public struct LiveSearchPayload: Decodable, Sendable {
     public let rooms: [SearchLiveRoom]
-    private enum CodingKeys: String, CodingKey { case result }
+    /// 总页数；接口没给时为 nil。
+    public let numPages: Int?
+    private enum CodingKeys: String, CodingKey { case result, numPages }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         rooms = (try? c.decode([Lossy<SearchLiveRoom>].self, forKey: .result).compactMap(\.value)) ?? []
+        numPages = try? c.decode(Int.self, forKey: .numPages)
     }
 }
 
@@ -128,7 +131,56 @@ public struct SearchUser: Decodable, Sendable, Identifiable {
     public let upic: String
     public let fans: Int?
     public let videos: Int?
+    /// 认证说明；没认证时为空。`verifyType` 0 是个人认证，1 是机构认证。
+    public let verify: String
+    public let verifyType: Int
+    /// 正在直播时的房间号。
+    public let liveRoomID: Int64?
+    /// 接口顺带给的最近几条投稿。
+    public let recent: [SearchUserVideo]
     public var id: Int64 { mid }
+
+    private struct Verify: Decodable { let type: Int?; let desc: String? }
+    private enum CodingKeys: String, CodingKey {
+        case mid, uname, usign, upic, fans, videos, res
+        case official = "official_verify", isLive = "is_live", roomID = "room_id"
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mid = try c.decode(Int64.self, forKey: .mid)
+        uname = try c.decode(String.self, forKey: .uname)
+        usign = try c.decodeIfPresent(String.self, forKey: .usign)
+        upic = try c.decode(String.self, forKey: .upic)
+        fans = try c.decodeIfPresent(Int.self, forKey: .fans)
+        videos = try c.decodeIfPresent(Int.self, forKey: .videos)
+        let official = try? c.decode(Verify.self, forKey: .official)
+        verify = official?.desc ?? ""
+        verifyType = official?.type ?? -1
+        let room = (try? c.decode(Int64.self, forKey: .roomID)) ?? 0
+        liveRoomID = (try? c.decode(Int.self, forKey: .isLive)) == 1 && room > 0 ? room : nil
+        recent = (try? c.decode([Lossy<SearchUserVideo>].self, forKey: .res).compactMap(\.value)) ?? []
+    }
+}
+
+public struct SearchUserVideo: Decodable, Sendable, Equatable {
+    public let bvid: String
+    public let title: String
+    public let cover: String
+    /// 接口给的是 "分:秒"，秒不补零。
+    public let duration: String
+    public let play: Int?
+
+    private enum CodingKeys: String, CodingKey { case bvid, title, pic, duration, play }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bvid = try c.decode(String.self, forKey: .bvid)
+        title = try c.decode(String.self, forKey: .title)
+        cover = try c.decode(String.self, forKey: .pic)
+        let raw = (try? c.decode(String.self, forKey: .duration)) ?? ""
+        let parts = raw.split(separator: ":").compactMap { Int($0) }
+        duration = parts.count == 2 ? Formatters.duration(parts[0] * 60 + parts[1]) : raw
+        play = (try? c.decode(Int.self, forKey: .play)) ?? (try? c.decode(String.self, forKey: .play)).flatMap(Int.init)
+    }
 }
 
 public struct Lossy<Value: Decodable & Sendable>: Decodable, Sendable {
@@ -149,10 +201,12 @@ public struct PopularPayload: Decodable, Sendable { public let list: [APIVideo];
 public struct SearchPayload: Decodable, Sendable {
     public let result: [SearchResultBlock]
     public var videos: [SearchVideo] { result.first(where: { $0.resultType == "video" })?.data ?? [] }
-    private enum CodingKeys: String, CodingKey { case result }
+    public let numPages: Int?
+    private enum CodingKeys: String, CodingKey { case result, numPages }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         result = (try? container.decode([Lossy<SearchResultBlock>].self, forKey: .result).compactMap(\.value)) ?? []
+        numPages = try? container.decode(Int.self, forKey: .numPages)
     }
 }
 

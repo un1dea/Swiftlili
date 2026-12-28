@@ -14,6 +14,11 @@ public actor APIClient {
     }
 
     public func send<E: BiliEndpoint>(_ endpoint: E) async throws -> E.Response {
+        #if DEBUG
+        // 启动参数 `-debugAPIDelay 秒数`：每个接口都晚到，用来看骨架屏。
+        let delay = UserDefaults.standard.double(forKey: "debugAPIDelay")
+        if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+        #endif
         // 需要 WBI 签名的接口（目前只有评论列表）先取签名。
         // 签名结果里那份 encodedQuery 是**权威的最终查询串**：B 站校验 w_rid 时
         // 用的是规范化百分号编码，交给 URLQueryItem 会保留 `:` 不编码从而签名校验失败。

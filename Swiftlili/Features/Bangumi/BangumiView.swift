@@ -29,18 +29,20 @@ struct BangumiView: View {
 
     private var indexPage: some View {
         let cards = model.indexCards
-        return BangumiPinnedPage {
+        // 筛选条件先于列表请求，这段时间也算加载中，不能先闪一下「没有符合条件的番剧」。
+        let isLoading = model.isLoadingIndex || (cards.isEmpty && model.condition == nil && model.hasMoreIndex && model.indexError == nil)
+        return PinnedHeaderPage {
             BangumiIndexTab(model: model)
-        } content: { headerHeight, onScrolled in
+        } content: { headerHeight, _, onScrolled in
             BangumiPosterGrid(
                 cards: cards,
-                skeletonCount: model.isLoadingIndex || (model.hasMoreIndex && !cards.isEmpty) ? 6 : 0,
+                skeletonCount: cards.isEmpty ? (isLoading ? 24 : 0) : (isLoading || model.hasMoreIndex ? 6 : 0),
                 header: AnyView(Color.clear.frame(height: headerHeight + 14)),
                 onNearEnd: { Task { await model.loadMoreIndex() } },
                 onOpen: { appState.openBangumi($0.seasonID) },
                 onScrolled: onScrolled)
                 .overlay(alignment: .center) {
-                    if cards.isEmpty, !model.isLoadingIndex {
+                    if cards.isEmpty, !isLoading {
                         if let error = model.indexError {
                             BangumiErrorView(message: error) { Task { await model.loadMoreIndex() } }
                         } else {
@@ -52,49 +54,13 @@ struct BangumiView: View {
     }
 }
 
-/// 固定页头 + 从它下面滚过的内容：页头连同工具栏一起铺毛玻璃。
-/// 内容顶到窗口上沿（工具栏高度由滚动视图自己内缩），只需再让出页头的高度。
-private struct BangumiPinnedPage<Header: View, Content: View>: View {
-    @ViewBuilder var header: () -> Header
-    @ViewBuilder var content: (CGFloat, @escaping (Bool) -> Void) -> Content
-    @State private var headerHeight: CGFloat = 0
-    /// 没滚动时页头就是页面本身，内容滚到下面了才铺毛玻璃。
-    @State private var scrolled = false
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .top) {
-                content(headerHeight) { value in
-                    if value != scrolled { scrolled = value }
-                }
-                header()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 6).padding(.bottom, 10)
-                .background(GeometryReader { geo in
-                    Color.clear.preference(key: BangumiHeaderHeightKey.self, value: geo.size.height)
-                })
-                .padding(.top, proxy.safeAreaInsets.top)
-                .glassSurface(.bar, in: .rectangle, visible: scrolled)
-                .animation(.easeOut(duration: 0.15), value: scrolled)
-            }
-            .onPreferenceChange(BangumiHeaderHeightKey.self) { headerHeight = $0 }
-            .ignoresSafeArea(.container, edges: .top)
-        }
-    }
-}
-
-private struct BangumiHeaderHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-/// 首页页头是否已固定。单独成对象：只让页头那一条跟着刷新，
+/// 发现页是否已离开顶部。单独成对象：只让页头那一条跟着刷新，
 /// 写在页面或全局状态上会在越过临界点的那一帧重算所有海报架，滚动会顿一下。
 private final class BangumiPinState: ObservableObject {
     @Published var pinned = false
 }
 
-/// 主视觉滚出去之后，给工具栏那一条铺上毛玻璃。
+/// 页面一滚动就给工具栏那一条铺上毛玻璃，和其它页面一致。
 private struct BangumiDiscoverBar: View {
     @ObservedObject var state: BangumiPinState
     let height: CGFloat
@@ -132,7 +98,7 @@ struct BangumiTabBar: View {
 private struct BangumiDiscoverTab: View {
     @ObservedObject var model: BangumiViewModel
     @EnvironmentObject private var appState: AppState
-    /// 主视觉是否已滚出去。用 @State 持有但不订阅。
+    /// 是否已离开顶部。用 @State 持有但不订阅。
     @State private var pin = BangumiPinState()
     @State private var swipes = HeroSwipe()
 
@@ -140,32 +106,35 @@ private struct BangumiDiscoverTab: View {
         GeometryReader { proxy in
             // 主视觉顶到窗口上沿（工具栏下面），高度随窗口宽度走，但总给下面的货架留出第一行。
             let height = min(max(proxy.size.width * 0.42, 360), max((proxy.size.height + proxy.safeAreaInsets.top) * 0.68, 360), 540)
-            let top = proxy.safeAreaInsets.top
-            BangumiDiscoverList(
-                hero: model.rank.isEmpty
-                    ? AnyView(Rectangle().fill(Color.secondary.opacity(0.1)))
-                    : AnyView(BangumiHero(cards: Array(model.rank.prefix(5)), swipes: swipes)),
-                heroHeight: height,
-                swipes: swipes,
-                shelves: [
-                    BangumiShelfData(title: "热门追番", cards: model.hotShelf, trailing: ("全部", { model.tab = .index })),
-                    BangumiShelfData(title: "本周排行", cards: Array(model.rank.dropFirst(5).prefix(12)), showsRank: true,
-                                     trailing: ("完整榜单", { model.tab = .rank })),
-                    BangumiShelfData(title: "高分佳作", cards: model.scoreShelf),
-                    BangumiShelfData(title: "最近更新", cards: model.recentShelf),
-                ],
-                pinOffset: height - top,
-                onPinned: { pin.pinned = $0 },
-                onOpen: { appState.openBangumi($0.seasonID) })
-                .overlay(alignment: .bottom) {
-                    if let error = model.discoverError, model.hotShelf.isEmpty {
-                        BangumiErrorView(message: error) { Task { await model.loadDiscover() } }
+            if model.hotShelf.isEmpty, model.discoverError == nil {
+                BangumiDiscoverSkeleton(heroHeight: height).ignoresSafeArea(.container, edges: .top)
+            } else {
+                BangumiDiscoverList(
+                    hero: model.rank.isEmpty
+                        ? AnyView(Rectangle().fill(Color.secondary.opacity(0.1)))
+                        : AnyView(BangumiHero(cards: Array(model.rank.prefix(5)), swipes: swipes)),
+                    heroHeight: height,
+                    swipes: swipes,
+                    shelves: [
+                        BangumiShelfData(title: "热门追番", cards: model.hotShelf, trailing: ("全部", { model.tab = .index })),
+                        BangumiShelfData(title: "本周排行", cards: Array(model.rank.dropFirst(5).prefix(12)), showsRank: true,
+                                         trailing: ("完整榜单", { model.tab = .rank })),
+                        BangumiShelfData(title: "高分佳作", cards: model.scoreShelf),
+                        BangumiShelfData(title: "最近更新", cards: model.recentShelf),
+                    ],
+                    pinOffset: 1,
+                    onPinned: { pin.pinned = $0 },
+                    onOpen: { appState.openBangumi($0.seasonID) })
+                    .overlay(alignment: .bottom) {
+                        if let error = model.discoverError, model.hotShelf.isEmpty {
+                            BangumiErrorView(message: error) { Task { await model.loadDiscover() } }
+                        }
                     }
+                .overlay(alignment: .top) {
+                    BangumiDiscoverBar(state: pin, height: proxy.safeAreaInsets.top)
                 }
-            .overlay(alignment: .top) {
-                BangumiDiscoverBar(state: pin, height: proxy.safeAreaInsets.top)
+                .ignoresSafeArea(.container, edges: .top)
             }
-            .ignoresSafeArea(.container, edges: .top)
         }
     }
 }
@@ -374,6 +343,11 @@ private struct BangumiIndexTab: View {
                             .buttonStyle(.plain).pointerCursor()
                             .accessibilityLabel("清除筛选")
                         }
+                    } else if model.indexCards.isEmpty, model.indexError == nil {
+                        HStack(spacing: 8) {
+                            ForEach(0..<7, id: \.self) { _ in SkeletonBar(width: 84, height: 30, radius: 15) }
+                        }
+                        .skeletonShimmer()
                     }
                 }
                 .padding(.vertical, 2)
@@ -389,15 +363,15 @@ private struct BangumiIndexTab: View {
 // MARK: - 排行
 
 private struct BangumiRankTab: View {
+    private static let imageSize = CGSize(width: 60, height: 80)
     @ObservedObject var model: BangumiViewModel
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
-        BangumiPinnedPage {
-            FullWidthSegmented(options: [("三日榜", 3), ("周榜", 7)], selection: $model.rankDays)
-                .frame(width: 140)
-                .padding(.horizontal, BangumiLayout.inset)
-        } content: { headerHeight, onScrolled in
+        // 没有要固定的控件，页头留空，只要它的工具栏毛玻璃。
+        PinnedHeaderPage(topPadding: 0, bottomPadding: 0) {
+            Color.clear.frame(height: 0)
+        } content: { headerHeight, topInset, onScrolled in
             if !model.rank.isEmpty {
                 BangumiRowGrid(rows: model.rank.enumerated().map { i, card in
                     let rank = card.rank ?? i + 1
@@ -405,12 +379,12 @@ private struct BangumiRankTab: View {
                                       highlightsLeading: rank <= 3, image: card.cover, title: card.title,
                                       subtitle: [card.subtitle, card.follow].filter { !$0.isEmpty }.joined(separator: " · "),
                                       trailing: card.score.isEmpty ? "" : "★ " + card.score.replacingOccurrences(of: "分", with: ""))
-                }, imageSize: CGSize(width: 60, height: 80), topPadding: headerHeight, onScrolled: onScrolled, onOpen: { appState.openBangumi($0) })
+                }, imageSize: Self.imageSize, topPadding: headerHeight, onScrolled: onScrolled, onOpen: { appState.openBangumi($0) })
             } else if let error = model.rankError {
                 BangumiErrorView(message: error) { Task { await model.loadRank() } }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                BangumiRowsSkeleton(imageSize: Self.imageSize, topPadding: topInset + headerHeight)
             }
         }
     }
@@ -419,6 +393,7 @@ private struct BangumiRankTab: View {
 // MARK: - 时间表
 
 private struct BangumiTimelineTab: View {
+    private static let imageSize = CGSize(width: 112, height: 63)
     @ObservedObject var model: BangumiViewModel
     @EnvironmentObject private var appState: AppState
 
@@ -427,9 +402,15 @@ private struct BangumiTimelineTab: View {
     private var day: BangumiTimelineDay? { model.days.first { $0.id == model.selectedDayID } }
 
     var body: some View {
-        BangumiPinnedPage {
+        PinnedHeaderPage {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
+                    if model.days.isEmpty, model.timelineError == nil {
+                        HStack(spacing: 4) {
+                            ForEach(0..<13, id: \.self) { _ in SkeletonBar(width: 50, height: 32, radius: 8).frame(width: 58, height: 40) }
+                        }
+                        .skeletonShimmer()
+                    }
                     ForEach(model.days) { d in
                         let selected = d.id == model.selectedDayID
                         Button { model.selectedDayID = d.id } label: {
@@ -450,19 +431,19 @@ private struct BangumiTimelineTab: View {
                 }
                 .padding(.horizontal, BangumiLayout.inset)
             }
-        } content: { headerHeight, onScrolled in
+        } content: { headerHeight, topInset, onScrolled in
             if let day, !day.episodes.isEmpty {
                 BangumiRowGrid(rows: day.episodes.enumerated().map { i, ep in
                     BangumiRow(id: "\(day.id)-\(ep.id)-\(i)", seasonID: ep.seasonID, leading: ep.pubTime,
                                highlightsLeading: false, image: ep.epCover ?? ep.cover, title: ep.title,
                                subtitle: ep.pubIndex, trailing: ep.published ? "已更新" : "待更新")
-                }, imageSize: CGSize(width: 112, height: 63), topPadding: headerHeight, onScrolled: onScrolled, onOpen: { appState.openBangumi($0) })
+                }, imageSize: Self.imageSize, topPadding: headerHeight, onScrolled: onScrolled, onOpen: { appState.openBangumi($0) })
                 .id(day.id)
-            } else if model.isLoadingTimeline {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = model.timelineError {
+            } else if let error = model.timelineError, model.days.isEmpty {
                 BangumiErrorView(message: error) { Task { await model.loadTimeline() } }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.days.isEmpty {
+                BangumiRowsSkeleton(imageSize: Self.imageSize, topPadding: topInset + headerHeight)
             } else {
                 BangumiEmptyView(symbol: "calendar", text: "这一天没有更新")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -73,6 +73,7 @@ final class MobileUserModel: ObservableObject {
     @Published private(set) var relation: UserRelationPayload?
     @Published private(set) var videos: [Video] = []
     @Published private(set) var isLoadingProfile = true
+    @Published private(set) var isLoadingStat = true
     @Published private(set) var isLoadingVideos = false
     @Published private(set) var hasMoreVideos = true
     @Published private(set) var videosError: String?
@@ -120,6 +121,7 @@ final class MobileUserModel: ObservableObject {
     }
 
     private func loadStat() async {
+        defer { isLoadingStat = false }
         if let r = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)), r.code == 0 { stat = r.data }
     }
 
@@ -189,7 +191,9 @@ struct UserScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
     @State private var confirmUnfollow = false
-    @StateObject private var edgeLink = ScrollEdgeLink()
+    /// 资料卡可用宽度（不含右侧竖栏），窗口变化时跟着变。
+    @State private var contentWidth: CGFloat?
+    @ObservedObject private var padLayout = PadLayout.shared
     @Environment(\.dismiss) private var dismiss
     @State private var sideBar = SafeInsets.hasSideStatusBar
 
@@ -204,7 +208,6 @@ struct UserScreen: View {
     var body: some View {
         VideoCollection(
             videos: model.videos,
-            edgeLink: edgeLink,
             topInset: barHeight,
             header: AnyView(headerCard),
             headerHeight: headerHeight,
@@ -212,25 +215,22 @@ struct UserScreen: View {
             onNearEnd: { video in Task { await model.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
             onRetry: { Task { await model.loadVideos(reset: model.videos.isEmpty) } },
-            onRefresh: { await model.reload() }
+            onRefresh: { await model.reload() },
+            fadesOnlyStatusBar: true
         )
         .ignoresSafeArea()
         .background(Color(.systemBackground))
-        // 与首页同一套：iOS 26 用系统滚动边缘效果，低版本回退到毛玻璃渐变。
-        .overlay(alignment: .top) {
-            if #available(iOS 26.0, *) {
-                ScrollEdgeElement(link: edgeLink)
-                    .frame(height: barHeight + 8)
-                    .ignoresSafeArea(edges: [.top, .horizontal])
-                    .allowsHitTesting(false)
-            } else {
-                TopBlurBar(height: SafeInsets.top + 64)
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { contentWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { contentWidth = $0 }
             }
         }
         // 返回按钮画在页面里，跟页面一起移动：系统导航栏的那个在真机上刚开始侧滑返回时会瞬移到屏幕边缘。
         // 不放导航标题，昵称就在下面的资料卡里。iPhone Duo 侧边状态栏时仍交给系统工具栏。
-        .overlay(alignment: .topLeading) { if !sideBar { backButton } }
-        .duoSystemBack($sideBar) { dismiss() }
+        .overlay(alignment: .topLeading) { if !SafeInsets.hasSideBack { backButton } }
+        .sideControls($sideBar) { dismiss() }
         .task { await model.start() }
         .confirmationDialog("确定不再关注 \(model.profile?.name ?? "TA") 吗？", isPresented: $confirmUnfollow, titleVisibility: .visible) {
             Button("取消关注", role: .destructive) { Task { await model.toggleFollow() } }
@@ -266,16 +266,15 @@ struct UserScreen: View {
         if !sign.isEmpty {
             let font = UIFont.preferredFont(forTextStyle: .footnote)
             let lineHeight = font.lineHeight.rounded(.up)
-            let lines: CGFloat
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                lines = 4          // iPad 详情栏宽度不定，按最多 4 行预留
-            } else {
-                let rect = (sign as NSString).boundingRect(
-                    with: CGSize(width: (DeviceLayout.window.map { $0.bounds.width - $0.safeAreaInsets.right } ?? 0) - 32, height: .greatestFiniteMagnitude),
-                    options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
-                lines = min(4, max(1, (rect.height / lineHeight).rounded(.up)))
-            }
+            // 与签名实际的排版宽度一致（扣掉右侧竖栏和左右边距），多留的行会让下面的网格先后错开。
+            let width = (contentWidth ?? (DeviceLayout.window?.bounds.width ?? 0) - SafeInsets.right) - 32
+            let rect = (sign as NSString).boundingRect(
+                with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
+            let lines = min(4, max(1, (rect.height / lineHeight).rounded(.up)))
             height += 12 + lines * lineHeight
+        } else if isPending {
+            height += 12 + UIFont.preferredFont(forTextStyle: .footnote).lineHeight.rounded(.up)
         }
         return height
     }
@@ -298,6 +297,9 @@ struct UserScreen: View {
 
     // MARK: 资料卡
 
+    /// 资料还没到：按有签名（一行）的版式占位。
+    private var isPending: Bool { model.profile == nil && model.profileError == nil }
+
     private var headerCard: some View {
         let profile = model.profile
         let face = profile.flatMap { URL(string: $0.face.replacingOccurrences(of: "http://", with: "https://")) }
@@ -308,7 +310,9 @@ struct UserScreen: View {
                     .frame(width: 72, height: 72).clipShape(Circle())
                     .overlay(Circle().strokeBorder(Color.primary.opacity(0.08)))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(profile?.name ?? " ").font(.title3.weight(.bold)).lineLimit(1)
+                    if isPending { SkeletonLine(.title3, width: 130).skeleton() }
+                    else { Text(profile?.name ?? " ").font(.title3.weight(.bold)).lineLimit(1) }
+                    if isPending { SkeletonLine(.caption2, width: 36).padding(.vertical, 1.5).skeleton() }
                     if let profile {
                         HStack(spacing: 8) {
                             Text("LV\(profile.level)").font(.caption2.weight(.bold)).foregroundStyle(Color("AccentColor"))
@@ -321,14 +325,19 @@ struct UserScreen: View {
                     }
                     if let stat = model.stat {
                         Text("\(Formatters.count(stat.follower)) 粉丝 · \(Formatters.count(stat.following)) 关注")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize()
+                    } else if model.isLoadingStat {
+                        SkeletonLine(.footnote, width: 140).skeleton()
                     }
                 }
                 Spacer(minLength: 0)
                 if !isSelf, profile != nil { followButton }
+                else if !isSelf, isPending { SkeletonBar(width: 62, height: 34, radius: 17).skeleton() }
             }
             if let sign = profile?.sign.trimmingCharacters(in: .whitespacesAndNewlines), !sign.isEmpty {
                 Text(sign).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+            } else if isPending {
+                SkeletonLine(.footnote, width: 240).skeleton()
             }
             HStack {
                 Text("投稿视频").font(.headline)
@@ -439,7 +448,7 @@ struct FollowingsScreen: View {
                     emptyState
                 } else {
                     RowCollection(items: model.users, estimatedHeight: 72, bottomInset: 20,
-                                  footer: model.isLoading ? AnyView(ProgressView().padding(12)) : nil,
+                                  footer: model.isLoading ? AnyView(rowsSkeleton(2)) : nil,
                                   onNearEnd: { Task { await model.loadMoreIfNeeded() } },
                                   onRefresh: { await model.reload() }) { user in
                         VStack(spacing: 0) {
@@ -471,7 +480,7 @@ struct FollowingsScreen: View {
 
     @ViewBuilder private var emptyState: some View {
         if model.isLoading || !model.hasLoaded {
-            GlassLoadingView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            rowsSkeleton(14).frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
         } else if let error = model.errorMessage {
             VStack(spacing: 10) {
                 Text(error).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -480,6 +489,15 @@ struct FollowingsScreen: View {
             .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Text("还没有关注任何人").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func rowsSkeleton(_ count: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { _ in
+                MemberRowSkeleton().padding(.horizontal, 16).padding(.vertical, 12)
+                Divider().padding(.leading, 76)
+            }
         }
     }
 

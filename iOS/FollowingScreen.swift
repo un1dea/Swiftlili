@@ -67,7 +67,6 @@ private struct FollowingHub: View {
     @StateObject private var paneProgress = PagerProgress()
     /// 看过的 UP 主投稿 / 动态留着，切回来不用重新请求。
     @State private var videoModels: [Int64: MobileUserModel] = [:]
-    @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.openUser) private var openUser
 
     /// nil = 登录还在恢复，只显示骨架屏，不请求也不响应点击。
@@ -100,6 +99,7 @@ private struct FollowingHub: View {
         .allowsHitTesting(mid != nil)
         // 单独的 Task：名单没到就切走标签页会取消 `.task`，但请求要拉完，否则回来是「还没有关注任何人」。
         .task { if mid != nil, !list.hasLoaded { await Task { await list.loadMoreIfNeeded() }.value } }
+        .onSectionChange { if $0, mid != nil, !list.hasLoaded { Task { await list.loadMoreIfNeeded() } } }
         .onChange(of: list.users.first?.mid) { first in
             // 默认进入第一位 UP 主的投稿。
             if selection == nil, let first { select(.user(first)) }
@@ -118,29 +118,30 @@ private struct FollowingHub: View {
 
     private var barHeight: CGFloat { SafeInsets.top + 50 }
     private let paneHeaderHeight: CGFloat = 44
+    private var paneTop: CGFloat { SafeInsets.barTop(height: paneHeaderHeight) }
 
     private var wide: some View {
         ZStack(alignment: .top) {
             HStack(spacing: 0) {
                 userColumn
                     .frame(width: 250)
-                    .padding(.top, barHeight)
-                Divider().padding(.top, barHeight)
-                content(top: barHeight + (showsPanes ? paneHeaderHeight : 0), wide: true)
+                Divider()
+                // 右栏页头和左栏的「关注」在同一行。「全部动态」只有分段：让它的中线落在这一行上。
+                content(top: showsPanes ? paneTop + paneHeaderHeight : SafeInsets.barTop(height: TabSwitcherView.height) - 8,
+                        wide: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
-                        if showsPanes { paneHeader(selectedUser).padding(.top, barHeight) }
+                        if showsPanes { paneHeader(selectedUser).padding(.top, paneTop) }
                     }
             }
             .ignoresSafeArea(edges: .vertical)
 
-            TopScrim(height: SafeInsets.top + 64)
-            // 与侧栏按钮同一条水平中线。
+            // 与其它页面的顶栏同一条水平中线。
             Text("关注")
                 .font(.title2.weight(.bold))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 44)
-                .padding(.leading, max(16, 12 + sidebarInset))
+                .padding(.leading, 16)
                 .padding(.top, SafeInsets.barTop(height: 44))
                 .allowsHitTesting(false)
         }
@@ -149,38 +150,41 @@ private struct FollowingHub: View {
     /// 右栏页头：名字 + 「投稿 / 动态」分段 + 主页入口。
     private func paneHeader(_ user: FollowingUser?) -> some View {
         HStack(spacing: 12) {
-            if let user { Text(user.uname).font(.headline).lineLimit(1) } else { SkeletonBar(width: 110, height: 15).skeleton() }
+            if let user { Text(user.uname).font(.headline).lineLimit(1) } else { SkeletonLine(.headline, width: 110).skeleton() }
             Spacer(minLength: 8)
             TabSwitcher(titles: FollowingPane.allCases.map(\.rawValue), progress: paneProgress) { paneIndex = $0 }
-                .frame(width: 150, height: TabSwitcherView.height)
-            if let user { profileButton(user) }
+                .fixedSize()
+            // 名单没到也占住「主页」的位置，切换器不会横移。
+            if let user { profileButton(user) } else { profileLabel.hidden().overlay { SkeletonLine(.subheadline).skeleton() } }
         }
         .padding(.horizontal, 16)
         .frame(height: paneHeaderHeight)
     }
 
     private func profileButton(_ user: FollowingUser) -> some View {
-        Button { openUser(user.mid) } label: {
-            HStack(spacing: 4) {
-                Text("主页")
-                Image(systemName: "chevron.right").imageScale(.small)
-            }
-            .font(.subheadline)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
+        Button { openUser(user.mid) } label: { profileLabel }
         .buttonStyle(.plain)
         .foregroundStyle(Color("AccentColor"))
         .accessibilityLabel("\(user.uname) 的主页")
     }
 
+    private var profileLabel: some View {
+        HStack(spacing: 4) {
+            Text("主页")
+            Image(systemName: "chevron.right").imageScale(.small)
+        }
+        .font(.subheadline)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder private var userColumn: some View {
         if list.users.isEmpty, !isListPending {
-            emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+            emptyState.padding(16).padding(.top, barHeight).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             RowCollection(items: entries, key: { $0.id == selection }, margin: 8, rowSpacing: 2, estimatedHeight: 56,
-                          contentTop: 8, bottomInset: 8,
-                          footer: isListPending ? AnyView(UserColumnSkeleton()) : list.isLoading ? AnyView(ProgressView().padding(12)) : nil,
+                          topInset: barHeight, contentTop: 8, bottomInset: 8,
+                          footer: isListPending ? AnyView(UserColumnSkeleton()) : list.isLoading ? AnyView(UserColumnSkeleton(count: 2)) : nil,
                           onNearEnd: loadMoreUsers, onRefresh: {
                 await list.reload()
                 if case .user(let mid)? = selection, !list.users.contains(where: { $0.mid == mid }) {
@@ -249,8 +253,6 @@ private struct FollowingHub: View {
         let top = stripTop + stripHeight + (showsPanes ? segmentedBlock : 0)
         return ZStack(alignment: .top) {
             content(top: top)
-            // 「全部」时筛选条在动态流里，毛玻璃由动态页画在它下面（画在这一层会把筛选条一起糊住）。
-            if selection != .all { TopBlurBar(height: top + 8, solid: 0.8) }
             VStack(spacing: 8) {
                 userStrip
                 if showsPanes {
@@ -265,7 +267,7 @@ private struct FollowingHub: View {
     private var userStrip: some View {
         RowCollection(items: entries, key: { $0.id == selection }, axis: .horizontal, itemWidth: 60, margin: 14, rowSpacing: 12,
                       footer: isListPending ? AnyView(UserStripSkeleton().padding(.leading, -2))
-                          : list.isLoading ? AnyView(ProgressView().frame(width: 52, height: 52)) : nil,
+                          : list.isLoading ? AnyView(UserStripSkeleton(count: 2).padding(.leading, -2)) : nil,
                       onNearEnd: loadMoreUsers) { entry in
             if let user = entry.user {
                 stripItem(title: user.uname, selected: selection == entry.id, action: { select(entry.id) }) {
@@ -312,25 +314,31 @@ private struct FollowingHub: View {
         case .none:
             if isSelectionPending { videosSkeleton(top: top) } else { emptyState.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity) }
         case .all:
-            DynamicScreen(embeddedTop: top,
-                          backdrop: wide ? nil : AnyView(TopBlurBar(height: top + TabSwitcherView.height + 16, solid: 0.75)))
+            // 「全部 / 视频」筛选条在动态页里，毛玻璃到它下面 8pt。
+            DynamicScreen(embeddedTop: top, frostedBottom: top + 8 + TabSwitcherView.height + 8)
                 .id("all")
         case .user(let mid):
             if let model = videoModels[mid], let user = list.users.first(where: { $0.mid == mid }) {
                 PagerRepresentable(
                     pages: [
-                        AnyView(FollowingVideos(model: model, name: user.uname, topInset: top)),
-                        AnyView(DynamicScreen(hostMid: mid, embeddedTop: top))
+                        AnyView(FollowingVideos(model: model, name: user.uname, topInset: top, frostedBottom: top + (wide ? 6 : 14))),
+                        AnyView(DynamicScreen(hostMid: mid, embeddedTop: top, frostedBottom: top + (wide ? 6 : 14)))
                     ],
                     selection: $paneIndex,
                     progress: paneProgress
                 )
+                .ignoresSafeArea(edges: listEdges)
                 .id("u\(mid)")
             } else { videosSkeleton(top: top) }
         }
     }
 
-    private func videosSkeleton(top: CGFloat) -> some View { VideoCollection(videos: [], topInset: top, footer: .loading) }
+    private func videosSkeleton(top: CGFloat) -> some View {
+        VideoCollection(videos: [], topInset: top, footer: .loading).ignoresSafeArea(edges: listEdges)
+    }
+
+    /// iPad：列表铺到屏幕右边缘（滚动条贴边），内容自己让开标签栏。
+    private var listEdges: Edge.Set { UIDevice.current.userInterfaceIdiom == .pad ? .trailing : [] }
 
     @ViewBuilder private var emptyState: some View {
         if let error = list.errorMessage {
@@ -349,6 +357,7 @@ private struct FollowingVideos: View {
     @ObservedObject var model: MobileUserModel
     let name: String
     let topInset: CGFloat
+    let frostedBottom: CGFloat
     @Environment(\.openVideo) private var openVideo
 
     var body: some View {
@@ -359,7 +368,8 @@ private struct FollowingVideos: View {
             onNearEnd: { video in Task { await model.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
             onRetry: { Task { await model.loadVideos(reset: model.videos.isEmpty) } },
-            onRefresh: { await model.loadVideos(reset: true) }
+            onRefresh: { await model.loadVideos(reset: true) },
+            frostedBottom: frostedBottom
         )
         .task {
             model.knownName = name
@@ -372,36 +382,5 @@ private struct FollowingVideos: View {
         if model.isLoadingVideos { return .loading }
         if model.videos.isEmpty { return model.hasMoreVideos ? .loading : .message("还没有投稿视频", retryable: false) }
         return model.hasMoreVideos ? .none : .end("没有更多了")
-    }
-}
-
-
-/// 顶部控件（头像条 / 标签切换器）的背景：毛玻璃，从上到下平滑地变透明。
-/// 原来只有一层渐变色，下面的卡片文字 / 封面直接透出来，和头像、名字叠在一起看不清。
-struct TopBlurBar: View {
-    var height: CGFloat
-    /// 从顶部起保持实色的比例。控件行靠下的页面（头像条、数据栏）要调大，否则内容会透到文字后面。
-    var solid: Double = 0.5
-
-    /// 实色段以下沿 S 形曲线淡出；色标取得密，才看不出分界。
-    private var fade: [Gradient.Stop] {
-        (0...24).map { i in
-            let t = Double(i) / 24
-            let x = min(max((t - solid) / (1 - solid), 0), 1)
-            return .init(color: .black.opacity(1 - x * x * x * (x * (x * 6 - 15) + 10)), location: t)
-        }
-    }
-
-    var body: some View {
-        Rectangle()
-            .fill(.regularMaterial)
-            .mask(LinearGradient(stops: fade, startPoint: .top, endPoint: .bottom))
-            .overlay(Color(.systemBackground).opacity(0.25).mask(
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)))
-            .frame(height: height)
-            .frame(maxWidth: .infinity)
-            // 左右也铺出安全区：iPhone Duo 的系统状态栏 / 标签栏占右侧一列，背景不能在那里断开。
-            .ignoresSafeArea(edges: [.top, .horizontal])
-            .allowsHitTesting(false)
     }
 }

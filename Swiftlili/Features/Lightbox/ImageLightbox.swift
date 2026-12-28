@@ -61,15 +61,19 @@ struct ImageLightbox: View {
     @State private var displayIndex: Int
     /// 整排图片的横向偏移（拖动 / 双指横滑时跟手，松手后弹回 0）。
     @State private var pageDrag: CGFloat = 0
-    @State private var stageWidth: CGFloat = 1000
     @State private var zoom: CGFloat = 1
     @State private var committedZoom: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var committedOffset: CGSize = .zero
+    /// 放大后的平移（限位、惯性、回弹）。
+    @StateObject private var pan = LightboxPan()
+    @State private var dragTranslation: CGSize = .zero
+    @State private var stageSize = CGSize(width: 1000, height: 700)
+    /// 各页图片的原始尺寸，用来算放大后能拖多远。
+    @State private var imageSizes: [Int: CGSize] = [:]
     @State private var scrollTranslation: CGFloat = 0
 
     private let pageGap: CGFloat = 40
     private var count: Int { state.urls.count }
+    private var stageWidth: CGFloat { stageSize.width }
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     var body: some View {
@@ -90,18 +94,25 @@ struct ImageLightbox: View {
                             transitionRect: i == originIndex ? originRect : nil,
                             initialThumb: i == originIndex ? originThumb : nil,
                             zoom: i == displayIndex ? zoom : 1,
-                            offset: i == displayIndex ? offset : .zero,
+                            offset: i == displayIndex ? pan.offset : .zero,
+                            onImageSize: { imageSizes[i] = $0; updateBounds() },
                             onDoubleTap: toggleZoom
                         )
                         .offset(x: CGFloat(i - displayIndex) * (proxy.size.width + pageGap) + pageDrag)
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
-                .onAppear { stageWidth = proxy.size.width }
-                .onChange(of: proxy.size.width) { stageWidth = $0 }
+                .onAppear { stageSize = proxy.size }
+                .onChange(of: proxy.size) { stageSize = $0; updateBounds() }
                 .gesture(
                     MagnificationGesture()
-                        .onChanged { zoom = min(max(committedZoom * $0, 1), 4) }
+                        .onChanged {
+                            let next = min(max(committedZoom * $0, 1), 4)
+                            let factor = next / zoom
+                            zoom = next
+                            updateBounds()
+                            pan.scale(by: factor)
+                        }
                         .onEnded { _ in
                             committedZoom = zoom
                             if zoom <= 1.01 { resetZoom() }
@@ -111,14 +122,16 @@ struct ImageLightbox: View {
                     DragGesture(minimumDistance: 3)
                         .onChanged { value in
                             if zoom > 1 {
-                                offset = CGSize(width: committedOffset.width + value.translation.width,
-                                                height: committedOffset.height + value.translation.height)
+                                pan.drag(by: CGSize(width: value.translation.width - dragTranslation.width,
+                                                    height: value.translation.height - dragTranslation.height))
+                                dragTranslation = value.translation
                             } else {
                                 pageDrag = rubberBanded(value.translation.width)
                             }
                         }
                         .onEnded { value in
-                            if zoom > 1 { committedOffset = offset } else { finishPaging(translation: value.translation.width, predicted: value.predictedEndTranslation.width) }
+                            dragTranslation = .zero
+                            if zoom > 1 { pan.release(animated: !reduceMotion) } else { finishPaging(translation: value.translation.width, predicted: value.predictedEndTranslation.width) }
                         }
                 )
             }
@@ -161,8 +174,11 @@ struct ImageLightbox: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .lightboxScroll)) { note in
             handleScroll(dx: note.userInfo?["dx"] as? CGFloat ?? 0, dy: note.userInfo?["dy"] as? CGFloat ?? 0,
-                         ended: note.userInfo?["ended"] as? Bool ?? false)
+                         ended: note.userInfo?["ended"] as? Bool ?? false, wheel: note.userInfo?["wheel"] as? Bool ?? false)
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("SwiftliliDebugLightboxZoom"))) { _ in toggleZoom() }
+        #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("图片浏览")
     }
@@ -226,14 +242,16 @@ struct ImageLightbox: View {
     }
 
     /// 触控板双指滑动：没放大时横滑翻页（跟手），放大后平移图片。
-    private func handleScroll(dx: CGFloat, dy: CGFloat, ended: Bool) {
+    private func handleScroll(dx: CGFloat, dy: CGFloat, ended: Bool, wheel: Bool) {
         if zoom > 1 {
-            if !ended {
-                offset = CGSize(width: offset.width + dx, height: offset.height + dy)
-                committedOffset = offset
-            }
+            let delta = CGSize(width: dx, height: dy)
+            if wheel { pan.nudge(by: delta) }
+            else if ended { pan.release(animated: !reduceMotion) }
+            else { pan.drag(by: delta) }
             return
         }
+        // 滚轮没有「松手」，翻到一半会停在那里。
+        if wheel { return }
         if !ended {
             // 竖向为主的滑动不翻页。
             if scrollTranslation == 0, abs(dy) > abs(dx) * 1.5 { return }
@@ -249,12 +267,25 @@ struct ImageLightbox: View {
 
     private func toggleZoom() {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            if zoom > 1 { resetZoom() } else { zoom = 2; committedZoom = 2 }
+            if zoom > 1 { resetZoom() } else { zoom = 2; committedZoom = 2; updateBounds() }
         }
     }
 
     private func resetZoom() {
-        zoom = 1; committedZoom = 1; offset = .zero; committedOffset = .zero
+        zoom = 1; committedZoom = 1; pan.reset()
+    }
+
+    private func updateBounds() {
+        let fit = Self.fitSize(for: imageSizes[displayIndex] ?? CGSize(width: 4, height: 3), in: stageSize)
+        pan.setBounds(image: CGSize(width: fit.width * zoom, height: fit.height * zoom), stage: stageSize)
+    }
+
+    /// 没放大时图片的显示大小：四周留出按钮的位置。
+    fileprivate static func fitSize(for size: CGSize, in container: CGSize) -> CGSize {
+        let maxW = max(100, container.width - 160), maxH = max(100, container.height - 150)
+        let w = max(size.width, 1), h = max(size.height, 1)
+        let k = min(maxW / w, maxH / h)
+        return CGSize(width: w * k, height: h * k)
     }
 
     // MARK: 控件
@@ -284,6 +315,7 @@ private struct LightboxPage: View {
     let initialThumb: NSImage?
     let zoom: CGFloat
     let offset: CGSize
+    let onImageSize: (CGSize) -> Void
     let onDoubleTap: () -> Void
 
     @State private var image: NSImage?
@@ -308,7 +340,7 @@ private struct LightboxPage: View {
                 }
                 .foregroundStyle(.white.opacity(0.85))
             } else if shownImage != nil || transitionRect != nil {
-                let fit = fitSize(for: shownImage?.size ?? transitionRect?.size ?? CGSize(width: 4, height: 3))
+                let fit = ImageLightbox.fitSize(for: shownImage?.size ?? transitionRect?.size ?? CGSize(width: 4, height: 3), in: container)
                 let from = transitionFrom(fit: fit)
                 // 画框本身在「缩略图大小 ⇄ 适应窗口大小」之间变，图片按 aspectFill 填满画框并裁掉多余部分：
                 // 起止都和缩略图的裁切一致，过程中也不会露出原图比例。
@@ -332,14 +364,9 @@ private struct LightboxPage: View {
             }
         }
         .frame(width: container.width, height: container.height)
+        .onAppear { if let size = shownImage?.size { onImageSize(size) } }
+        .onChange(of: shownImage?.size) { if let size = $0 { onImageSize(size) } }
         .task(id: reloadToken) { await load() }
-    }
-
-    private func fitSize(for size: CGSize) -> CGSize {
-        let maxW = max(100, container.width - 160), maxH = max(100, container.height - 150)
-        let w = max(size.width, 1), h = max(size.height, 1)
-        let k = min(maxW / w, maxH / h)
-        return CGSize(width: w * k, height: h * k)
     }
 
     /// 转场起点：缩略图的大小和位置（没有就是略小的、居中的一张）。
@@ -378,6 +405,7 @@ final class LightboxContainerView: NSView {
         guard event.momentumPhase.isEmpty else { return }
         let ended = event.phase.contains(.ended) || event.phase.contains(.cancelled)
         NotificationCenter.default.post(name: .lightboxScroll, object: nil, userInfo: [
-            "dx": event.scrollingDeltaX, "dy": event.scrollingDeltaY, "ended": ended])
+            "dx": event.scrollingDeltaX, "dy": event.scrollingDeltaY, "ended": ended,
+            "wheel": event.phase.isEmpty])
     }
 }

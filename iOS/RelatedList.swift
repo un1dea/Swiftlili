@@ -11,10 +11,12 @@ struct RelatedList: View {
 
     var contentTop: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
+    var maxWidth: CGFloat = .infinity
 
     var body: some View {
-        RowCollection(items: videos, key: { [$0.title, $0.statsLine] }, margin: 16, rowSpacing: 14, estimatedHeight: 84,
-                      contentTop: contentTop + 12, bottomInset: bottomInset + 12, footer: footer) { video in
+        RowCollection(items: videos, key: { [$0.title, $0.statsLine] }, margin: 16, rowSpacing: 14, maxWidth: maxWidth, estimatedHeight: 84,
+                      contentTop: contentTop + 12, bottomInset: bottomInset + 12, trailingInset: trailingInset, footer: footer) { video in
             Button { open(video) } label: { RelatedRow(video: video) }.buttonStyle(.plain)
         }
     }

@@ -202,15 +202,14 @@ struct DynamicScreen: View {
     private let embeddedTop: CGFloat?
 
     /// 嵌入时外层给的顶部背景：要垫在筛选条下面、动态流上面，只能画在这一层。
-    private let backdrop: AnyView?
-    init(hostMid: Int64? = nil, embeddedTop: CGFloat? = nil, backdrop: AnyView? = nil) {
-        self.backdrop = backdrop
+    private let frostedBottom: CGFloat?
+    init(hostMid: Int64? = nil, embeddedTop: CGFloat? = nil, frostedBottom: CGFloat? = nil) {
+        self.frostedBottom = frostedBottom
         _model = StateObject(wrappedValue: MobileDynamicModel(hostMid: hostMid))
         self.embeddedTop = embeddedTop
     }
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
-    @Environment(\.padSidebarButtonInset) private var sidebarInset
     @Environment(\.switchSection) private var switchSection
     @State private var tabIndex = 0
     @State private var commentItem: DynamicItem?
@@ -282,33 +281,32 @@ struct DynamicScreen: View {
                 selection: $tabIndex,
                 progress: tabProgress
             )
-            .ignoresSafeArea(edges: .vertical)
+            // iPad：列表铺到屏幕右边缘（滚动条贴边），内容由 `RowCollection` 让开标签栏。
+            .ignoresSafeArea(edges: isPad ? [.vertical, .trailing] : .vertical)
 
             if let embeddedTop {
                 // 嵌入：只有「全部 / 视频」筛选条（某位 UP 主自己的动态不分类），紧贴在上方页头下面。
-                backdrop
                 if model.hostMid == nil {
                     TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
-                        .frame(maxWidth: isPad ? 200 : .infinity)
-                        .frame(maxWidth: .infinity, alignment: isPad ? .trailing : .center)
+                        // iPad 竖屏的右栏不到 500 宽，也按文字宽度。
+                        .fixedSize(horizontal: isPad, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, 14)
                         .padding(.top, embeddedTop + 8)   // 与选中 UP 主时头像条下的 8pt 间距一致
                 }
             } else {
-            TopScrim(height: SafeInsets.top + 64, color: Color(.systemBackground))
-
             if UIDevice.current.userInterfaceIdiom == .pad {
-                // iPad（HIG `toolbars.md` / `designing-for-ipados.md`）：与侧栏按钮同一水平中线的工具栏式一行——
-                // 左标题「动态」，右侧定宽分段筛选；不再用整行铺满的标签条。
+                // iPad（HIG `toolbars.md` / `designing-for-ipados.md`）：与其它页面的顶栏同一条水平中线的工具栏式一行——
+                // 左标题「动态」，右侧分段筛选；不再用整行铺满的标签条。
                 let barTop = SafeInsets.barTop(height: TabSwitcherView.height)
                 ZStack(alignment: .top) {
                     Text("动态")
                         .font(.title2.weight(.bold))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, max(16, 12 + sidebarInset))
+                        .padding(.leading, 16)
                         .frame(height: TabSwitcherView.height)
                     TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
-                        .frame(width: 200)
+                        .fixedSize()
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.trailing, 16)
                 }
@@ -316,7 +314,7 @@ struct DynamicScreen: View {
             } else {
                 // 顶部完全无背景：液态玻璃标签胶囊直接悬浮在动态流上方（低版本自动回退毛玻璃）。
                 TabSwitcher(titles: ["全部", "视频"], progress: tabProgress) { tabIndex = $0 }
-                    .padding(.leading, max(14, 12 + sidebarInset))
+                    .padding(.leading, 14)
                     .padding(.trailing, 14)
                     .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
             }
@@ -324,6 +322,7 @@ struct DynamicScreen: View {
         }
         .ignoresSafeArea(edges: .top)
         .task { await model.loadInitialIfNeeded() }
+        .onSectionChange { if $0 { Task { await model.loadInitialIfNeeded() } } }
     }
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -341,7 +340,8 @@ struct DynamicScreen: View {
             maxWidth: isPad ? 760 : 680,
             estimatedHeight: videosOnly ? 120 : 320,
             topInset: embeddedTop.map { $0 + (model.hostMid == nil ? TabSwitcherView.height + 16 : 0) } ?? 42 + SafeInsets.top,
-            bottomInset: UIDevice.current.userInterfaceIdiom == .phone ? 90 : 24,
+            frostedBottom: frostedBottom,
+            bottomInset: SafeInsets.tabBarClearance(phone: 90, pad: 24),
             footer: footer(isEmpty: items.isEmpty, videosOnly: videosOnly, emptyText: emptyText),
             onNearEnd: { if let last = model.items.last { Task { await model.loadMoreIfNeeded(current: last) } } },
             onRefresh: { await model.refresh() }
@@ -442,7 +442,7 @@ private struct DynamicCardView: View {
             }
 
             if let textContent {
-                Text(textContent)
+                EmoteText(message: textContent, emotes: (bodyModule.desc ?? bodyModule.major?.opus?.summary)?.emotes ?? [:])
                     .font(isPad ? .body : .subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -636,7 +636,7 @@ private struct DynamicCardView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color("AccentColor"))
             if let origText, !origText.isEmpty {
-                Text(origText)
+                EmoteText(message: origText, emotes: (origBody.desc ?? origBody.major?.opus?.summary)?.emotes ?? [:], height: 17)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(4)
@@ -832,6 +832,11 @@ private struct DynamicRepostSheet: View {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var summaryEmotes: [String: Comment.Content.Emote] {
+        let body = item.modules.moduleDynamic
+        return (body.desc ?? body.major?.opus?.summary)?.emotes ?? [:]
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
@@ -846,7 +851,7 @@ private struct DynamicRepostSheet: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color("AccentColor"))
                     if !summary.isEmpty {
-                        Text(summary).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        EmoteText(message: summary, emotes: summaryEmotes, height: 17).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                     }
                 }
                 .padding(10)

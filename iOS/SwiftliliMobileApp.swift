@@ -97,9 +97,11 @@ struct BiliSegmentedPicker<Item: Hashable>: View {
     let items: [Item]
     let title: (Item) -> String
     @Binding var selection: Item
+    private let fillsWidth: Bool
     @StateObject private var progress: PagerProgress
 
-    init(items: [Item], title: @escaping (Item) -> String, selection: Binding<Item>) {
+    init(items: [Item], title: @escaping (Item) -> String, selection: Binding<Item>, fillsWidth: Bool = false) {
+        self.fillsWidth = fillsWidth
         self.items = items
         self.title = title
         self._selection = selection
@@ -107,7 +109,7 @@ struct BiliSegmentedPicker<Item: Hashable>: View {
     }
 
     var body: some View {
-        TabSwitcher(titles: items.map(title), progress: progress) { index in
+        TabSwitcher(titles: items.map(title), progress: progress, fillsWidth: fillsWidth) { index in
             if items.indices.contains(index), items[index] != selection { selection = items[index] }
         }
         .frame(height: TabSwitcherView.height)
@@ -213,7 +215,13 @@ enum SafeInsets {
     }
     static var top: CGFloat {
         guard let window = DeviceLayout.window else { return 0 }
-        let top = window.safeAreaInsets.top
+        var top = window.safeAreaInsets.top
+        // iPad 窗口模式：左上角有系统的红黄绿按钮，顶栏排到它下面。全屏时没有这几个按钮，数值不变。
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            top = max(top, window.edgeInsets(for: .safeArea(cornerAdaptation: .vertical)).top)
+        }
+        // iPad 全屏播放时状态栏跟着控制按钮出没，安全区也跟着变：始终按有状态栏算，按钮和弹幕才不会跳。
+        top = max(top, StatusBarStyleCenter.shared.reservedTop)
         // iPhone Duo 的状态栏竖排在侧边，顶部安全区是 0：竖直空间够高时自己留一点边距，内容不贴着屏幕上沿。
         return top < 1 && window.bounds.height >= 600 ? 16 : top
     }
@@ -227,38 +235,30 @@ enum SafeInsets {
         guard !fullscreen, hasSideStatusBar, let window = DeviceLayout.window, window.bounds.width < 900 else { return 0 }
         return window.safeAreaInsets.right
     }
-    /// 右侧安全区：iPhone Duo 的竖排状态栏 / 标签栏在这一侧（与左侧不对称）。
-    static var right: CGFloat { DeviceLayout.window?.safeAreaInsets.right ?? 0 }
-    /// 顶栏控件（切换器、搜索框）距屏幕顶的间距。iPad 上与左上角 44pt 的侧栏按钮（系统按钮 / 我们的悬浮按钮）
-    /// 同一条水平中线：按钮中心在安全区顶 + 20pt，任何高度的控件都按这条线垂直居中。iPhone 保持原样。
+    /// 列表末尾给底部标签栏留的空。iPad 的标签栏平时在右侧，只有分屏很窄时才在底部。
+    static func tabBarClearance(phone: CGFloat, pad: CGFloat) -> CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return phone }
+        guard let window = DeviceLayout.window, !PadTabBar.isSide(width: window.bounds.width) else { return pad }
+        return PadTabBar.bottomHeight + window.safeAreaInsets.bottom + 16
+    }
+    /// 右侧安全区：iPhone Duo 的竖排状态栏 / 标签栏、iPad 的竖排标签栏在这一侧（与左侧不对称）。
+    static var right: CGFloat {
+        (DeviceLayout.window?.safeAreaInsets.right ?? 0) + (PadLayout.shared.isSide ? PadTabBar.sideWidth : 0)
+    }
+    /// 返回按钮在右侧竖栏里（iPhone Duo 是系统工具栏，iPad 是 `PadTabBar`），页面不用自己画。
+    static var hasSideBack: Bool { hasSideStatusBar || PadLayout.shared.isSide }
+    /// 标签栏在底部时盖住页面多高（不含安全区），给自己排版的视频页、直播间用。
+    static var bottomBar: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .phone ? 76 : PadLayout.shared.isSide ? 0 : PadTabBar.bottomHeight
+    }
+    /// 顶栏控件（切换器、搜索框）距屏幕顶的间距。iPad 上标题、切换器、
+    /// 搜索框在同一条水平中线：中心在安全区顶 + 24pt，任何高度的控件都按这条线垂直居中。iPhone 保持原样。
     static func barTop(height: CGFloat) -> CGFloat {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return 8 + top }
-        return top + 20 - height / 2
+        return top + 24 - height / 2
     }
-}
-
-
-/// 顶部渐变遮罩：状态栏和悬浮控件后面铺一层"背景色 → 透明"的渐变，内容从下面滚过时不会和文字 / 头像叠在一起看不清，
-/// 又没有生硬的通栏边界（`liquid-glass.md`：功能层悬浮、内容层保持连续）。
-struct TopScrim: View {
-    var height: CGFloat
-    var color: Color = Color(.systemBackground)
-
-    var body: some View {
-        LinearGradient(
-            stops: [
-                .init(color: color.opacity(0.97), location: 0),
-                .init(color: color.opacity(0.92), location: 0.45),
-                .init(color: color.opacity(0.55), location: 0.78),
-                .init(color: color.opacity(0), location: 1)
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-        .frame(height: height)
-        .frame(maxWidth: .infinity)
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-    }
+    /// 顶栏控件的底边。
+    static func barBottom(height: CGFloat) -> CGFloat { barTop(height: height) + height }
 }
 
 
@@ -323,52 +323,40 @@ extension View {
     }
 }
 
-/// 加载指示：玻璃圆盘 + 一圈转动的弧线（代替裸的 `ProgressView`），可带一行说明。
-struct GlassLoadingView: View {
-    var text: String? = nil
-
-    var body: some View {
-        VStack(spacing: 10) {
-            ZStack {
-                Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 3)
-                // 用时间驱动旋转：不受外层 `.transaction` / 动画关闭的影响，也不会因视图重建停住。
-                TimelineView(.animation) { context in
-                    let t = context.date.timeIntervalSinceReferenceDate
-                    Circle()
-                        .trim(from: 0, to: 0.28)
-                        .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees((t / 0.9).truncatingRemainder(dividingBy: 1) * 360))
-                }
-            }
-            .frame(width: 26, height: 26)
-            .glassForeground()
-            .frame(width: 64, height: 64)
-            .modifier(ClearGlassRounded(cornerRadius: 32))
-            if let text {
-                Text(text)
-                    .font(.footnote.weight(.medium))
-                    .glassForeground()
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .modifier(FloatingGlassCapsule(clear: true))
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text ?? "正在加载")
-    }
-}
-
-/// 自绘顶部的二级页面：iPhone Duo 状态栏在侧边时把返回交给系统工具栏（系统会放进右侧竖栏），
-/// 页面自己的返回按钮应按 `sideBar` 隐藏；其它情况仍隐藏导航栏。
-private struct DuoSystemBack: ViewModifier {
+/// 二级页面把返回（视频页、直播间还有播放 / 暂停、全屏）放进右侧竖栏：
+/// - iPhone Duo 状态栏在侧边时交给系统工具栏，`sideBar` 随之更新；
+/// - iPad 标签栏竖排时登记给 `PadTabBar`。
+/// 页面自己的返回按钮按 `SafeInsets.hasSideBack` 隐藏；导航栏只在 Duo 上显示。
+private struct SideControls: ViewModifier {
     @Binding var sideBar: Bool
-    let enabled: Bool
-    let action: () -> Void
+    let isFullscreen: Bool
+    /// Duo 笔记本姿态有自己的控制面板。
+    let isFolded: Bool
+    let playback: PlaybackState?
+    let canFullscreen: Bool
+    let back: () -> Void
+    @State private var id = UUID()
+    @State private var isVisible = false
+
+    /// 变了就重新登记。值从这里取：旧版 `onChange` 的闭包里，视图自己的属性还是变化前的。
+    private struct Key: Equatable {
+        let isFullscreen: Bool, playback: PlaybackState?, canFullscreen: Bool
+        static func == (a: Key, b: Key) -> Bool {
+            a.isFullscreen == b.isFullscreen && a.playback === b.playback && a.canFullscreen == b.canFullscreen
+        }
+    }
+    private var key: Key { Key(isFullscreen: isFullscreen, playback: playback, canFullscreen: canFullscreen) }
 
     func body(content: Content) -> some View {
-        let show = sideBar && enabled
+        let show = sideBar && !isFullscreen && !isFolded
         content
             .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
-            .onAppear { sideBar = SafeInsets.hasSideStatusBar }
+            .onAppear { sideBar = SafeInsets.hasSideStatusBar; isVisible = true; register(key) }
+            .onDisappear { isVisible = false; PadControls.shared.remove(id) }
+            .onSectionChange { isVisible = $0; if $0 { register(key) } else { PadControls.shared.remove(id) } }
+            .onChange(of: key) { new in
+                if isVisible { register(new) }
+            }
             .navigationBarBackButtonHidden(true)
             .toolbar(show ? .visible : .hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -376,16 +364,35 @@ private struct DuoSystemBack: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if show {
-                        Button(action: action) { Label("返回", systemImage: "chevron.backward") }
+                        Button(action: back) { Label("返回", systemImage: "chevron.backward") }
                             .tint(.primary)
+                    }
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if show, let playback {
+                        SideBarPlayButton(playback: playback)
+                        if canFullscreen {
+                            Button { playback.isFullscreen = true } label: {
+                                Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                            }
+                            .tint(.primary)
+                        }
                     }
                 }
             }
     }
+
+    private func register(_ key: Key) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        PadControls.shared.set(.init(id: id, isFullscreen: key.isFullscreen, back: back, playback: key.playback,
+                                     canFullscreen: key.canFullscreen))
+    }
 }
 
 extension View {
-    func duoSystemBack(_ sideBar: Binding<Bool>, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        modifier(DuoSystemBack(sideBar: sideBar, enabled: enabled, action: action))
+    func sideControls(_ sideBar: Binding<Bool>, isFullscreen: Bool = false, isFolded: Bool = false, playback: PlaybackState? = nil,
+                      canFullscreen: Bool = true, back: @escaping () -> Void) -> some View {
+        modifier(SideControls(sideBar: sideBar, isFullscreen: isFullscreen, isFolded: isFolded, playback: playback,
+                              canFullscreen: canFullscreen, back: back))
     }
 }

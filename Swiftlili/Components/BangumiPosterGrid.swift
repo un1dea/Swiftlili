@@ -329,7 +329,8 @@ final class BangumiPosterCardView: NSView {
     private let scoreText = CATextLayer()
     private let titleLayer = CATextLayer()
     private let subtitleLayer = CATextLayer()
-    private let hoverShadow = CALayer()
+    /// 海报和压在它上面的所有东西。悬停时只放大这一组，下面的文字不动。
+    private let coverGroup = CALayer()
     private let skeletonBars = (0..<2).map { _ in CALayer() }
 
     private var seasonID: Int64?
@@ -357,16 +358,13 @@ final class BangumiPosterCardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        // macOS 14 以前视图默认裁掉超出自己的内容：投影和放大后的封面会被切成直边。
+        clipsToBounds = false
         layerContentsRedrawPolicy = .never
 
-        hoverShadow.shadowColor = NSColor.black.cgColor
-        hoverShadow.shadowOpacity = 0
-        hoverShadow.shadowRadius = 10
-        hoverShadow.shadowOffset = CGSize(width: 0, height: 6)
-        hoverShadow.actions = noImplicitActions
-        layer?.addSublayer(hoverShadow)
-
-        layer?.addSublayer(restShadow)
+        coverGroup.actions = noImplicitActions
+        layer?.addSublayer(coverGroup)
+        coverGroup.addSublayer(restShadow)
 
         // 圆角落在图片自己身上，不让容器裁切：带子图层的裁切每帧都要离屏绘制。
         for l in [imageLayer, edge] { l.cornerRadius = Self.radius; l.cornerCurve = .continuous }
@@ -377,7 +375,7 @@ final class BangumiPosterCardView: NSView {
         poster.addSublayer(imageLayer)
         poster.addSublayer(scrim)
         poster.addSublayer(edge)
-        layer?.addSublayer(poster)
+        coverGroup.addSublayer(poster)
 
         for (t, font) in [(badgeText, Self.badgeFont), (rankText, Self.rankFont), (scoreText, Self.scoreFont),
                           (titleLayer, Self.titleFont), (subtitleLayer, Self.subtitleFont)] {
@@ -388,7 +386,8 @@ final class BangumiPosterCardView: NSView {
         }
         for t in [badgeText, rankText, scoreText] { t.foregroundColor = NSColor.white.cgColor }      // 直接写在海报上
         scoreText.alignmentMode = .right
-        for l in [badgeBackground, badgeText, rankText, scoreText, titleLayer, subtitleLayer] { layer?.addSublayer(l) }
+        for l in [badgeBackground, badgeText, rankText, scoreText] { coverGroup.addSublayer(l) }
+        for l in [titleLayer, subtitleLayer] { layer?.addSublayer(l) }
         for bar in skeletonBars { bar.cornerRadius = 4; bar.isHidden = true; bar.actions = noImplicitActions; layer?.addSublayer(bar) }
         poster.actions = noImplicitActions
         updateColors()
@@ -513,31 +512,11 @@ final class BangumiPosterCardView: NSView {
 
     // MARK: Hover
 
-    /// 整张卡片以中心为准放大并浮起（只是图层变换，不参与布局）。
     func setHovered(_ hovered: Bool, animated: Bool = true) {
-        guard hovered != isHovered, let layer else { return }
+        guard hovered != isHovered else { return }
         isHovered = hovered
-        let scale: CGFloat = hovered ? 1.04 : 1
-        let anchor = CGPoint(x: layer.anchorPoint.x * layer.bounds.width, y: layer.anchorPoint.y * layer.bounds.height)
-        let center = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
-        var transform = CATransform3DMakeTranslation((center.x - anchor.x) * (1 - scale), (center.y - anchor.y) * (1 - scale), 0)
-        transform = CATransform3DScale(transform, scale, scale, 1)
-        layer.zPosition = hovered ? 10 : 0
-        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let a = CABasicAnimation(keyPath: "transform")
-            a.fromValue = layer.presentation()?.transform ?? layer.transform
-            a.toValue = transform
-            a.duration = 0.22
-            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer.add(a, forKey: "hover")
-            let s = CABasicAnimation(keyPath: "shadowOpacity")
-            s.fromValue = hoverShadow.presentation()?.shadowOpacity ?? hoverShadow.shadowOpacity
-            s.toValue = hovered ? 0.32 : 0
-            s.duration = 0.22
-            hoverShadow.add(s, forKey: "shadow")
-        }
-        layer.transform = transform
-        hoverShadow.shadowOpacity = hovered ? 0.32 : 0
+        coverGroup.setCoverZoomed(hovered, animated: animated)
+        updateColors()
     }
 
     // MARK: Layout
@@ -550,9 +529,10 @@ final class BangumiPosterCardView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for t in [badgeText, rankText, scoreText, titleLayer, subtitleLayer] { t.contentsScale = scale }
-        poster.frame = CGRect(x: 0, y: 0, width: width, height: posterHeight)
-        hoverShadow.frame = poster.frame
-        hoverShadow.shadowPath = CGPath(roundedRect: hoverShadow.bounds, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil)
+        // 放大时不能设 frame，用 bounds + 中心点。
+        coverGroup.bounds = CGRect(x: 0, y: 0, width: width, height: posterHeight)
+        coverGroup.position = CGPoint(x: width / 2, y: posterHeight / 2)
+        poster.frame = coverGroup.bounds
         restShadow.place(under: poster.frame)
         imageLayer.frame = poster.bounds; edge.frame = poster.bounds
         let scrimHeight = CoverStyle.scrimHeight + 12
@@ -600,7 +580,7 @@ final class BangumiPosterCardView: NSView {
             imageLayer.backgroundColor = NSColor.quaternaryLabelColor.cgColor
             edge.borderColor = CoverStyle.edge.cgColor
             for bar in skeletonBars { bar.backgroundColor = NSColor.quaternaryLabelColor.cgColor }
-            titleLayer.foregroundColor = NSColor.labelColor.cgColor
+            titleLayer.foregroundColor = (isHovered ? NSColor.controlAccentColor : NSColor.labelColor).cgColor
             subtitleLayer.foregroundColor = NSColor.secondaryLabelColor.cgColor
         }
     }

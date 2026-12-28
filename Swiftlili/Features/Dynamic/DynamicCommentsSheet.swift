@@ -37,7 +37,7 @@ struct DynamicCommentsSheet: View {
             Divider()
 
             if let subject = current.commentSubject {
-                CommentsView(subject: subject, paneWidth: 560, headerTopInset: 12)
+                CommentsView(subject: subject, ownerMID: current.modules.moduleAuthor.mid, headerTopInset: 10)
             } else if isLoadingDetail {
                 CommentsSkeleton()
             } else {
@@ -125,9 +125,8 @@ struct DynamicCommentsSheet: View {
                     Text(author.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text(author.pubTime).font(.system(size: 11)).foregroundStyle(AppTheme.secondaryText).lineLimit(1)
                 }
-                if let text = current.modules.moduleDynamic.desc?.text, !text.isEmpty {
-                    Text(text)
-                        .font(.system(size: 12.5))
+                if let desc = current.modules.moduleDynamic.desc, !desc.text.isEmpty {
+                    EmoteText(message: desc.text, emotes: desc.emotes, pointSize: 12.5)
                         .foregroundStyle(AppTheme.primaryText)
                         .lineSpacing(3)
                         .lineLimit(3)

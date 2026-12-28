@@ -6,10 +6,11 @@ enum SearchKind: String, CaseIterable, Identifiable {
     case user
     case live
     case bangumi
+    case film
 
     var id: String { rawValue }
     var title: String {
-        switch self { case .video: return "视频"; case .user: return "UP主"; case .live: return "直播间"; case .bangumi: return "番剧" }
+        switch self { case .video: return "视频"; case .user: return "UP主"; case .live: return "直播间"; case .bangumi: return "番剧"; case .film: return "影视" }
     }
 }
 
@@ -21,7 +22,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: "首页"
-        case .popular: "热门"
+        case .popular: "榜单"
         case .search: "搜索"
         case .video: "视频"
         case .user: "UP主"
@@ -89,7 +90,16 @@ enum AppDestination: String, CaseIterable, Identifiable {
 @MainActor
 final class AppState: ObservableObject {
     static let shared = AppState()
-    @Published var selection: AppDestination = .home
+    /// 换页时立刻调用（早于新页面第一次排版），窗口外壳用它把右侧栏先摆好。
+    var onSelectionChange: (() -> Void)?
+    @Published var selection: AppDestination = .home {
+        didSet {
+            // 进页面时记下它放的是哪一条，离开后保留，进出小窗的动画据此判断。
+            if selection == .video { PlaybackController.shared.pageMediaID = selectedBVID }
+            if selection == .liveRoom { PlaybackController.shared.pageMediaID = selectedLiveRoomID.map { "live:\($0)" } }
+            if selection != oldValue { onSelectionChange?() }
+        }
+    }
     /// 视频播放页右侧卡片是否收起（躲到窗口边缘）。记在本机，重启 App 依然生效。
     /// 与直播间的卡片（`LiveChatCenter.isPinned`）分开记，两个页面各自一份。
     @Published var isInspectorOpen: Bool = {
@@ -164,6 +174,33 @@ final class AppState: ObservableObject {
         var liveRoomID: Int64?
         var bangumiSeasonID: Int64?
         var seasonID: Int64?
+        var sidebarUser: SidebarUser?
+    }
+
+    /// 从侧栏「关注」分组打开的 UP 主：在直播就进直播间，否则进主页。侧栏据此高亮那一行。
+    struct SidebarUser: Equatable {
+        var mid: Int64
+        var roomID: Int64?
+    }
+    private var sidebarUser: SidebarUser?
+    /// 当前这一屏还是不是从侧栏打开的那一屏。
+    private var currentSidebarUser: SidebarUser? {
+        guard let sidebarUser else { return nil }
+        if let room = sidebarUser.roomID { return selection == .liveRoom && selectedLiveRoomID == room ? sidebarUser : nil }
+        return selection == .user && selectedUserMID == sidebarUser.mid ? sidebarUser : nil
+    }
+
+    func openFromSidebar(_ user: SidebarUser) {
+        guard currentSidebarUser != user else { return }
+        sidebarUser = user
+        if let room = user.roomID {
+            selectedLiveRoomID = room
+            liveRoomPresentationID += 1
+            selection = .liveRoom
+        } else {
+            selectedUserMID = user.mid
+            selection = .user
+        }
     }
 
     private(set) var navigationHistory: [NavigationEntry] = []
@@ -177,7 +214,8 @@ final class AppState: ObservableObject {
             userMID: selectedUserMID,
             liveRoomID: selectedLiveRoomID,
             bangumiSeasonID: selectedBangumiSeasonID,
-            seasonID: selectedSeasonID
+            seasonID: selectedSeasonID,
+            sidebarUser: currentSidebarUser
         )
     }
 
@@ -192,6 +230,7 @@ final class AppState: ObservableObject {
         selectedLiveRoomID = entry.liveRoomID
         selectedBangumiSeasonID = entry.bangumiSeasonID
         selectedSeasonID = entry.seasonID
+        sidebarUser = entry.sidebarUser
         if entry.selection == .video { videoPresentationID += 1 }
         if entry.selection == .liveRoom { liveRoomPresentationID += 1 }
         selection = entry.selection
@@ -203,11 +242,14 @@ final class AppState: ObservableObject {
         )
     }
 
-    var sidebarSelection: AppDestination? {
-        if selection.appearsInSidebar { return selection }
-        return navigationHistory.reversed()
-            .first(where: { $0.selection.appearsInSidebar })?
-            .selection
+    enum SidebarSelection: Equatable { case page(AppDestination), user(Int64) }
+    /// 侧栏高亮哪一行：当前页不在侧栏里时，取最近一个在侧栏里的页面。
+    var sidebarSelection: SidebarSelection? {
+        for entry in [snapshot()] + navigationHistory.reversed() {
+            if let user = entry.sidebarUser { return .user(user.mid) }
+            if entry.selection.appearsInSidebar { return .page(entry.selection) }
+        }
+        return nil
     }
 
     func focusSearch() { searchFocusRequest += 1 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct AuthenticatedUser: Equatable, Sendable {
+public struct AuthenticatedUser: Equatable, Codable, Sendable {
     public let id: Int64
     public let name: String
     public let avatarURL: URL?
@@ -25,15 +25,53 @@ public actor AuthService {
     private let client = APIClient.shared
     private let store = CredentialStore.shared
 
+    /// 启动时恢复登录。返回 nil 只表示真的没登录（没有凭据，或服务器明确说未登录）；
+    /// 请求失败时用上次确认过的账号资料，不会因为一次网络问题显示成未登录。
     public func restoreSession() async throws -> AuthenticatedUser? {
         for cookie in try await store.load() { HTTPCookieStorage.shared.setCookie(cookie) }
         try? await ensureDeviceIdentity()
-        let user = try await currentUser()
-        if user != nil {
-            try? await persistCurrentCookies()
+        guard hasLoginCookie else { rememberUser(nil); return nil }
+        // 还没有存过资料（升级后第一次启动）时多试两次。
+        var retryDelays: [UInt64] = [1, 2]
+        while true {
+            do {
+                let user = try await currentUser()
+                if user != nil { try? await persistCurrentCookies() }
+                return user
+            } catch {
+                if let user = rememberedUser { return user }
+                guard !retryDelays.isEmpty else { throw error }
+                try await Task.sleep(nanoseconds: retryDelays.removeFirst() * 1_000_000_000)
+            }
         }
+    }
+
+    // MARK: 上次确认过的账号资料
+
+    private static let userKey = "session.lastUser"
+
+    private func loginCookie(_ name: String) -> String? {
+        HTTPCookieStorage.shared.cookies?.first { $0.name == name && $0.domain.hasSuffix("bilibili.com") && !$0.value.isEmpty }?.value
+    }
+
+    private var hasLoginCookie: Bool { loginCookie("SESSDATA") != nil }
+
+    /// 只在凭据属于同一个账号时才用。
+    private var rememberedUser: AuthenticatedUser? {
+        guard let data = UserDefaults.standard.data(forKey: Self.userKey),
+              let user = try? JSONDecoder().decode(AuthenticatedUser.self, from: data) else { return nil }
+        if let id = loginCookie("DedeUserID"), id != String(user.id) { return nil }
         return user
     }
+
+    private func rememberUser(_ user: AuthenticatedUser?) {
+        UserDefaults.standard.set(user.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.userKey)
+    }
+
+    #if DEBUG
+    /// 启动参数 `-debugFailSession 次数`：前几次查询当前账号按断网处理。
+    private var debugFailures = UserDefaults.standard.integer(forKey: "debugFailSession")
+    #endif
 
     public func generateQRCode() async throws -> QRCodePayload {
         try await ensureDeviceIdentity()
@@ -151,15 +189,25 @@ public actor AuthService {
     }
 
     public func currentUser() async throws -> AuthenticatedUser? {
+        #if DEBUG
+        if debugFailures > 0 { debugFailures -= 1; throw URLError(.notConnectedToInternet) }
+        #endif
         let response = try await client.send(CurrentUserEndpoint())
+        // -101 是「账号未登录」；其它错误码（风控、服务异常）不能当成未登录。
+        guard response.code == 0 || response.code == -101 else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
         guard response.code == 0, let data = response.data, data.isLogin,
-              let id = data.mid, let name = data.uname else { return nil }
+              let id = data.mid, let name = data.uname else {
+            rememberUser(nil)
+            return nil
+        }
         let vipDueDate = data.vipDueDate.flatMap { milliseconds -> Date? in
             guard milliseconds > 0 else { return nil }
             let timestamp = TimeInterval(milliseconds)
             return Date(timeIntervalSince1970: timestamp > 100_000_000_000 ? timestamp / 1_000 : timestamp)
         }
-        return AuthenticatedUser(
+        let user = AuthenticatedUser(
             id: id,
             name: name,
             avatarURL: secureImageURL(data.face),
@@ -167,6 +215,8 @@ public actor AuthService {
             vipType: data.vipType ?? 0,
             vipDueDate: vipDueDate
         )
+        rememberUser(user)
+        return user
     }
 
     public func prepareAuthenticatedRequest() async throws {
@@ -185,6 +235,7 @@ public actor AuthService {
     }
 
     public func logout() async throws {
+        rememberUser(nil)
         for cookie in HTTPCookieStorage.shared.cookies ?? [] where cookie.domain.hasSuffix("bilibili.com") {
             HTTPCookieStorage.shared.deleteCookie(cookie)
         }

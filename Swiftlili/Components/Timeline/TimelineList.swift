@@ -30,6 +30,9 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
     var restoreKey: String?
     /// 翻页加载中：在末尾追加一条骨架卡片。
     var isLoadingMore = false
+    /// 固定页头（`PinnedHeaderPage`）的高度，同 `VideoGrid`。
+    var pinnedHeader: CGFloat = 0
+    var onScrolled: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -120,6 +123,8 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
                 pendingRestore = ScrollPositionStore.offset(for: key)
             }
             parent = new
+            scrollView.pinnedHeader = new.pinnedHeader
+            scrollView.onScrolled = new.onScrolled
             // 滚动视图还没有真实宽度（刚创建、还没排版）时不能量高度：按错误宽度量出的高度会让 16:9 的封面
             // 被塞进过矮 / 过高的行，宽度到了再重量时就是"先小后大"。等 `frameChanged` 拿到宽度后立刻重来。
             guard scrollView.contentView.bounds.width > 1 else { needsFirstUpdate = true; return }

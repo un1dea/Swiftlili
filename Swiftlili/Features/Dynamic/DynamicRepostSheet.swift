@@ -42,6 +42,11 @@ struct DynamicRepostSheet: View {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var summaryEmotes: [String: Comment.Content.Emote] {
+        let body = item.modules.moduleDynamic
+        return (body.desc ?? body.major?.opus?.summary)?.emotes ?? [:]
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("转发动态").font(.headline)
@@ -69,7 +74,7 @@ struct DynamicRepostSheet: View {
                 Text("@\(item.modules.moduleAuthor.name)")
                     .font(.system(size: 12, weight: .semibold))
                 if !summary.isEmpty {
-                    Text(summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3)
+                    EmoteText(message: summary, emotes: summaryEmotes, pointSize: 12).foregroundStyle(.secondary).lineLimit(3)
                 }
             }
             .padding(10)

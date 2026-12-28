@@ -13,6 +13,8 @@ final class MobileCommentsModel: ObservableObject {
     /// 展开了全部回复的评论、自动补过回复的评论。放在这里而不是行里：格子会被复用，滚走再回来要还在。
     @Published var expandedReplies: Set<Int64> = []
     @Published var autoLoadedReplies: Set<Int64> = []
+    /// 顶部输入框里还没发出去的内容。单独一个对象：打字时不重算整个评论列表。
+    let draft = CommentDraft()
     private var subject: CommentSubject?
     private var seenRevision = -1
 
@@ -130,6 +132,85 @@ final class MobileCommentsModel: ObservableObject {
     var errorText: String? { vm.errorMessage }
 }
 
+@MainActor
+final class CommentDraft: ObservableObject {
+    @Published var text = ""
+    @Published var isSending = false
+}
+
+/// 评论区顶部的发评论框：点进去直接打字。
+private struct InlineCommentComposer: View {
+    let model: MobileCommentsModel
+    @ObservedObject var draft: CommentDraft
+    let isLoggedIn: Bool
+    @FocusState private var focused: Bool
+
+    private var canSend: Bool { !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.isSending }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // 多行输入框的基线对不齐图标，按顶部对齐。
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "square.and.pencil")
+                    .font(.subheadline)
+                    .foregroundStyle(Color("AccentColor"))
+                if isLoggedIn {
+                    TextField("发一条友善的评论…", text: $draft.text, axis: .vertical)
+                        .font(.subheadline)
+                        .lineLimit(1...5)
+                        .focused($focused)
+                } else {
+                    Text("登录后发表评论…").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            Spacer(minLength: 0)
+            // 一直占着位置，出现按钮时框不变高。
+            HStack(spacing: 16) {
+                Spacer()
+                Button("取消") { focused = false }
+                    .foregroundStyle(.secondary)
+                    .opacity(focused ? 1 : 0)
+                    .disabled(!focused)
+                Button(action: send) {
+                    Group {
+                        if draft.isSending { ProgressView().controlSize(.small) } else { Text("发送").fontWeight(.semibold) }
+                    }
+                    .frame(width: 56, height: 28)
+                    .foregroundStyle(canSend ? .white : .secondary)
+                    .background(canSend ? Color("AccentColor") : Color.secondary.opacity(0.15), in: Capsule())
+                }
+                .disabled(!canSend)
+                .opacity(focused || !draft.text.isEmpty ? 1 : 0)
+            }
+            .font(.subheadline)
+            .buttonStyle(.plain)
+            .frame(height: 28)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 78, alignment: .topLeading)
+        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isLoggedIn { focused = true } else { model.message = "请先登录后再发表评论" }
+        }
+    }
+
+    private func send() {
+        let text = draft.text
+        draft.isSending = true
+        Task {
+            if await model.post(message: text, replyingTo: nil) {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                draft.text = ""
+                focused = false
+            }
+            draft.isSending = false
+        }
+    }
+}
+
 /// 整个评论区就是一个列表：`header` 随评论一起滚动，外面不要再套滚动视图。
 struct CommentsList: View {
     @ObservedObject var model: MobileCommentsModel
@@ -141,44 +222,25 @@ struct CommentsList: View {
     var header: AnyView?
     var contentTop: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
+    var maxWidth: CGFloat = .infinity
 
     @State private var composerRequest: ComposerRequest?
     @State private var pendingDelete: Comment?
 
     struct ComposerRequest: Identifiable {
         let id = UUID()
-        let replyingTo: Comment?
+        let replyingTo: Comment
     }
 
     /// 发评论入口 + 排序。
     private var controls: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 发评论入口：放在排序栏上方，可容纳 3 行文字的圆角矩形；点击打开半屏输入面板。
-            Button {
-                if currentUserID == nil {
-                    model.message = "请先登录后再发表评论"
-                } else {
-                    composerRequest = ComposerRequest(replyingTo: nil)
-                }
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.subheadline)
-                        .foregroundStyle(Color("AccentColor"))
-                    Text(currentUserID == nil ? "登录后发表评论…" : "发一条友善的评论…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(minHeight: 78, alignment: .topLeading)
-                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
+            // 发评论：放在排序栏上方，直接在框里输入。
+            InlineCommentComposer(model: model, draft: model.draft, isLoggedIn: currentUserID != nil)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
 
             HStack {
                 BiliSegmentedPicker(
@@ -201,8 +263,8 @@ struct CommentsList: View {
         RowCollection(
             items: subject == nil ? [] : model.items,
             key: { [AnyHashable($0.like), AnyHashable($0.action), AnyHashable($0.replyCount), AnyHashable($0.replies.count), AnyHashable(currentUserID)] },
-            estimatedHeight: 120,
-            contentTop: contentTop, bottomInset: bottomInset,
+            maxWidth: maxWidth, estimatedHeight: 120,
+            contentTop: contentTop, bottomInset: bottomInset, trailingInset: trailingInset,
             header: AnyView(VStack(alignment: .leading, spacing: 0) {
                 header
                 // 评论对象还没到也先放好，免得骨架屏先贴顶、随后被顶下去。
@@ -322,12 +384,17 @@ struct CommentRowView: View {
                     }
                     .buttonStyle(.plain)
                     Button { Task { await model.like(comment) } } label: {
-                        Label(comment.like > 0 ? Formatters.count(comment.like) : "赞",
-                              systemImage: comment.action == 1 ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        HStack(spacing: 4) {
+                            Image(comment.action == 1 ? "IconActionLikeFill" : "IconActionLike")
+                                .renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
+                                .accessibilityHidden(true)
+                            Text(comment.like > 0 ? Formatters.count(comment.like) : "赞")
+                        }
                             .font(.caption)
                             .foregroundStyle(comment.action == 1 ? Color("AccentColor") : .secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel((comment.action == 1 ? "取消点赞" : "点赞") + "，\(comment.like)")
                 }
             }
         }
@@ -416,8 +483,9 @@ struct CommentRowView: View {
 }
 
 /// 发表评论 / 回复评论的输入面板。
+/// 回复某条评论的弹层（直接评论在列表顶部的框里输入）。
 private struct CommentComposerSheet: View {
-    let replyingTo: Comment?
+    let replyingTo: Comment
     let isSubmitting: Bool
     let onSubmit: (String) async -> Bool
 
@@ -430,21 +498,19 @@ private struct CommentComposerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 10) {
-                if let target = replyingTo {
-                    HStack(spacing: 6) {
-                        Text("回复 @\(target.member.uname)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color("AccentColor"))
-                        Text(target.content.message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 16)
+                HStack(spacing: 6) {
+                    Text("回复 @\(replyingTo.member.uname)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("AccentColor"))
+                    Text(replyingTo.content.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+                .padding(.horizontal, 16)
 
                 TextField(
-                    replyingTo == nil ? "发一条友善的评论…" : "回复 @\(replyingTo!.member.uname)…",
+                    "回复 @\(replyingTo.member.uname)…",
                     text: $text,
                     axis: .vertical
                 )
@@ -457,7 +523,7 @@ private struct CommentComposerSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.top, 8)
-            .navigationTitle(replyingTo == nil ? "发表评论" : "回复评论")
+            .navigationTitle("回复评论")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -491,54 +557,68 @@ struct CommentText: View {
     let content: Comment.Content
     /// 非 nil = 楼中楼预览：小一号字，正文前带「昵称：」。
     var author: String?
-    @State private var images: [String: UIImage] = [:]
 
     var body: some View {
-        Group {
-            if let author {
-                Text(author).fontWeight(.semibold).foregroundColor(Color("AccentColor")) + Text("：") + composed
-            } else {
-                composed
-            }
-        }
-        .font(author == nil ? .subheadline : .footnote)
-        .fixedSize(horizontal: false, vertical: true)
-        .task(id: content.message) { await loadEmotes() }
+        EmoteText(message: content.message, emotes: content.emotes,
+                  lead: author.map { Text($0).fontWeight(.semibold).foregroundColor(Color("AccentColor")) + Text("：") },
+                  height: author == nil ? 20 : 17)
+            .font(author == nil ? .subheadline : .footnote)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 带行内表情的文字，评论和动态共用。字体由外面给。
+struct EmoteText: View {
+    let message: String
+    let emotes: [String: Comment.Content.Emote]
+    var lead: Text?
+    /// 小表情的高度，大表情按比例放大。
+    var height: CGFloat = 20
+    @State private var images: [String: UIImage] = [:]
+    @State private var failed: Set<String> = []
+
+    var body: some View {
+        composed.task(id: message) { await loadEmotes() }
     }
 
     private var composed: Text {
-        if content.emotes.isEmpty { return Text(content.message) }
-        var result = Text("")
-        var rest = content.message[...]
-        while let open = rest.firstIndex(of: "["), let close = rest[open...].firstIndex(of: "]") {
-            let key = String(rest[open...close])
-            result = result + Text(String(rest[..<open]))
-            if let image = images[key] {
-                let small = (content.emotes[key]?.size ?? 1) == 1
-                let height: CGFloat = author == nil ? (small ? 20 : 36) : (small ? 17 : 30)
+        EmotePiece.split(message, emotes: emotes).reduce(lead ?? Text(verbatim: "")) { result, piece in
+            switch piece {
+            case .text(let string):
+                return result + Text(verbatim: string)
+            case .emote(let key, let emote):
+                let height = emote.size == 1 ? height : (height * 1.8).rounded()
+                // 缓存里有的第一帧就显示；还没到的用同样大小的透明图占位，图片到了行高不变。
+                let image = images[key] ?? Self.url(emote).flatMap { EmoteCache.shared.object(forKey: $0 as NSURL) }
+                    ?? (failed.contains(key) ? nil : EmoteCache.blank)
+                guard let image else { return result + Text(verbatim: key).foregroundColor(.secondary) }
                 // 内嵌图片默认坐在基线上、整体偏高：下沉一点，让表情与文字视觉居中。
-                result = result + Text(Image(uiImage: image.scaled(toHeight: height))).baselineOffset(-height * 0.2)
-            } else {
-                result = result + Text(key).foregroundColor(.secondary)
+                return result + Text(Image(uiImage: image.scaled(toHeight: height))).baselineOffset(-height * 0.2)
             }
-            rest = rest[rest.index(after: close)...]
         }
-        return result + Text(String(rest))
     }
 
     private func loadEmotes() async {
-        for (key, emote) in content.emotes where images[key] == nil {
-            guard let url = URL(string: emote.url.replacingOccurrences(of: "http://", with: "https://")) else { continue }
+        for (key, emote) in emotes where images[key] == nil {
+            guard let url = Self.url(emote) else { failed.insert(key); continue }
             if let cached = EmoteCache.shared.object(forKey: url as NSURL) { images[key] = cached; continue }
             if let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) {
                 EmoteCache.shared.setObject(image, forKey: url as NSURL)
                 images[key] = image
+            } else if !Task.isCancelled {
+                failed.insert(key)
             }
         }
+    }
+
+    private static func url(_ emote: Comment.Content.Emote) -> URL? {
+        URL(string: emote.url.replacingOccurrences(of: "http://", with: "https://"))
     }
 }
 
 private enum EmoteCache {
+    nonisolated(unsafe) static let blank = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in }
+
     nonisolated(unsafe) static let shared: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>(); cache.countLimit = 300; return cache
     }()

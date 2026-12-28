@@ -34,6 +34,37 @@ extension UIImage {
     }
 }
 
+/// 综合热门推荐理由的分类：不透明的亮底和图标，和 macOS 版同一套。
+enum CoverTagKind {
+    case views, likes, shares, rising
+
+    init?(_ text: String) {
+        if text.hasSuffix("播放") { self = .views }
+        else if text.hasSuffix("点赞") { self = .likes }
+        else if text.hasSuffix("分享") { self = .shares }
+        else if text.hasSuffix("飙升") { self = .rising }
+        else { return nil }
+    }
+
+    var color: UIColor {
+        switch self {
+        case .views: UIColor(red: 0, green: 0.682, blue: 0.925, alpha: 1)
+        case .likes: CoverStyle.accentTag
+        case .shares: UIColor(red: 0.204, green: 0.78, blue: 0.349, alpha: 1)
+        case .rising: UIColor(red: 1, green: 0.584, blue: 0, alpha: 1)
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .views: "IconTagViews"
+        case .likes: "IconTagLikes"
+        case .shares: "IconTagShares"
+        case .rising: "IconTagRising"
+        }
+    }
+}
+
 // MARK: - UIKit
 
 /// 列表格子里的封面：图片 + 底部渐变 + 发丝边，文字等子视图加在它上面。

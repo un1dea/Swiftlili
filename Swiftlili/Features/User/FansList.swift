@@ -8,6 +8,8 @@ struct FansList: NSViewRepresentable {
     var total: Int
     var following: Set<Int64>
     var busy: Set<Int64>
+    /// 翻页加载中：在末尾追加几行骨架。
+    var isLoadingMore = false
     var open: (Int64) -> Void
     var setFollow: (Int64, Bool) -> Void
     var onNearEnd: () -> Void
@@ -28,6 +30,9 @@ struct FansList: NSViewRepresentable {
         private var dataSource: NSCollectionViewDiffableDataSource<Int, Int64>!
         private var byID: [Int64: FanUser] = [:]
         private var ids: [Int64] = []
+        private var showsSkeleton = false
+        /// 骨架行用负数 id，不会和 UID 冲突。
+        private static let skeletonIDs: [Int64] = [-1, -2, -3, -4]
         private var parent: FansList?
 
         private static let itemID = NSUserInterfaceItemIdentifier("FanItem")
@@ -85,11 +90,12 @@ struct FansList: NSViewRepresentable {
             parent = new
             byID = Dictionary(new.fans.map { ($0.mid, $0) }, uniquingKeysWith: { a, _ in a })
             let newIDs = new.fans.map(\.mid)
-            if newIDs != ids {
+            if newIDs != ids || new.isLoadingMore != showsSkeleton {
                 ids = newIDs
+                showsSkeleton = new.isLoadingMore
                 var snapshot = NSDiffableDataSourceSnapshot<Int, Int64>()
                 snapshot.appendSections([0])
-                snapshot.appendItems(newIDs)
+                snapshot.appendItems(newIDs + (showsSkeleton ? Self.skeletonIDs : []))
                 // 时长 0 的增量更新：已有单元格不重建（`animatingDifferences: false` 在 AppKit 里等于 reloadData）。
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
@@ -107,6 +113,7 @@ struct FansList: NSViewRepresentable {
         }
 
         private func configure(_ cell: FanItem, _ id: Int64) {
+            guard id > 0 else { cell.row.configureSkeleton(); return }
             guard let fan = byID[id], let parent else { return }
             cell.row.configure(fan, isFollowing: parent.following.contains(id), isBusy: parent.busy.contains(id))
             cell.row.open = { [weak self] in self?.parent?.open(id) }
@@ -157,6 +164,8 @@ private final class FanRowView: NSView {
     private var imageTask: Task<Void, Never>?
     private var isVIP = false
     private var hovering = false { didSet { needsDisplay = true } }
+    private var isSkeleton = false
+    private let skeletonBars = [CALayer(), CALayer()]
 
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
@@ -179,11 +188,28 @@ private final class FanRowView: NSView {
         menu.addItem(withTitle: "取消关注", action: #selector(unfollow), keyEquivalent: "").target = self
         followedMenu.pullDownMenu = menu
         [avatar, name, sign, followButton, followedMenu].forEach(addSubview)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        for bar in skeletonBars { bar.cornerRadius = 5; bar.isHidden = true; layer?.addSublayer(bar) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func configureSkeleton() {
+        reset()
+        setSkeleton(true)
+        setAccessibilityLabel(nil)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private func setSkeleton(_ on: Bool) {
+        isSkeleton = on
+        name.isHidden = on
+        for bar in skeletonBars { bar.isHidden = !on }
+        if on { for view in [sign, followButton, followedMenu] as [NSView] { view.isHidden = true } }
+    }
+
     func configure(_ fan: FanUser, isFollowing: Bool, isBusy: Bool) {
+        setSkeleton(false)
         name.stringValue = fan.uname
         sign.stringValue = fan.sign
         isVIP = fan.vip?.vipStatus == 1
@@ -225,6 +251,14 @@ private final class FanRowView: NSView {
     override func layout() {
         super.layout()
         avatar.frame = NSRect(x: 10, y: (bounds.height - 44) / 2, width: 44, height: 44)
+        if isSkeleton {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            skeletonBars[0].frame = CGRect(x: 66, y: bounds.midY - 14, width: 100, height: 12)
+            skeletonBars[1].frame = CGRect(x: 66, y: bounds.midY + 5, width: 150, height: 10)
+            CATransaction.commit()
+            return
+        }
         let button: NSView = followButton.isHidden ? followedMenu : followButton
         let size = button.intrinsicContentSize
         button.frame = NSRect(x: bounds.width - size.width - 10, y: (bounds.height - size.height) / 2,
@@ -240,13 +274,26 @@ private final class FanRowView: NSView {
     override func updateLayer() {
         layer?.backgroundColor = hovering ? NSColor.labelColor.withAlphaComponent(0.05).cgColor : NSColor.clear.cgColor
         avatar.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        for bar in skeletonBars { bar.backgroundColor = NSColor.quaternaryLabelColor.cgColor }
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        let inside = !isSkeleton && isPointerInside(event)
+        if inside != hovering { hovering = inside }
+    }
     override func mouseExited(with event: NSEvent) { hovering = false }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observeScrolling(#selector(syncHover))
+    }
+    @objc private func syncHover() {
+        let inside = !isSkeleton && isUnderPointer
+        if inside != hovering { hovering = inside }
+    }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { open() }
+        if !isSkeleton, bounds.contains(convert(event.locationInWindow, from: nil)) { open() }
     }
     override func isAccessibilityElement() -> Bool { false }
     override func accessibilityPerformPress() -> Bool { open(); return true }

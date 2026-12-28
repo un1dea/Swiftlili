@@ -4,16 +4,17 @@ import SwiftliliKit
 struct CachedAsyncImage: View {
     private struct TaskKey: Hashable { let url: URL?; let attempt: Int }
     let url: URL?
-    var placeholderSymbol = "photo"
+    /// 头像的占位图标。其它图片不传：加载中是骨架，失败是一块灰底。
+    var placeholderSymbol: String?
     var contentMode: ContentMode = .fill
     /// Longest edge this image is ever drawn at, in pixels. Leave it at the
     /// default for full-width artwork; pass a real size for anything small and
     /// repeated - an avatar decoded at 960px costs ~3.6MB of cache and is
     /// resampled on every scrolled frame for the sake of a 38pt circle.
     var maximumPixelSize = ImageRepository.defaultMaximumPixelSize
-    /// 加载中转圈、失败显示「点击重试」（评论配图、动态图用）。
+    /// 失败显示「点击重试」（评论配图、动态图用）。
     var showsStatus = false
-    /// 图片加载好后给出它的亮度和主色小样（见 `CoverImage`、`glassImage`）。
+    /// 加载结束后给出图片的亮度和主色小样，失败时是 nil（见 `CoverImage`、`glassImage`）。
     var onLuma: ((ImageLuma?) -> Void)?
     @State private var image: NSImage?
     @State private var failed = false
@@ -41,8 +42,8 @@ struct CachedAsyncImage: View {
                 }
                 .buttonStyle(.plain)
             }
-            else if showsStatus, url != nil { PulsingPlaceholder() }
-            else { Image(systemName: placeholderSymbol).font(.title).foregroundStyle(.tertiary) }
+            else if let placeholderSymbol { Image(systemName: placeholderSymbol).font(.title).foregroundStyle(.tertiary) }
+            else if url != nil, !failed { PulsingPlaceholder() }
         }
         .clipped()
         .task(id: TaskKey(url: url, attempt: attempt)) {

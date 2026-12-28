@@ -18,6 +18,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
     }
 
     private struct Session {
+        var isHDR = false
         var video: URL
         var audio: URL
         var headers: [String: String]
@@ -115,6 +116,8 @@ public final class LocalHLSBridge: @unchecked Sendable {
             "v.m3u8": Self.playlist(for: vi, file: "v.m4s"),
             "a.m3u8": Self.playlist(for: ai, file: "a.m4s"),
         ].merging(subtitleFiles) { $1 })
+        // 有的 HDR 流不写 `colr`，10 位 HEVC 也算上：误判只是少一个取色效果，漏判会让画面过曝。
+        session.isHDR = Self.dynamicRange(in: vi.initData).range != nil || vCodec?.dropFirst(4).hasPrefix(".2.") == true
         session.segments["v.m4s"] = vi.segments.map { ($0.offset, $0.size) }
         session.segments["a.m4s"] = ai.segments.map { ($0.offset, $0.size) }
         queue.sync {
@@ -123,6 +126,12 @@ public final class LocalHLSBridge: @unchecked Sendable {
             while order.count > 4 { sessions[order.removeFirst()] = nil }
         }
         return URL(string: "http://127.0.0.1:\(port)/\(id)/master.m3u8")!
+    }
+
+    /// `prepare` 返回的地址是不是 HDR / 杜比视界。
+    public func isHDR(_ master: URL) -> Bool {
+        guard master.pathComponents.count > 1 else { return false }
+        return queue.sync { sessions[master.pathComponents[1]]?.isHDR ?? false }
     }
 
     /// 只播音频（听视频模式）：master 里只有音频流，不拉视频分片，省流量，后台播放也更稳。
@@ -517,15 +526,42 @@ public final class LocalHLSBridge: @unchecked Sendable {
         guard entry.sinks.count < before else { return }   // 这个请求不在该条目里（条目已换成别的请求）：不动
         cache[key] = entry
         if !entry.sinks.isEmpty { return }
-        // 没人等了，但先别急着断开 CDN 下载：AVPlayer 对"超过约 5 秒还没回来"的请求会取消后立刻重发同一个范围
-        // （4K / 杜比的分片 ≈ 18MB，30Mbps 下要 5 秒左右，正好踩线）。若这里立刻取消，重发就得从头再下，永远赶不上。
-        // 所以留一小段宽限：期间有同一分片的新请求就接上继续下；没有（比如是 seek 走了）才取消。
+        // 没人等了，但先别急着断开 CDN 下载：AVPlayer 对"超过约 5 秒还没回来"的请求会取消，过 1–7 秒再重发同一个范围。
+        // 若这里就取消，重发得从头再下，网速一慢就永远赶不上。所以只要播放器还在这附近，就继续下着等它重发；
+        // 已经跳到别处（seek）的才马上取消。
+        let grace = isNearPlayer(entry) ? 20 : 0.4
         let taskID = entry.task?.taskIdentifier
-        queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        queue.asyncAfter(deadline: .now() + grace) { [weak self] in
             guard let self, let e = self.cache[key], e.result == nil, e.sinks.isEmpty,
                   e.task?.taskIdentifier == taskID else { return }
             self.cancelEntry(key, e)
             Self.log("取消无人等待的分片 \(key.split(separator: "/").dropFirst().joined(separator: " "))")
+        }
+    }
+
+    /// 播放器最近一次要的是第几个分片：`会话/文件` → 序号。
+    private var playerIndex: [String: Int] = [:]
+
+    private func segmentIndex(_ range: String?, session id: String, name: String) -> Int? {
+        guard let range, let eq = range.firstIndex(of: "="),
+              let start = Int(range[range.index(after: eq)...].split(separator: "-").first ?? "") else { return nil }
+        return sessions[id]?.segments[name]?.firstIndex { $0.offset == start }
+    }
+
+    private func isNearPlayer(_ entry: CacheEntry) -> Bool {
+        guard let last = playerIndex["\(entry.sessionID)/\(entry.name)"],
+              let index = segmentIndex(entry.range, session: entry.sessionID, name: entry.name) else { return false }
+        return (last - 1...last + 6).contains(index)
+    }
+
+    /// 记下播放器要到哪了；跳走以后，原来位置附近没人等的下载就不用留了。
+    private func playerRequested(session id: String, name: String, range: String?) {
+        guard let index = segmentIndex(range, session: id, name: name) else { return }
+        let slot = "\(id)/\(name)"
+        guard playerIndex[slot] != index else { return }
+        playerIndex[slot] = index
+        for (k, e) in cache where e.sessionID == id && e.name == name && e.result == nil && e.sinks.isEmpty && !isNearPlayer(e) {
+            cancelEntry(k, e)
         }
     }
 
@@ -540,6 +576,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
     public func cancelAllPending() {
         queue.async {
             for (k, e) in self.cache where e.result == nil { self.cancelEntry(k, e) }
+            self.playerIndex = [:]
         }
     }
 
@@ -553,6 +590,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     /// 在 `queue` 上调用。命中缓存直接整段回；正在下就接上（先补发已下载的部分）；否则发请求。
     private func fetchCached(key: String, session: Session, name: String, range: String?, sink: Sink? = nil) {
+        if sink != nil { playerRequested(session: String(key.split(separator: "/").first ?? ""), name: name, range: range) }
         if var entry = cache[key] {
             entry.touched = Date()
             if let r = entry.result {
@@ -585,8 +623,16 @@ public final class LocalHLSBridge: @unchecked Sendable {
         taskKeys[task.taskIdentifier] = key
         startTimes[key] = CFAbsoluteTimeGetCurrent()
         Self.log("取分片开始 \(name) \(range ?? "全部")")
+        #if DEBUG
+        if debugDelay > 0 { queue.asyncAfter(deadline: .now() + debugDelay) { task.resume() }; return }
+        #endif
         task.resume()
     }
+    #if DEBUG
+    private var debugDelay = 0.0
+    /// 每个分片晚这么多秒才开始下载，用来模拟断流。
+    public func debugDelaySegments(_ seconds: Double) { queue.async { self.debugDelay = seconds } }
+    #endif
     private var startTimes: [String: CFAbsoluteTime] = [:]
 
     private func sendHead(_ sink: Sink, _ h: (status: Int, contentRange: String?, length: Int)) {
@@ -653,10 +699,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
     }
 
     private func prefetch(after range: String?, session: Session, id: String, name: String) {
-        guard let range, let table = session.segments[name],
-              let eq = range.firstIndex(of: "="),
-              let start = Int(range[range.index(after: eq)...].split(separator: "-").first ?? "") else { return }
-        guard let i = table.firstIndex(where: { $0.offset == start }) else { return }
+        guard let table = session.segments[name], let i = segmentIndex(range, session: id, name: name) else { return }
         for j in (i + 1)..<min(i + 4, table.count) where j > i {
             let seg = table[j]
             let r = "bytes=\(seg.offset)-\(seg.offset + seg.size - 1)"

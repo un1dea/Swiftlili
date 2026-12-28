@@ -72,6 +72,8 @@ extension NSColor {
     static let glassHover = glass(light: .black, 0.08, dark: .white, 0.14)
     /// 控件凹槽、滑轨、次级按钮的底色。
     static let glassFill = glass(light: .black, 0.08, dark: .white, 0.18)
+    /// 比 `glassFill` 淡一档：直接放在页面上、成排出现的胶囊按钮。
+    static let glassFillQuiet = glass(light: .black, 0.055, dark: .white, 0.14)
     /// 边缘描线。
     static let glassStroke = glass(light: .black, 0.12, dark: .white, 0.18)
     /// 高亮：选中、进度、主按钮。上面的文字用 `glassOnHighlight`。
@@ -111,6 +113,7 @@ extension Color {
     static let glassSecondary = Color(nsColor: .glassSecondary)
     static let glassHover = Color(nsColor: .glassHover)
     static let glassFill = Color(nsColor: .glassFill)
+    static let glassFillQuiet = Color(nsColor: .glassFillQuiet)
     static let glassStroke = Color(nsColor: .glassStroke)
     static let glassHighlight = AppTheme.accent
     static let glassOnHighlight = Color(nsColor: .glassOnHighlight)
@@ -268,13 +271,22 @@ private struct GlassSurface: ViewModifier {
     /// 只为了开关变化时重算；用哪种表面看 `GlassStyle`。
     @AppStorage(GlassPreference.key) private var solid = false
     @Environment(\.glassScene) private var scene
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         surfaced(content.foregroundStyle(Color.glassPrimary))
     }
 
-    @ViewBuilder private var barFill: some View {
-        if solid { Color.glassSolid } else { Rectangle().fill(.regularMaterial) }
+    /// 整条工具栏 / 页头的底：毛玻璃加底边一条细线。深色模式不垫底色；浅色模式垫 40% 页面底色，
+    /// 压在暗的画面上不至于发灰。
+    private var barFill: some View {
+        ZStack(alignment: .bottom) {
+            if solid { Color.glassSolid } else { Rectangle().fill(.regularMaterial) }
+            AppTheme.background.opacity(solid ? 0.75 : scheme == .dark ? 0 : 0.4)
+            // 一个物理像素，和访达工具栏底边一样细；系统的 `Divider` 在这里画成 1pt，太重。
+            Color(nsColor: .separatorColor).frame(height: 1 / displayScale)
+        }
     }
 
     @ViewBuilder private func surfaced<C: View>(_ content: C) -> some View {
@@ -381,15 +393,6 @@ private struct FrostedBackdrop: NSViewRepresentable {
         view.cornerRadius = shape.cornerRadius
         let target = appearance(context)
         if view.appearance?.name != target?.name { view.appearance = target }
-    }
-}
-
-/// 换页加载时盖在内容上的淡遮罩；关掉玻璃效果后只盖一层淡底，不模糊。
-struct GlassDim: View {
-    @AppStorage(GlassPreference.key) private var solid = false
-    var body: some View {
-        if solid { Color.glassSolid.opacity(0.5) }
-        else { Color.clear.background(.ultraThinMaterial.opacity(0.5)) }
     }
 }
 

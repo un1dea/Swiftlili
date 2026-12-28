@@ -96,6 +96,7 @@ struct LiveListScreen: View {
         )
         .ignoresSafeArea()
         .task { await model.loadInitialIfNeeded() }
+        .onSectionChange { if $0 { Task { await model.loadInitialIfNeeded() } } }
     }
 
     private var footer: VideoCollectionFooter {
@@ -106,34 +107,20 @@ struct LiveListScreen: View {
     }
 
     private var areaStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(LiveParentArea.all) { area in
-                    let selected = model.area == area
-                    Button { Task { await model.select(area) } } label: {
-                        Text(area.title)
-                            .font(.footnote.weight(selected ? .semibold : .regular))
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(selected ? Color("AccentColor") : Color(.secondarySystemFill), in: Capsule())
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, 14)
+        ChipStrip(items: LiveParentArea.all.map { ($0.title, $0) }, selection: model.area) { area in
+            Task { await model.select(area) }
         }
-        // 分区行到网格：网格第一行自带行间距（20pt），再补 2pt，与其它页面的顶部间距一致。
-        .padding(.bottom, 2)
+        // 分区行到网格：网格第一行自带行间距（20pt），标签条自己的下边距已经够了。
+        .padding(.bottom, -4)
     }
 }
 
-/// 热门 + 直播：顶部液态玻璃切换器，两页可跟手左右滑动。
+/// 榜单 + 直播：顶部液态玻璃切换器，两页可跟手左右滑动。
 struct PopularLiveScreen: View {
-    @ObservedObject var popular: DiscoveryViewModel
     @StateObject private var live = MobileLiveModel.shared
     @Environment(\.openVideo) private var openVideo
-    @Environment(\.padSidebarButtonInset) private var sidebarInset
+    @Environment(\.openBangumi) private var openBangumi
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tabIndex: Int = {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("-debugLiveTab") ? 1 : 0
@@ -148,36 +135,55 @@ struct PopularLiveScreen: View {
         ZStack(alignment: .top) {
             PagerRepresentable(
                 pages: [
-                    AnyView(FeedScreen(title: "热门", store: popular, topInset: inset).environment(\.openVideo, openVideo)),
-                    AnyView(LiveListScreen(model: live, topInset: inset + 14).environment(\.openVideo, openVideo))
+                    AnyView(ChartScreen(switcherBottom: SafeInsets.barBottom(height: TabSwitcherView.height), categoryInHeader: isWide)
+                        .environment(\.openVideo, openVideo).environment(\.openBangumi, openBangumi)),
+                    AnyView(LiveListScreen(model: live, topInset: inset + 2).environment(\.openVideo, openVideo))
                 ],
                 selection: $tabIndex, progress: progress
             )
             .ignoresSafeArea()
 
-            TopBlurBar(height: SafeInsets.barTop(height: TabSwitcherView.height) + TabSwitcherView.height + 16)
-
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                // iPad（`toolbars.md`）：与侧栏按钮同一中线的工具栏式一行——左标题、右定宽分段。
+            if isWide {
+                // 宽屏（iPad、Duo 展开；`toolbars.md`）：与其它页面的顶栏同一条水平中线的工具栏式一行——左标题、右分段。
                 ZStack(alignment: .top) {
-                    Text("热门")
+                    Text("榜单")
                         .font(.title2.weight(.bold))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, max(16, 12 + sidebarInset))
+                        .padding(.leading, 16)
                         .frame(height: TabSwitcherView.height)
-                    TabSwitcher(titles: ["视频", "直播"], progress: progress) { tabIndex = $0 }
-                        .frame(width: 200)
+                    TabSwitcher(titles: ["榜单", "直播"], progress: progress) { tabIndex = $0 }
+                        .fixedSize()
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.trailing, 16)
                 }
                 .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
             } else {
-                TabSwitcher(titles: ["热门", "直播"], progress: progress) { tabIndex = $0 }
-                    .padding(.leading, max(14, 12 + sidebarInset))
-                    .padding(.trailing, 14)
-                    .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
+                // 手机：两个大号文字标题就是切换器，右侧放当前栏目的菜单。
+                HStack(spacing: 16) {
+                    pageTitle("榜单", 0)
+                    pageTitle("直播", 1)
+                    Spacer(minLength: 0)
+                    if tabIndex == 0 { RankCategoryMenu(onlyOnRank: true) }
+                }
+                .frame(height: TabSwitcherView.height)
+                .padding(.horizontal, 16)
+                .padding(.top, SafeInsets.barTop(height: TabSwitcherView.height))
             }
         }
         .ignoresSafeArea(edges: .top)
+    }
+
+    private var isWide: Bool { UIDevice.current.userInterfaceIdiom == .pad || sizeClass == .regular }
+
+    private func pageTitle(_ title: String, _ index: Int) -> some View {
+        Button { tabIndex = index } label: {
+            Text(title)
+                .font(.title.weight(.bold))
+                .foregroundStyle(tabIndex == index ? Color.primary : Color(.tertiaryLabel))
+                .animation(.easeOut(duration: 0.2), value: tabIndex)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(tabIndex == index ? [.isHeader, .isSelected] : [])
     }
 }

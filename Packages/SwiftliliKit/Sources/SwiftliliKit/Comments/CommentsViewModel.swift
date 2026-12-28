@@ -24,7 +24,15 @@ public final class CommentsViewModel: ObservableObject {
     @Published public var isLoading = false
     @Published public var errorMessage: String?
 
-    public init() {}
+    /// 往下滚接着加载时，新一页接在后面；否则一次只持有一页（iOS 自己累加）。
+    private let accumulatesPages: Bool
+    /// 接着加载下一页时失败了（已有的评论照常显示，由列表末尾提示重试）。
+    @Published public private(set) var isNextPageFailed = false
+
+    public init(accumulatesPages: Bool = false) { self.accumulatesPages = accumulatesPages }
+
+    /// 当前列表属于哪个评论区；第一页还没取到时为空。
+    public private(set) var loadedSubject: CommentSubject?
 
     private var loadGeneration = 0
     /// 每页请求要带的 `pagination_str.offset`（原样回传上一页的 next_offset）。
@@ -57,6 +65,7 @@ public final class CommentsViewModel: ObservableObject {
     public func reload(subject: CommentSubject, sort: CommentSort? = nil) async {
         if let sort { self.sort = sort }
         loadGeneration += 1
+        loadedSubject = nil
         comments = []
         pinnedReply = nil
         expandedReplies = [:]
@@ -67,6 +76,7 @@ public final class CommentsViewModel: ObservableObject {
         pageOffsets = [1: ""]
         pageCache = [:]
         isPageLimitReached = false
+        isNextPageFailed = false
         isLoading = false
         errorMessage = nil
         await showPageByLoading(1, subject: subject)
@@ -86,6 +96,7 @@ public final class CommentsViewModel: ObservableObject {
         guard let offset = pageOffsets[page] else { return }
         let generation = loadGeneration
         isLoading = true
+        isNextPageFailed = false
         defer {
             if generation == loadGeneration { isLoading = false }
         }
@@ -106,7 +117,10 @@ public final class CommentsViewModel: ObservableObject {
             let pageComments = data.replies.filter { known.insert($0.id).inserted }
             pageCache[page] = pageComments
             totalCount = data.cursor.allCount
-            if page == 1 { pinnedReply = data.pinnedReply }
+            if page == 1 {
+                pinnedReply = data.pinnedReply
+                loadedSubject = subject
+            }
             // 只有拿到非空 next_offset 才认为还有下一页。
             // 未登录时服务端给 is_end=true 且 pagination_reply={}，
             // 这里会走 else 分支并标记"到底了"，由 UI 去提示登录。
@@ -129,7 +143,7 @@ public final class CommentsViewModel: ObservableObject {
             return
         } catch {
             guard generation == loadGeneration else { return }
-            errorMessage = error.localizedDescription
+            if accumulatesPages, page > 1 { isNextPageFailed = true } else { errorMessage = error.localizedDescription }
         }
     }
 
@@ -144,6 +158,14 @@ public final class CommentsViewModel: ObservableObject {
     }
 
     private func showPage(_ page: Int, comments: [Comment]) {
+        if accumulatesPages, page > 1 {
+            var known = Set(self.comments.map(\.id))
+            self.comments += comments.filter { known.insert($0.id).inserted }
+            currentPage = page
+            errorMessage = nil
+            pageRevision += 1
+            return
+        }
         self.comments = comments
         currentPage = page
         expandedReplies = [:]
@@ -157,6 +179,9 @@ public final class CommentsViewModel: ObservableObject {
     public func replies(for comment: Comment) -> [Comment] {
         expandedReplies[comment.rpid] ?? comment.replies
     }
+
+    /// 这条评论的回复是不是已经在一页页展开（而不只是列表接口带的预览）。
+    public func isShowingFullReplies(for comment: Comment) -> Bool { expandedReplies[comment.rpid] != nil }
 
     public func canLoadMoreReplies(for comment: Comment) -> Bool {
         let displayedCount = replies(for: comment).count
@@ -186,7 +211,8 @@ public final class CommentsViewModel: ObservableObject {
         }
     }
 
-    public func postComment(subject: CommentSubject, message: String, replyingTo target: Comment?) async throws {
+    @discardableResult
+    public func postComment(subject: CommentSubject, message: String, replyingTo target: Comment?) async throws -> Comment {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else {
             throw APIError.server(code: -1, message: "评论内容不能为空")
@@ -219,6 +245,7 @@ public final class CommentsViewModel: ObservableObject {
             totalCount += 1
         }
         pageCache[currentPage] = comments
+        return reply
     }
 
     public func deleteComment(subject: CommentSubject, comment: Comment) async throws {
@@ -229,6 +256,7 @@ public final class CommentsViewModel: ObservableObject {
         ))
         try validate(response)
 
+        if pinnedReply?.rpid == comment.rpid { pinnedReply = nil }
         if let index = comments.firstIndex(where: { $0.rpid == comment.rpid }) {
             comments.remove(at: index)
             totalCount = max(0, totalCount - 1)
@@ -239,6 +267,7 @@ public final class CommentsViewModel: ObservableObject {
 
         let root = comment.root == 0 ? comment.rpid : comment.root
         removeComment(comment.rpid, from: &comments)
+        if let index = pinnedReply?.replies.firstIndex(where: { $0.rpid == comment.rpid }) { pinnedReply?.replies.remove(at: index) }
         if var replies = expandedReplies[root] {
             removeComment(comment.rpid, from: &replies)
             expandedReplies[root] = replies
@@ -250,18 +279,27 @@ public final class CommentsViewModel: ObservableObject {
 
     public func toggleLike(subject: CommentSubject, comment: Comment) async throws {
         let newValue = comment.action != 1
-        let response = try await APIClient.shared.send(LikeCommentEndpoint(
-            subject: subject,
-            rpid: comment.rpid,
-            isLike: newValue,
-            csrf: try await AuthService.shared.authenticatedCSRFToken()
-        ))
-        try validate(response)
-        mutateCommentEverywhere(comment.rpid) { value in
-            value.action = newValue ? 1 : 0
-            value.like = max(0, value.like + (newValue ? 1 : -1))
+        func apply(_ liked: Bool) {
+            mutateCommentEverywhere(comment.rpid) { value in
+                value.action = liked ? 1 : 0
+                value.like = max(0, value.like + (liked ? 1 : -1))
+            }
+            pageCache[currentPage] = comments
         }
-        pageCache[currentPage] = comments
+        // 先变，失败再还原：点下去立刻有反应。
+        apply(newValue)
+        do {
+            let response = try await APIClient.shared.send(LikeCommentEndpoint(
+                subject: subject,
+                rpid: comment.rpid,
+                isLike: newValue,
+                csrf: try await AuthService.shared.authenticatedCSRFToken()
+            ))
+            try validate(response)
+        } catch {
+            apply(!newValue)
+            throw error
+        }
     }
 
     public func loadNote(cvid: String) async throws -> CommentNotePayload {
@@ -280,10 +318,15 @@ public final class CommentsViewModel: ObservableObject {
 
     private func mutateComment(_ id: Int64, mutation: (inout Comment) -> Void) {
         _ = Self.mutateComment(id, in: &comments, mutation: mutation)
+        // 置顶那条是单独存的，也可能同时在列表里。
+        if let pinned = pinnedReply {
+            var single = [pinned]
+            if Self.mutateComment(id, in: &single, mutation: mutation) { pinnedReply = single[0] }
+        }
     }
 
     private func mutateCommentEverywhere(_ id: Int64, mutation: (inout Comment) -> Void) {
-        _ = Self.mutateComment(id, in: &comments, mutation: mutation)
+        mutateComment(id, mutation: mutation)
         for root in Array(expandedReplies.keys) {
             guard var replies = expandedReplies[root] else { continue }
             if Self.mutateComment(id, in: &replies, mutation: mutation) {

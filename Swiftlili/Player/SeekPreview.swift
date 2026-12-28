@@ -20,9 +20,11 @@ struct HoverTracker: NSViewRepresentable {
         var onMove: ((CGFloat?) -> Void)?
         private var area: NSTrackingArea?
         private weak var host: NSView?
+        /// 上次报的是在里面，还欠一次“移出”。
+        private var isInside = false
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); syncTrackingArea() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); syncTrackingArea(); observeScrolling(#selector(pageScrolled)) }
         // 几何变化（窗口缩放、页面滚动、布局变化）时系统会调这几个。
         override func updateTrackingAreas() { super.updateTrackingAreas(); syncTrackingArea() }
         override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); syncTrackingArea() }
@@ -47,7 +49,24 @@ struct HoverTracker: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) { report(event) }
         override func mouseMoved(with event: NSEvent) { report(event) }
-        override func mouseExited(with event: NSEvent) { onMove?(nil) }
-        private func report(_ event: NSEvent) { onMove?(convert(event.locationInWindow, from: nil).x) }
+        override func mouseExited(with event: NSEvent) { leave() }
+        private func report(_ event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            // 滚动途中送到的事件可能已经过时，位置不在里面就不算。
+            guard bounds.contains(point) else { leave(); return }
+            isInside = true
+            onMove?(point.x)
+        }
+        private func leave() {
+            guard isInside else { return }
+            isInside = false
+            onMove?(nil)
+        }
+
+        /// 页面滚动时指针没动，不会有“移出”：追踪区域跟着挪，指针已经不在里面就主动收起。
+        @objc private func pageScrolled() {
+            syncTrackingArea()
+            if isInside, !isUnderPointer { leave() }
+        }
     }
 }

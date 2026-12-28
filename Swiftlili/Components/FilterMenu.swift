@@ -10,6 +10,9 @@ struct FilterMenu<Value: Hashable>: View {
     /// 代表「没筛选」的值；nil = 总有一个选中（排序），不染色。
     var defaultValue: Value?
     var symbol: String?
+    /// 已经放在一整块玻璃里（macOS 26 的工具栏）时传 false，不再垫自己的底色。
+    var showsTrack = true
+    var height: CGFloat = 30
 
     @State private var isOpen = false
     @State private var lastClosedAt = Date.distantPast
@@ -32,8 +35,8 @@ struct FilterMenu<Value: Hashable>: View {
                     .rotationEffect(.degrees(isOpen ? 180 : 0))
             }
             .foregroundStyle(isActive ? Color.glassHighlightText : Color.glassPrimary)
-            .padding(.horizontal, 13).frame(height: 30)
-            .background(isActive ? Color.glassHighlight.opacity(0.16) : Color.glassFill, in: Capsule())
+            .padding(.horizontal, 13).frame(height: height)
+            .background(isActive ? Color.glassHighlight.opacity(0.16) : showsTrack ? Color.glassFill : Color.clear, in: Capsule())
             .background(hovering || isOpen ? Color.glassHover : Color.clear, in: Capsule())
             .contentShape(Capsule())
         }
@@ -56,7 +59,7 @@ struct FilterMenu<Value: Hashable>: View {
 
 /// 弹层里的选项：少的排一列；多而短的（风格、年份）排成四列，一眼看全不用滚动；
 /// 名字长的（收藏夹）始终一列，宽度跟着最长的名字走，太多时滚动。
-private struct FilterOptions<Value: Hashable>: View {
+struct FilterOptions<Value: Hashable>: View {
     let options: [(title: String, value: Value)]
     let selection: Value
     let choose: (Value) -> Void

@@ -41,6 +41,9 @@ struct VideoGrid: NSViewRepresentable {
     var restoreKey: String?
     /// 翻页加载中：在末尾追加一排骨架卡片。
     var isLoadingMore = false
+    /// 固定页头（`PinnedHeaderPage`）的高度：内容停在它下面，滚动时从它后面经过。
+    var pinnedHeader: CGFloat = 0
+    var onScrolled: ((Bool) -> Void)?
     static let skeletonPrefix = "__skeleton-"
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -135,6 +138,8 @@ struct VideoGrid: NSViewRepresentable {
                 pendingRestore = ScrollPositionStore.offset(for: key)
             }
             parent = new
+            scrollView.pinnedHeader = new.pinnedHeader
+            scrollView.onScrolled = new.onScrolled
             (collectionView.collectionViewLayout as? VideoGridLayout)?.rowMode = (new.style == .rows)
             updateHeader(new.header ?? new.widthHeader?(scrollView.contentView.bounds.width))
             var seen = Set<String>()
@@ -154,6 +159,10 @@ struct VideoGrid: NSViewRepresentable {
                 let available = max(width - VideoGridMetrics.horizontalInset * 2, 1)
                 let gap = VideoGridMetrics.spacing
                 newSkeleton = max(1, Int(((available + gap) / (VideoGridMetrics.minItemWidth + gap)).rounded(.down)))
+            }
+            if new.style == .cards {
+                (collectionView.collectionViewLayout as? VideoGridLayout)?.textInfo =
+                    unique.map { VideoCardTextInfo($0) } + Array(repeating: nil, count: newSkeleton)
             }
             guard newIDs != ids || newSkeleton != skeletonCount else { return }
             skeletonCount = newSkeleton
@@ -211,6 +220,7 @@ struct VideoGrid: NSViewRepresentable {
                 let host = NSHostingView(rootView: wrapped)
                 collectionView.addSubview(host)
                 headerHost = host
+                collectionView.headerView = host
             }
             measureHeader()
         }
@@ -325,8 +335,15 @@ struct VideoGrid: NSViewRepresentable {
                 return menu
             }
             add("打开") { AppState.shared.open(video) }
+            // 放在最后、单独一组。
+            func addDelete() {
+                guard parent.context == .history, let key = video.historyKey else { return }
+                menu.addItem(.separator())
+                add("删除记录") { [self] in run(removing: video) { try await VideoActions.deleteHistory(key: key) } }
+            }
             if video.isLive {
                 if let owner = video.ownerID { add("打开主播主页") { AppState.shared.openUser(owner) } }
+                addDelete()
                 return menu
             }
             if parent.context == .watchLater {
@@ -342,6 +359,7 @@ struct VideoGrid: NSViewRepresentable {
             menu.addItem(.separator())
             add("复制视频链接") { [self] in show(VideoActions.copyLink(bvid: video.bvid)) }
             if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }
+            addDelete()
             return menu
         }
 
@@ -365,7 +383,7 @@ struct VideoGrid: NSViewRepresentable {
 }
 
 @MainActor
-private final class ClosureMenuItem: NSMenuItem {
+final class ClosureMenuItem: NSMenuItem {
     private let handler: @MainActor () -> Void
     init(title: String, handler: @escaping @MainActor () -> Void) {
         self.handler = handler
@@ -380,7 +398,7 @@ private final class ClosureMenuItem: NSMenuItem {
 
 /// 内容区顶部要避开工具栏：把窗口给的安全区顶边设成滚动内容的上内边距，
 /// 内容仍可滚到工具栏下面（工具栏的材质会模糊它）。
-final class VideoGridScrollView: NSScrollView {
+class VideoGridScrollView: NSScrollView {
     private var appliedTop: CGFloat = -1
     /// 刚恢复过滚动位置：别让首次布局把它又拉回顶部。
     private var keepsOffset = false
@@ -388,6 +406,29 @@ final class VideoGridScrollView: NSScrollView {
     /// 内容是否已经滚到顶部内缩区域下面（页头据此决定要不要铺毛玻璃）。
     var onScrolled: ((Bool) -> Void)? { didSet { reportScrolled(force: true) } }
     private var isScrolled = false
+
+    /// 固定页头的高度，并进顶部安全区：内边距、滚动条、回到顶部都跟着让开。
+    var pinnedHeader: CGFloat = 0 {
+        didSet {
+            guard pinnedHeader != oldValue else { return }
+            let atTop = contentView.bounds.origin.y <= -contentInsets.top + 1
+            additionalSafeAreaInsets.top = pinnedHeader
+            needsLayout = true
+            guard atTop, !keepsOffset else { return }
+            layoutSubtreeIfNeeded()
+            scrollToTop()
+        }
+    }
+
+    func isUnderPinnedHeader(_ point: NSPoint) -> Bool {
+        pinnedHeader > 0 && convert(bounds, to: nil).maxY - point.y < contentInsets.top
+    }
+
+    /// 页头空白处的点击不能落到从它后面经过的内容上。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return isUnderPinnedHeader(superview?.convert(point, to: nil) ?? point) ? self : hit
+    }
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
@@ -404,6 +445,8 @@ final class VideoGridScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
+        // 重建的列表一拿到尺寸就当场回到原位置，赶在第一帧画出来之前；等定时重试会先闪一下页首。
+        defer { applyRestore() }
         if #available(macOS 26.0, *) { return }
         let top = safeAreaInsets.top
         guard top != appliedTop else { return }
@@ -427,23 +470,28 @@ final class VideoGridScrollView: NSScrollView {
     }
 
     private func tryRestore() {
-        guard let y = restoreTarget else { return }
-        documentView?.layoutSubtreeIfNeeded()
-        let docHeight = documentView?.frame.height ?? 0
-        if bounds.width > 0, docHeight >= y + contentView.bounds.height - 1 {
-            contentView.scroll(to: NSPoint(x: 0, y: y))
-            reflectScrolledClipView(contentView)
-            if abs(contentView.bounds.origin.y - y) < 1 { restoreTarget = nil; return }
-        }
+        applyRestore()
+        guard restoreTarget != nil else { return }
         restoreAttempts += 1
         if restoreAttempts > 40 { restoreTarget = nil; return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.tryRestore() }
     }
 
+    private func applyRestore() {
+        guard let y = restoreTarget, bounds.width > 0 else { return }
+        documentView?.layoutSubtreeIfNeeded()
+        let docHeight = documentView?.frame.height ?? 0
+        guard docHeight >= y + contentView.bounds.height - 1 else { return }
+        contentView.scroll(to: NSPoint(x: 0, y: y))
+        reflectScrolledClipView(contentView)
+        if abs(contentView.bounds.origin.y - y) < 1 { restoreTarget = nil }
+    }
+
+    var showsBackToTop: Bool { true }
     private var backToTop: BackToTopButton?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, backToTop == nil { backToTop = BackToTopButton(scrollView: self) }
+        if window != nil, showsBackToTop, backToTop == nil { backToTop = BackToTopButton(scrollView: self) }
     }
 
     /// 限制触控板单个滚动事件的位移。用力甩的时候系统会给出单帧上千像素的位移（实测约 1600px/帧），
@@ -472,6 +520,9 @@ final class VideoGridCollectionView: NSCollectionView {
     /// 点击落在卡片上的 UP 主名字时返回 true（并已处理）：这时不再打开视频。
     var creatorHit: ((IndexPath, NSPoint) -> Bool)?
     var menuProvider: ((IndexPath) -> NSMenu?)?
+    /// 页头：里面的控件自己管指针样式。
+    weak var headerView: NSView?
+    private var showsHand = false
     private var pressed: IndexPath?
     private weak var hoveredCreatorCard: VideoCardView?
 
@@ -499,15 +550,23 @@ final class VideoGridCollectionView: NSCollectionView {
     func refreshHover() {
         guard let window else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let inside = visibleRect.contains(point)
+        let inside = visibleRect.contains(point) && !isPointerCovered(window.mouseLocationOutsideOfEventStream)
         let path = inside ? indexPath(at: point) : nil
         onHover?(path)
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if isPointerCovered(event.locationInWindow) {
+            clearHover()
+            if showsHand { NSCursor.arrow.set(); showsHand = false }
+            return
+        }
         let path = indexPath(for: event)
         onHover?(path)
-        (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+        // 指针在页头里时不碰它：这里和页头控件都会收到移动事件，设回箭头会盖掉控件刚设的手型。刚从卡片移进来时还原一次。
+        let inHeader = headerView?.frame.contains(convert(event.locationInWindow, from: nil)) ?? false
+        if !inHeader || showsHand { (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set() }
+        showsHand = path != nil
         var card: VideoCardView?
         if let path { card = item(at: path)?.view as? VideoCardView }
         let over = card?.isOverCreatorName(card!.convert(event.locationInWindow, from: nil)) ?? false
@@ -516,7 +575,9 @@ final class VideoGridCollectionView: NSCollectionView {
         hoveredCreatorCard = over ? card : nil
     }
 
-    override func mouseExited(with event: NSEvent) {
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
+    private func clearHover() {
         onHover?(nil)
         hoveredCreatorCard?.setCreatorHovered(false); hoveredCreatorCard = nil
     }

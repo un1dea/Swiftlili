@@ -8,11 +8,15 @@ struct FansScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openUser) private var openUser
 
+    /// 第一次请求发出之前也算加载中，不能先显示「还没有粉丝」。
+    @State private var started = false
+    private var isPending: Bool { !started || model.isLoading }
+
     init(mid: Int64) { _model = StateObject(wrappedValue: FansModel(mid: mid)) }
 
     var body: some View {
         NavigationStack {
-            FansCollection(fans: model.fans, following: model.following, busy: model.busy,
+            FansCollection(fans: model.fans, skeletons: model.fans.isEmpty ? (isPending ? 14 : 0) : (model.isLoading ? 2 : 0), following: model.following, busy: model.busy,
                            open: { mid in
                                dismiss()
                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openUser(mid) }
@@ -21,10 +25,8 @@ struct FansScreen: View {
                            onNearEnd: { Task { await model.loadMore() } })
                 .ignoresSafeArea(edges: .bottom)
                 .overlay {
-                    if model.fans.isEmpty {
-                        if model.isLoading {
-                            GlassLoadingView()
-                        } else if let error = model.error {
+                    if model.fans.isEmpty, !isPending {
+                        if let error = model.error {
                             VStack(spacing: 10) {
                                 Text(error).font(.callout).foregroundStyle(.secondary)
                                 Button("重试") { Task { await model.loadMore() } }
@@ -37,7 +39,9 @@ struct FansScreen: View {
                 .navigationTitle(model.total > 0 ? "我的粉丝 \(model.total)" : "我的粉丝")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-                .task { if model.fans.isEmpty { await model.loadMore() } }
+                .task {
+                    if model.fans.isEmpty { started = true; await model.loadMore() }
+                }
                 .alert(model.message ?? "", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
                     Button("好") {}
                 }
@@ -47,6 +51,8 @@ struct FansScreen: View {
 
 private struct FansCollection: UIViewRepresentable {
     let fans: [FanUser]
+    /// 末尾的骨架行数（首次加载、翻页）。
+    let skeletons: Int
     let following: Set<Int64>
     let busy: Set<Int64>
     let open: (Int64) -> Void
@@ -81,8 +87,14 @@ private struct FansCollection: UIViewRepresentable {
                 cell.apply(fan, following: self.parent.following.contains(id), busy: self.parent.busy.contains(id),
                            setFollow: { [weak self] on in self?.parent.setFollow(id, on) })
             }
-            dataSource = UICollectionViewDiffableDataSource(collectionView: view) {
-                $0.dequeueConfiguredReusableCell(using: cell, for: $1, item: $2)
+            let skeleton = UICollectionView.CellRegistration<UICollectionViewListCell, Int64> { cell, _, _ in
+                cell.contentConfiguration = UIHostingConfiguration { MemberRowSkeleton() }
+                    .margins(.horizontal, 16).margins(.vertical, 10)
+            }
+            // 负数编号是骨架行。
+            dataSource = UICollectionViewDiffableDataSource(collectionView: view) { view, path, id in
+                id < 0 ? view.dequeueConfiguredReusableCell(using: skeleton, for: path, item: id)
+                       : view.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
             }
         }
 
@@ -94,6 +106,7 @@ private struct FansCollection: UIViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Int, Int64>()
             snapshot.appendSections([0])
             snapshot.appendItems(new.fans.map(\.mid).filter { seen.insert($0).inserted })
+            snapshot.appendItems((0..<new.skeletons).map { -1 - Int64($0) })
             let shown = Set(dataSource.snapshot().itemIdentifiers)
             snapshot.reconfigureItems(changed.filter { shown.contains($0) && seen.contains($0) })
             dataSource.apply(snapshot, animatingDifferences: false)
@@ -101,11 +114,11 @@ private struct FansCollection: UIViewRepresentable {
 
         func collectionView(_ view: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             view.deselectItem(at: indexPath, animated: true)
-            if let id = dataSource.itemIdentifier(for: indexPath) { parent.open(id) }
+            if let id = dataSource.itemIdentifier(for: indexPath), id > 0 { parent.open(id) }
         }
 
         func collectionView(_ view: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-            guard indexPath.item >= dataSource.snapshot().numberOfItems - 8 else { return }
+            guard !parent.fans.isEmpty, indexPath.item >= dataSource.snapshot().numberOfItems - 8 else { return }
             let load = parent.onNearEnd
             DispatchQueue.main.async { load() }
         }

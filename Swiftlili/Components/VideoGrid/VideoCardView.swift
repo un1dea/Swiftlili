@@ -6,8 +6,8 @@ import SwiftliliKit
 /// 悬停、封面渐显都是单个图层动画。
 final class VideoCardView: NSView {
     private let imageContainer = CALayer()
-    /// 悬停时封面下方的投影（单独一层：封面自己是 masksToBounds，阴影会被裁掉；整张卡片加阴影又会连文字一起投影）。
-    private let hoverShadow = CALayer()
+    /// 封面和压在它上面的所有东西。悬停时只放大这一组，下面的文字不动。
+    private let coverGroup = CALayer()
     private let imageLayer = CALayer()
     private let restShadow = CoverShadowLayer(radius: VideoGridMetrics.thumbnailRadius)
     private let edge = CALayer()
@@ -34,7 +34,14 @@ final class VideoCardView: NSView {
     private let liveBackground = CoverTagLayer()
     private let liveDot = CALayer()
     private let liveText = CATextLayer()
+    /// 推荐理由标签前面的图标。
+    private let tagIcon = CALayer()
+    private var tagKind: CoverTagKind?
+    private static let tagIcons: [CoverTagKind: CGImage] = Dictionary(uniqueKeysWithValues: CoverTagKind.allCases.compactMap { kind in
+        symbolImage(NSImage(named: kind.iconName), .white).map { (kind, $0) }
+    })
     private var isLiveCard = false
+    private var tagString = ""
     private var isLiveOffline = false
     private static let liveFont = NSFont.systemFont(ofSize: 11, weight: .bold)
 
@@ -43,25 +50,21 @@ final class VideoCardView: NSView {
     private var configuredAt: CFTimeInterval = 0
     private(set) var isHovered = false
     private var title = "", creator = "", stats = "", duration = ""
-    private var titleLines: CGFloat = 2
-    private var measuredWidth: CGFloat = -1
 
-    private static let titleFont = NSFont.systemFont(ofSize: 14, weight: .medium)
+    static let titleFont = NSFont.systemFont(ofSize: 14, weight: .medium)
     private static let metaFont = NSFont.systemFont(ofSize: 12)
     private static let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        // macOS 14 以前视图默认裁掉超出自己的内容：投影和放大后的封面会被切成直边。
+        clipsToBounds = false
         layerContentsRedrawPolicy = .never
 
-        hoverShadow.shadowColor = NSColor.black.cgColor
-        hoverShadow.shadowOpacity = 0
-        hoverShadow.shadowRadius = 18
-        hoverShadow.shadowOffset = CGSize(width: 0, height: 10)
-        hoverShadow.actions = noImplicitActions
-        layer?.addSublayer(hoverShadow)
-        layer?.addSublayer(restShadow)
+        coverGroup.actions = noImplicitActions
+        layer?.addSublayer(coverGroup)
+        coverGroup.addSublayer(restShadow)
         // 圆角落在图片自己身上，不让容器裁切：带子图层的裁切每帧都要离屏绘制。
         for l in [imageLayer, edge] { l.cornerRadius = VideoGridMetrics.thumbnailRadius; l.cornerCurve = .continuous }
         edge.borderWidth = 0.5
@@ -74,20 +77,20 @@ final class VideoCardView: NSView {
         progressTrack.isHidden = true; progressFill.isHidden = true
         imageContainer.addSublayer(progressTrack)
         imageContainer.addSublayer(progressFill)
-        layer?.addSublayer(imageContainer)
+        coverGroup.addSublayer(imageContainer)
 
         // 渐变必须垫在进度条下面：盖在上面会把粉色进度条压暗成一条深红 / 灰。
         imageContainer.insertSublayer(coverScrim, below: progressTrack)
         imageContainer.insertSublayer(edge, below: progressTrack)
         viewsIcon.contents = Self.whiteIcons.views; danmakuIcon.contents = Self.whiteIcons.danmaku
-        for icon in [viewsIcon, danmakuIcon] { icon.actions = noImplicitActions; icon.contentsGravity = .resizeAspect; layer?.addSublayer(icon) }
+        for icon in [viewsIcon, danmakuIcon] { icon.actions = noImplicitActions; icon.contentsGravity = .resizeAspect; coverGroup.addSublayer(icon) }
         for t in [viewsText, danmakuText] {
             configure(t, font: Self.coverStatFont, wrapped: false)
-            t.actions = noImplicitActions; layer?.addSublayer(t)
+            t.actions = noImplicitActions; coverGroup.addSublayer(t)
         }
         configure(badgeText, font: Self.badgeFont, wrapped: false)
         for t in [viewsText, danmakuText, badgeText] { t.foregroundColor = NSColor.white.cgColor }      // 直接写在封面的渐变上
-        layer?.addSublayer(badgeText)
+        coverGroup.addSublayer(badgeText)
 
         configure(titleLayer, font: Self.titleFont, wrapped: true)
         configure(creatorLayer, font: Self.metaFont, wrapped: false)
@@ -102,7 +105,8 @@ final class VideoCardView: NSView {
         liveText.fontSize = Self.liveFont.pointSize
         liveText.foregroundColor = NSColor.white.cgColor
         liveText.alignmentMode = .center
-        for l in [liveBackground, liveDot, liveText] { l.isHidden = true; l.actions = noImplicitActions; layer?.addSublayer(l) }
+        tagIcon.contentsGravity = .resizeAspect
+        for l in [liveBackground, liveDot, tagIcon, liveText] { l.isHidden = true; l.actions = noImplicitActions; coverGroup.addSublayer(l) }
         // 文字图层在提交事务时才真正绘制，此时 `setDisableActions` 已经不生效：复用卡片换内容会出现
         // 新旧文字交叉淡入的"重影"。显式关掉这些属性的隐式动画。
         for l in [badgeText, titleLayer, creatorLayer, statsLayer] { l.actions = noImplicitActions }
@@ -162,7 +166,7 @@ final class VideoCardView: NSView {
         imageTask?.cancel(); imageTask = nil
         videoID = nil
         isSkeleton = true
-        title = ""; creator = ""; stats = ""; duration = ""
+        title = ""; creator = ""; stats = ""; duration = ""; tagString = ""
         setImage(nil, animated: false)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -172,7 +176,8 @@ final class VideoCardView: NSView {
         isLiveCard = false
         watchedFraction = nil
         progressTrack.isHidden = true; progressFill.isHidden = true
-        for l in [liveBackground, liveDot, liveText] { l.isHidden = true }
+        for l in [liveBackground, liveDot, tagIcon, liveText] { l.isHidden = true }
+        tagKind = nil
         for bar in skeletonBars { bar.isHidden = false }
         CATransaction.commit()
         let pulse = CABasicAnimation(keyPath: "opacity")
@@ -242,7 +247,6 @@ final class VideoCardView: NSView {
         danmakuString = video.danmaku.replacingOccurrences(of: "弹幕", with: "")
         // UP 主和发布时间合成一行；播放 / 弹幕数放到封面上。直播卡没有这些，保持原样。
         if !video.isLive { creator = [video.creator, video.published].filter { !$0.isEmpty }.joined(separator: " · ") }
-        measuredWidth = -1
         configuredAt = CACurrentMediaTime()
         // 封面已在内存缓存里：和标题同一帧直接换上，不经过「空白 → 淡入」，
         // 否则切换列表时每张卡片都会闪一下灰底再淡入（旧封面还会叠在上面）。
@@ -268,10 +272,16 @@ final class VideoCardView: NSView {
         isLiveOffline = video.isLive && video.liveOffline
         let showsDuration = !duration.isEmpty && !isLiveCard && !mergesDuration      // 直播没有时长
         badgeText.isHidden = !showsDuration
-        liveText.string = isLiveOffline ? "未开播" : "直播"
-        liveBackground.isHidden = !isLiveCard; liveText.isHidden = !isLiveCard
+        // 左上角的标签：直播状态，或栏目给的推荐理由（按类型配色加图标）。
+        tagString = isLiveCard ? (isLiveOffline ? "未开播" : "直播") : video.tag
+        liveText.string = tagString
+        liveBackground.isHidden = tagString.isEmpty; liveText.isHidden = tagString.isEmpty
         liveDot.isHidden = !isLiveCard || isLiveOffline
-        liveBackground.backgroundColor = (isLiveOffline ? NSColor(white: 0.32, alpha: 1) : CoverStyle.accentTag).cgColor
+        let accent = isLiveCard && !isLiveOffline
+        tagKind = isLiveCard ? nil : CoverTagKind(tagString)
+        tagIcon.contents = tagKind.flatMap { Self.tagIcons[$0] }
+        tagIcon.isHidden = tagKind == nil
+        liveBackground.backgroundColor = (tagKind?.color ?? (accent ? CoverStyle.accentTag : NSColor(white: 0.32, alpha: 1))).cgColor
         CATransaction.commit()
         needsLayout = true
 
@@ -319,7 +329,6 @@ final class VideoCardView: NSView {
         updateRestShadow()
         if image != nil { stopCoverPulse() }
         // 悬停时封面才加载好：这时再补上投影；换成没有图的状态则收掉。
-        updateHoverShadow(animated: animated)
     }
 
     // MARK: Hover
@@ -329,49 +338,19 @@ final class VideoCardView: NSView {
     func setHovered(_ hovered: Bool, animated: Bool = true) {
         guard hovered != isHovered else { return }
         isHovered = hovered
-        let scale: CGFloat = hovered ? 1.045 : 1
-        guard let layer else { return }
-        // 缩放默认以图层的锚点为中心；AppKit 视图的锚点不一定在正中（你看到的就是往右下长）。
-        // 补一段平移，让放大始终以卡片中心为准。
-        let anchor = CGPoint(x: layer.anchorPoint.x * layer.bounds.width, y: layer.anchorPoint.y * layer.bounds.height)
-        let center = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
-        var transform = CATransform3DMakeTranslation((center.x - anchor.x) * (1 - scale), (center.y - anchor.y) * (1 - scale), 0)
-        transform = CATransform3DScale(transform, scale, scale, 1)
-        layer.zPosition = hovered ? 10 : 0
-        // macOS 14 以前的系统会让视图图层裁掉超出自身的内容，悬停投影会被切成直边。
-        layer.masksToBounds = false
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if animated, !reduce {
-            let animation = CABasicAnimation(keyPath: "transform")
-            animation.fromValue = layer.presentation()?.transform ?? layer.transform
-            animation.toValue = transform
-            animation.duration = 0.22
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer.add(animation, forKey: "hover")
-        }
-        layer.transform = transform
-        updateHoverShadow(animated: animated && !reduce)
+        coverGroup.setCoverZoomed(hovered, animated: animated)
         updateTitleColor()
-    }
-
-    /// 投影只在封面已经加载出来时才出现：封面还没出来 / 骨架屏时图层是半透明的，
-    /// 下面的投影会从里面透出来，把占位变成一块发灰发黑的方块。
-    private func updateHoverShadow(animated: Bool) {
-        let target: Float = isHovered && imageLayer.contents != nil ? 0.35 : 0
-        guard hoverShadow.shadowOpacity != target else { return }
-        if animated {
-            let shadow = CABasicAnimation(keyPath: "shadowOpacity")
-            shadow.fromValue = hoverShadow.presentation()?.shadowOpacity ?? hoverShadow.shadowOpacity
-            shadow.toValue = target
-            shadow.duration = 0.22
-            hoverShadow.add(shadow, forKey: "shadow")
-        }
-        hoverShadow.shadowOpacity = target
     }
 
     // MARK: Layout
 
     override var isFlipped: Bool { true }
+
+    /// 只有高度变（同一排的标题行数变了）时也要重排文字。
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
 
     override func layout() {
         super.layout()
@@ -379,27 +358,20 @@ final class VideoCardView: NSView {
         let thumbHeight = ceil(width * 9 / 16)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
 
-        // 标题实际占几行：只在宽度或文字变了才重新量。
-        if width != measuredWidth {
-            measuredWidth = width
-            let rect = (title as NSString).boundingRect(
-                with: NSSize(width: width, height: 100),
-                options: [.usesLineFragmentOrigin], attributes: [.font: Self.titleFont])
-            titleLines = rect.height > Self.titleFont.boundingRectForFont.height * 1.5 ? 2 : 1
-        }
-        let titleHeight: CGFloat = titleLines >= 2 ? 36 : 18
+        // 标题留几行由网格按整排决定（`VideoCardTextInfo.blockHeight`），卡片从自己拿到的高度得知，同一排的作者行因此水平。
+        let twoLines = bounds.height - thumbHeight >= VideoGridMetrics.textBlockHeight
+        let titleHeight = VideoGridMetrics.titleHeight(twoLines: twoLines)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for l in [badgeText, titleLayer, creatorLayer, statsLayer, liveText, viewsText, danmakuText] { l.contentsScale = scale }
-        viewsIcon.contentsScale = scale; danmakuIcon.contentsScale = scale
-        imageContainer.frame = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
-        hoverShadow.frame = imageContainer.frame
+        viewsIcon.contentsScale = scale; danmakuIcon.contentsScale = scale; tagIcon.contentsScale = scale
+        // 放大时不能设 frame，用 bounds + 中心点。
+        coverGroup.bounds = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
+        coverGroup.position = CGPoint(x: width / 2, y: thumbHeight / 2)
+        imageContainer.frame = coverGroup.bounds
         restShadow.place(under: imageContainer.frame)
         edge.frame = imageContainer.bounds
-        // 不给图层填色（封面还没加载 / 骨架屏时是半透明的，会透出黑底），只用 shadowPath 画阴影。
-        hoverShadow.shadowPath = CGPath(roundedRect: hoverShadow.bounds, cornerWidth: VideoGridMetrics.thumbnailRadius,
-                                        cornerHeight: VideoGridMetrics.thumbnailRadius, transform: nil)
         imageLayer.bounds = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
         imageLayer.position = CGPoint(x: width / 2, y: thumbHeight / 2)
 
@@ -418,16 +390,19 @@ final class VideoCardView: NSView {
             progressFill.frame = CGRect(x: 0, y: thumbHeight - 3, width: watchedFraction.map { min(width, max(3, width * $0)) } ?? 0, height: 3)
             progressTrack.cornerRadius = 0; progressFill.cornerRadius = 0
         }
-        if isLiveCard {
+        if !tagString.isEmpty {
             // 「圆点 + 文字」作为一个整体在胶囊里水平居中：左右各留 9pt，圆点与文字间隔 5pt。
-            let label = isLiveOffline ? "未开播" : "直播"
+            let label = tagString
             let textW = ceil((label as NSString).size(withAttributes: [.font: Self.liveFont]).width)
-            let dotW: CGFloat = isLiveOffline ? 0 : 5, gap: CGFloat = isLiveOffline ? 0 : 5
+            let showsDot = isLiveCard && !isLiveOffline
+            // 文字前面的东西：直播的圆点，或推荐理由的图标。
+            let dotW: CGFloat = showsDot ? 5 : tagKind != nil ? 11 : 0, gap: CGFloat = dotW > 0 ? 5 : 0
             let pad: CGFloat = 9
             let w = pad * 2 + dotW + gap + textW
             let origin = CGPoint(x: 8, y: 8)
             liveBackground.frame = CGRect(x: origin.x, y: origin.y, width: w, height: 20)
             liveDot.frame = CGRect(x: origin.x + pad, y: origin.y + 7.5, width: 5, height: 5)
+            tagIcon.frame = CGRect(x: origin.x + pad, y: origin.y + 4.5, width: 11, height: 11)
             liveText.frame = CGRect(x: origin.x + pad + dotW + gap, y: origin.y + 3, width: textW, height: 15)
         }
         if !duration.isEmpty, !isLiveCard {
@@ -453,11 +428,11 @@ final class VideoCardView: NSView {
         y += 16
         statsLayer.frame = CGRect(x: 0, y: y, width: width, height: 16)
         if isSkeleton {
-            let widths: [CGFloat] = [0.92, 0.62, 0.45]
-            var by = thumbHeight + 12
-            for (bar, f) in zip(skeletonBars, widths) {
-                bar.frame = CGRect(x: 0, y: by, width: floor(width * f), height: 13)
-                by += 20
+            // 与 `VideoGridSkeleton` 同一套位置。
+            let lines: [(width: CGFloat, y: CGFloat, height: CGFloat)] = [(0.92, 12.5, 12), (0.62, 29.5, 12), (0.45, twoLines ? 50 : 32, 10)]
+            skeletonBars[1].isHidden = !twoLines
+            for (bar, line) in zip(skeletonBars, lines) {
+                bar.frame = CGRect(x: 0, y: thumbHeight + line.y, width: floor(width * line.width), height: line.height)
             }
         }
         CATransaction.commit()

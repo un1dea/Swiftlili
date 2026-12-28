@@ -2,19 +2,36 @@ import AVKit
 import UIKit
 import SwiftliliKit
 
+/// 播放器面板进入标签内容时不按位置找，而是逐层问「默认焦点在哪」；不指定就会取第一张露出来的卡片。
+private final class EntryView: UIView {
+    weak var entry: UIView?
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { entry.map { [$0] } ?? super.preferredFocusEnvironments }
+}
+
+private final class EntryCollectionView: UICollectionView {
+    /// 从外面进来时要停的那一项；nil 用系统默认。
+    var entryIndex: IndexPath?
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        guard let entryIndex else { return super.preferredFocusEnvironments }
+        // 焦点已经在列表里时保持不动。
+        guard let cell = visibleCells.first(where: \.isFocused) ?? cellForItem(at: entryIndex) else { return super.preferredFocusEnvironments }
+        return [cell]
+    }
+}
+
 /// 下滑出现的「相关推荐」内容标签（HIG › Playing video：补充信息和推荐放在自定义内容标签页里）。
 @MainActor
 final class RelatedViewController: UIViewController, UICollectionViewDelegate {
     var onSelect: (Video) -> Void = { _ in }
     private var videos: [String: Video] = [:]
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
-    private let collection: UICollectionView = {
+    private let collection: EntryCollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
         layout.itemSize = CGSize(width: 360, height: VideoCell.height(width: 360))
         layout.minimumLineSpacing = 40
         layout.sectionInset = UIEdgeInsets(top: 24, left: 0, bottom: 24, right: 0)
-        return UICollectionView(frame: .zero, collectionViewLayout: layout)
+        return EntryCollectionView(frame: .zero, collectionViewLayout: layout)
     }()
 
     /// 选集时打开面板要停在正在看的这一集。
@@ -27,6 +44,12 @@ final class RelatedViewController: UIViewController, UICollectionViewDelegate {
         preferredContentSize = CGSize(width: 0, height: VideoCell.height(width: 360) + 48)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = EntryView()
+        root.entry = collection
+        view = root
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -59,18 +82,32 @@ final class RelatedViewController: UIViewController, UICollectionViewDelegate {
         snapshot.reconfigureItems(order.filter(shown.contains))
         dataSource.apply(snapshot, animatingDifferences: false)
         currentIndex = current.flatMap { order.firstIndex(of: $0) }.map { IndexPath(item: $0, section: 0) }
+        collection.entryIndex = currentIndex
+        // 有当前集时由 `EntryView` / `EntryCollectionView` 指定从哪进来，不记上次停留的位置。
         collection.remembersLastFocusedIndexPath = currentIndex == nil
         view.setNeedsLayout()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let currentIndex, collection.bounds.width > 0, !collection.visibleCells.contains(where: \.isFocused) {
-            collection.scrollToItem(at: currentIndex, at: .left, animated: false)
-        }
+        if collection.bounds.width > 0, !collection.visibleCells.contains(where: \.isFocused) { aimAtCurrent() }
     }
 
-    func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? { currentIndex }
+    // MARK: 选集的焦点：每次从外面进来都落在正在看的这一集
+
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { [collection] }
+
+    /// 滚回当前集：卡片在屏幕上才存在，才能被指定为焦点，所以不做滚动动画。
+    private func aimAtCurrent() {
+        guard let currentIndex else { return }
+        collection.scrollToItem(at: currentIndex, at: .left, animated: false)
+        collection.layoutIfNeeded()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
+                        with coordinator: UIFocusAnimationCoordinator) {
+        if context.nextFocusedIndexPath == nil { aimAtCurrent() }
+    }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         if let id = dataSource.itemIdentifier(for: indexPath), let video = videos[id] { onSelect(video) }

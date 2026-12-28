@@ -6,6 +6,8 @@ public struct DynamicFeedEndpoint: BiliEndpoint {
     public let page: Int
     /// "all" 全部 / "video" 只要视频投稿。
     public let type: String
+    /// 只看某一位；请求后 B 站会把 TA 的「有更新」标记清掉。
+    public let hostMid: Int64?
     public let host = "api.bilibili.com"
     public let path = "/x/polymer/web-dynamic/v1/feed/all"
     public var queryItems: [URLQueryItem] {
@@ -19,9 +21,12 @@ public struct DynamicFeedEndpoint: BiliEndpoint {
         if let offset, !offset.isEmpty {
             items.append(URLQueryItem(name: "offset", value: offset))
         }
+        if let hostMid { items.append(URLQueryItem(name: "host_mid", value: String(hostMid))) }
         return items
     }
-    public init(offset: String?, page: Int, type: String = "all") { self.offset = offset; self.page = page; self.type = type }
+    public init(offset: String?, page: Int, type: String = "all", hostMid: Int64? = nil) {
+        self.offset = offset; self.page = page; self.type = type; self.hostMid = hostMid
+    }
 }
 
 /// 评论对象：决定 `type` 与 `oid`。
@@ -369,7 +374,30 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
         }
         public struct Author: Decodable, Sendable { public let mid: Int64; public let name: String; public let face: String; public let pubTime: String; enum CodingKeys: String, CodingKey { case mid, name, face; case pubTime = "pub_time" } }
         public struct Body: Decodable, Sendable {
-            public struct Description: Decodable, Sendable { public let text: String }
+            /// 正文。表情在 `text` 里是 `[doge]` 这样的占位文本，图片地址在 `rich_text_nodes` 的表情节点里。
+            public struct Description: Decodable, Sendable {
+                public let text: String
+                public let emotes: [String: Comment.Content.Emote]
+
+                private enum CodingKeys: String, CodingKey { case text; case nodes = "rich_text_nodes" }
+                private struct Node: Decodable {
+                    struct Emoji: Decodable {
+                        let text: String?; let iconURL: String?; let size: Int?
+                        enum CodingKeys: String, CodingKey { case text, size; case iconURL = "icon_url" }
+                    }
+                    let emoji: Emoji?
+                }
+                public init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    text = try c.decode(String.self, forKey: .text)
+                    var emotes: [String: Comment.Content.Emote] = [:]
+                    for node in (try? c.decode([Lossy<Node>].self, forKey: .nodes)) ?? [] {
+                        guard let emoji = node.value?.emoji, let key = emoji.text, let url = emoji.iconURL, !url.isEmpty else { continue }
+                        emotes[key] = .init(url: url, size: emoji.size ?? 1)
+                    }
+                    self.emotes = emotes
+                }
+            }
             public struct Major: Decodable, Sendable {
                 public struct Archive: Decodable, Sendable {
                     public struct Stat: Decodable, Sendable { public let play: String; public let danmaku: String }
@@ -658,6 +686,7 @@ public struct Comment: Decodable, Sendable, Identifiable {
             public let url: String
             /// `meta.size`：1 = 小表情（跟文字一样高），2 = 大表情。
             public let size: Int
+            public init(url: String, size: Int) { self.url = url; self.size = size }
             private enum CodingKeys: String, CodingKey { case url, meta }
             private struct Meta: Decodable { let size: Int? }
             public init(from decoder: Decoder) throws {

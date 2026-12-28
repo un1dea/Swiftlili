@@ -93,6 +93,7 @@ private final class MobileLibraryModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-debugFakeUser") {   // DBGFAKE
             return (0..<60).map {
                 var v = Video(id: "BVfake\($0)", title: "调试视频标题 \($0) 一二三四五六七八九十", creator: "UP主", views: $0 % 2 == 0 ? ($0 % 6 == 4 ? "已看完" : "看到 02:15") : "1万播放", published: "1小时前", duration: "10:00", thumbnailURL: nil, ownerID: nil)
+                v.historyKey = "archive_0"   // 调试：让长按菜单出现「删除记录」
                 if $0 % 2 == 0 { v.watchedFraction = $0 % 6 == 4 ? 1 : [0.02, 0.4][$0 / 2 % 2] }   // 调试：带观看进度的卡片
                 return v
             }
@@ -156,6 +157,8 @@ private final class MobileLibraryModel: ObservableObject {
             hasMoreTabs[.history] = hadMore
         }
     }
+
+    func removeHistory(_ video: Video) { historyVideos.removeAll { $0.id == video.id } }
 
     func selectHistoryFilter(_ filter: String, user: AuthenticatedUser) async {
         guard historyFilter != filter else { return }
@@ -269,6 +272,7 @@ private final class MobileLibraryModel: ObservableObject {
                     views: item.liveStatus == 1 ? "直播中" : "未开播",
                     published: Formatters.relativeDate(item.viewAt), duration: "直播",
                     thumbnailURL: secureURL(item.cover), ownerID: item.authorMid)
+                live.historyKey = item.deleteKey
                 live.liveRoomID = room
                 live.liveOffline = item.liveStatus != 1
                 return live
@@ -286,6 +290,7 @@ private final class MobileLibraryModel: ObservableObject {
                 thumbnailURL: secureURL(item.cover),
                 ownerID: item.authorMid
             )
+            video.historyKey = item.deleteKey
             if progress > 0 { video.resumeSeconds = progress }
             if progress < 0 { video.watchedFraction = 1 }
             else if progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(progress) / Double(item.duration)) }
@@ -348,7 +353,9 @@ private struct ProfileView: View {
     var onSettings: () -> Void = {}
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
-    @Environment(\.padSidebarButtonInset) private var sidebarInset
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// 宽屏（iPad、Duo 展开）；iPad 分屏变窄后按手机排。
+    private var isWide: Bool { sizeClass == .regular }
     @StateObject private var library = MobileLibraryModel()
     @State private var tabIndex = 0
     @StateObject private var tabProgress = PagerProgress()
@@ -359,6 +366,7 @@ private struct ProfileView: View {
     @State private var showDynamics = false
     @State private var nav: CurrentUserPayload?
     @State private var stat: NavStatPayload?
+    @State private var statsLoading = true
 
     private var currentTab: MeLibraryTab {
         MeLibraryTab(rawValue: tabIndex) ?? .history
@@ -376,25 +384,24 @@ private struct ProfileView: View {
             )
             .ignoresSafeArea()
 
-            TopBlurBar(height: SafeInsets.top + (UIDevice.current.userInterfaceIdiom == .pad ? 70 : 118) + ProfileStatsRow.height, solid: 0.8)
-
             VStack(spacing: 10) {
                 profileHeader
-                ProfileStatsRow(stat: stat, nav: nav,
+                ProfileStatsRow(stat: stat, nav: nav, isLoading: statsLoading,
                                 following: { showFollowings = true }, fans: { showFans = true }, dynamics: { showDynamics = true })
                     .padding(.horizontal, 14)
-                if UIDevice.current.userInterfaceIdiom != .pad {
+                if !isWide {
                     TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
                         .padding(.horizontal, 14)
                 }
             }
-            // iPad：头像一行与侧栏按钮在同一条水平中线上（头像 44pt，和按钮同高）。
-            .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? SafeInsets.barTop(height: 44) : SafeInsets.top)
+            // iPad：头像一行与其它页面的顶栏同一条水平中线。
+            .padding(.top, isWide ? SafeInsets.barTop(height: 44) : SafeInsets.top)
         }
         .ignoresSafeArea(edges: .top)
         .background(Color(.systemBackground))
         .task { await library.enter(currentTab, user: user) }
         .task(id: user.id) { await loadStats() }
+        .onSectionChange { if $0 { Task { await library.enter(currentTab, user: user) }; Task { await loadStats() } } }
         .sheet(isPresented: $showFans, onDismiss: { Task { await loadStats() } }) { FansScreen(mid: user.id) }
         .sheet(isPresented: $showDynamics) { MyDynamicsScreen(mid: user.id) }
         .onChange(of: tabIndex) { next in
@@ -440,7 +447,7 @@ private struct ProfileView: View {
         return VideoCollection(
             videos: videos,
             topInset: ProfileStatsRow.height + 10 + SafeInsets.top
-                + (UIDevice.current.userInterfaceIdiom == .pad ? 60 : (strip == nil ? 98 : Self.stripTopInset)),
+                + (isWide ? 60 : (strip == nil ? 98 : Self.stripTopInset)),
             header: strip,
             headerHeight: strip == nil ? nil : Self.listHeaderHeight,
             footer: footer,
@@ -449,8 +456,15 @@ private struct ProfileView: View {
             onRetry: { Task { await library.reload(tab, user: user) } },
             onRefresh: { await library.reload(tab, user: user, isRefresh: true) },
             context: tab == .watchLater ? .watchLater
-                : (tab == .favorites ? (library.selectedFolderID.map { .favorites(folderID: $0) } ?? .normal) : .normal),
-            onRemoved: { _ in Task { await library.reload(tab, user: user, isRefresh: true) } }
+                : (tab == .favorites ? (library.selectedFolderID.map { .favorites(folderID: $0) } ?? .normal) : .history),
+            // 历史记录只从列表里拿掉这一条：整页刷新会丢掉已经翻出来的后续页。
+            onRemoved: { video in
+                if tab == .history { library.removeHistory(video) }
+                else { Task { await library.reload(tab, user: user, isRefresh: true) } }
+            },
+            // 头像行（44）、数据栏，手机上再加一行切换器，行距 10，下面留 10；三页一样高。
+            frostedBottom: SafeInsets.barTop(height: 44) + 44 + 10 + ProfileStatsRow.height
+                + (isWide ? 0 : 10 + TabSwitcherView.height) + 10
         )
         .ignoresSafeArea()
     }
@@ -461,6 +475,7 @@ private struct ProfileView: View {
         let (n, s) = await (navResponse, statResponse)
         nav = n?.data ?? nav
         stat = s?.data ?? stat
+        statsLoading = false
     }
 
     private var profileHeader: some View {
@@ -508,10 +523,10 @@ private struct ProfileView: View {
 
             Spacer()
 
-            if UIDevice.current.userInterfaceIdiom == .pad {
+            if isWide {
                 // iPad（`toolbars.md`）：头像昵称在左、标签切换在右，同一行，省下一整行竖向空间给内容。
                 TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: tabProgress) { tabIndex = $0 }
-                    .frame(width: 320)
+                    .fixedSize()
             }
 
             Menu {
@@ -546,9 +561,9 @@ private struct ProfileView: View {
             .tint(.primary)
             .accessibilityLabel("账号操作")
         }
-        .padding(.leading, max(14, 12 + sidebarInset))
+        .padding(.leading, 14)
         .padding(.trailing, 12)
-        .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 0 : 6)
+        .padding(.top, isWide ? 0 : 6)
     }
 
     /// 列表头：左边一行安静的说明文字，右边一个下拉菜单按钮（`pull-down-buttons.md`：用菜单承载"同一列表的筛选"，
@@ -631,6 +646,57 @@ private struct ProfileView: View {
     }
 }
 
+/// 登录恢复期间的占位：版面与 `ProfileView`（历史记录页）一致。
+private struct ProfileSkeleton: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @StateObject private var progress = PagerProgress()
+    private var isWide: Bool { sizeClass == .regular }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            VideoCollection(videos: [],
+                            topInset: ProfileStatsRow.height + 10 + SafeInsets.top + (isWide ? 60 : ProfileView.stripTopInset),
+                            header: AnyView(strip), headerHeight: ProfileView.listHeaderHeight, footer: .loading)
+                .ignoresSafeArea()
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    SkeletonCircle(size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        SkeletonLine(.headline, width: 110)
+                        SkeletonLine(.caption, width: 150)
+                    }
+                    Spacer()
+                    if isWide { switcher.fixedSize().padding(.trailing, 56) }
+                }
+                .skeleton()
+                .frame(height: 44)
+                .padding(.leading, 14).padding(.trailing, 12).padding(.top, isWide ? 0 : 6)
+                ProfileStatsRow(stat: nil, nav: nil, isLoading: true, following: {}, fans: {}, dynamics: {})
+                    .padding(.horizontal, 14)
+                if !isWide { switcher.padding(.horizontal, 14) }
+            }
+            .padding(.top, isWide ? SafeInsets.barTop(height: 44) : SafeInsets.top)
+        }
+        .ignoresSafeArea(edges: .top)
+        .background(Color(.systemBackground))
+        .allowsHitTesting(false)
+    }
+
+    private var switcher: some View {
+        TabSwitcher(titles: MeLibraryTab.allCases.map(\.title), progress: progress) { _ in }
+    }
+
+    private var strip: some View {
+        HStack {
+            Text("观看记录").font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            SkeletonLine(.subheadline, width: 48).skeleton().frame(height: 36)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: ProfileView.listHeaderHeight, alignment: .top)
+    }
+}
+
 /// 登录：短信验证码（手机本机就能完成）+ 扫码（给 iPad 用另一台手机扫）。
 private struct LoginScreen: View {
     enum Mode: String, CaseIterable, Identifiable {
@@ -649,7 +715,7 @@ private struct LoginScreen: View {
             VStack(alignment: .leading, spacing: 20) {
                 // 扫码要用"另一台设备"的哔哩哔哩 App 扫：手机（含展开的 iPhone Duo）本机用不上，只在 iPad 上提供。
                 if UIDevice.current.userInterfaceIdiom == .pad {
-                    BiliSegmentedPicker(items: Mode.allCases, title: \.rawValue, selection: $mode)
+                    BiliSegmentedPicker(items: Mode.allCases, title: \.rawValue, selection: $mode, fillsWidth: true)
                         .frame(height: 32)
                 }
                 switch mode {
@@ -672,6 +738,7 @@ private struct LoginScreen: View {
             if value == .qr { qr.start { session.user = $0 } } else { qr.stop() }
         }
         .onDisappear { qr.stop(); sms.stop() }
+        .onSectionChange { if !$0 { qr.stop(); sms.stop() } else if mode == .qr { qr.start { session.user = $0 } } }
         .sheet(isPresented: Binding(get: { sms.captcha != nil }, set: { if !$0 { sms.captchaFinished(nil) } })) {
             if let captcha = sms.captcha {
                 NavigationStack {

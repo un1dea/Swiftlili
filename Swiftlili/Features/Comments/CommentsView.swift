@@ -19,8 +19,9 @@ private struct CommentMediaPreview: Identifiable {
 
 struct CommentsView: View {
     @EnvironmentObject private var appState: AppState
-    @StateObject private var model = CommentsViewModel()
+    @StateObject private var model: CommentsViewModel
     @State private var replyTarget: Comment?
+    @State private var reveal: CommentReveal?
     @State private var workingCommentIDs: Set<Int64> = []
     @State private var pendingDeletion: Comment?
     @State private var feedback: CommentFeedback?
@@ -30,67 +31,70 @@ struct CommentsView: View {
     /// 已经自动拉过回复的根评论（失败了不反复重试，留着按钮给用户点）。
     @State private var autoLoadedReplies: Set<Int64> = []
     let subject: CommentSubject
-    let paneWidth: CGFloat
-    /// 兼容旧调用；右侧栏里不再是卡片。
-    var embeddedInCard = false
+    /// 视频 / 动态的作者，他的评论带「UP 主」标记。
+    var ownerMID: Int64?
     /// 标题区上方的额外间距：放在紧贴分隔线的容器（如评论 sheet）里时给排序切换器留出呼吸空间。
     var headerTopInset: CGFloat = 0
 
     private var rowInset: CGFloat { 14 }
 
+    /// - Parameter model: 传入已有的评论数据时接着用（视频页从小窗回来），不传就自己新建。
+    init(subject: CommentSubject, model: CommentsViewModel? = nil, ownerMID: Int64? = nil, headerTopInset: CGFloat = 0) {
+        self.subject = subject
+        self.ownerMID = ownerMID
+        self.headerTopInset = headerTopInset
+        _model = StateObject(wrappedValue: model ?? CommentsViewModel(accumulatesPages: true))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let rows = model.displayComments
+        return VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, rowInset)
                 .padding(.top, headerTopInset)
-                .padding(.bottom, 8)
+                .padding(.bottom, 2)
 
             // 评论列表是 AppKit 的原生绘制列表（`CommentList`）：每行一次画完、排版缓存，滚动时只搬运位图。
             ZStack {
                 CommentList(
-                    rows: model.displayComments.map(rowInput(for:)),
-                    header: AnyView(composer(placeholder: appState.user == nil ? "登录后参与评论" : "友善地发表一条评论…",
-                                             button: "发表评论", height: 56, replyingTo: nil)
-                        .padding(.horizontal, rowInset).padding(.top, 4).padding(.bottom, 10)),
+                    rows: rows.map(rowInput(for:)),
+                    footer: listFooter,
                     actions: actions,
-                    composer: { target in
-                        AnyView(composer(placeholder: "回复 @\(target.member.uname)…", button: "回复", height: 66,
-                                         replyingTo: target, accent: true))
-                    },
-                    revealID: replyTarget.map { $0.root == 0 ? $0.rpid : $0.root }
+                    reveal: reveal,
+                    pageRevision: model.pageRevision,
+                    onNearEnd: { if !model.isNextPageFailed { loadNextPage() } }
                 )
-                if model.displayComments.isEmpty, !model.isLoading, model.errorMessage == nil {
-                    Text("还没有评论，来发表第一条评论吧")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                        .padding(.top, 120).frame(maxHeight: .infinity, alignment: .top)
-                }
-                if let error = model.errorMessage {
-                    Label(error, systemImage: "exclamationmark.circle.fill")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.red)
-                        .padding(16).frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                if model.isLoading {
-                    ZStack {
-                        if model.displayComments.isEmpty {
-                            AppTheme.background
-                            CommentsSkeleton()
-                        } else {
-                            GlassDim()
-                            ProgressView().controlSize(.small)
+                if rows.isEmpty {
+                    if let error = model.errorMessage {
+                        VStack(spacing: 12) {
+                            Text(error).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            Button("重试") { Task { await model.reload(subject: subject) } }.buttonStyle(.pill)
                         }
+                        .padding(.horizontal, 24)
+                    } else if model.isLoading || model.pageRevision == 0 {
+                        // 首次加载、换排序都是整页替换。
+                        CommentsSkeleton().allowsHitTesting(false)
+                    } else {
+                        Text("还没有评论，来说第一句吧").font(.system(size: 13)).foregroundStyle(.secondary)
                     }
-                    .allowsHitTesting(false)
                 }
             }
-
-            if model.isPageLimitReached, appState.user == nil { signInForMoreCommentsHint }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-            pagination
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+            CommentComposer(replyTarget: $replyTarget, onSubmit: submit) { error in
+                feedback = CommentFeedback(title: "发送失败", message: error.localizedDescription)
+            }
         }
-        .task(id: subject) { autoLoadedReplies = []; await model.reload(subject: subject) }
+        .task(id: subject) {
+            autoLoadedReplies = []
+            replyTarget = nil
+            if model.loadedSubject != subject { await model.reload(subject: subject) }
+        }
+        // 没登录时只给第一页，登录后重新取，才能接着往下看。
+        .onChange(of: appState.user?.id) { id in
+            if id != nil, model.isPageLimitReached { Task { await model.reload(subject: subject) } }
+        }
         .onChange(of: model.displayComments.map(\.rpid)) { _ in expandShortThreads() }
         .sheet(item: $mediaPreview) { preview in CommentMediaPreviewView(preview: preview) }
         .confirmationDialog(
@@ -103,7 +107,6 @@ struct CommentsView: View {
                 performCommentAction(comment) {
                     try await model.deleteComment(subject: subject, comment: comment)
                     if replyTarget?.rpid == comment.rpid { replyTarget = nil }
-                    return "评论已删除"
                 }
             }
             Button("取消", role: .cancel) { pendingDeletion = nil }
@@ -121,8 +124,32 @@ struct CommentsView: View {
         where (1...3).contains(comment.replyCount) && model.replies(for: comment).count < comment.replyCount
             && !autoLoadedReplies.contains(comment.rpid) {
             autoLoadedReplies.insert(comment.rpid)
-            Task { await model.loadMoreReplies(subject: subject, root: comment) }
+            // 自动补的失败了不打扰，「查看全部」还在。
+            Task {
+                await model.loadMoreReplies(subject: subject, root: comment)
+                if !model.displayComments.isEmpty { model.errorMessage = nil }
+            }
         }
+    }
+
+    private func loadMoreReplies(_ comment: Comment) {
+        Task {
+            await model.loadMoreReplies(subject: subject, root: comment)
+            guard let error = model.errorMessage else { return }
+            model.errorMessage = nil
+            feedback = CommentFeedback(title: "回复加载失败", message: error)
+        }
+    }
+
+    private func loadNextPage() {
+        guard model.canGoToNextPage, !model.isLoading else { return }
+        Task { await model.goToNextPage(subject: subject) }
+    }
+
+    private func submit(_ message: String, replyingTo target: Comment?) async throws {
+        let sent = try await model.postComment(subject: subject, message: message, replyingTo: target)
+        let root = target.map { $0.root == 0 ? $0.rpid : $0.root } ?? sent.rpid
+        reveal = CommentReveal(root: root, id: sent.rpid)
     }
 
     private func rowInput(for comment: Comment) -> CommentRowInput {
@@ -132,10 +159,11 @@ struct CommentsView: View {
             root: comment,
             replies: replies,
             moreTitle: model.canLoadMoreReplies(for: comment)
-                ? (replies.isEmpty ? "查看全部 \(total) 条回复" : "加载更多回复") : nil,
+                ? (model.isShowingFullReplies(for: comment) ? "加载更多回复" : "查看全部 \(total) 条回复") : nil,
             isLoadingMore: model.loadingReplyRoots.contains(comment.rpid),
             working: workingCommentIDs,
-            composerFor: ([comment] + replies).first { $0.rpid == replyTarget?.rpid },
+            isPinned: comment.rpid == model.pinnedReply?.rpid,
+            ownerMID: ownerMID.map { String($0) },
             userMID: appState.user.map { String($0.id) },
             isLoadingNote: isLoadingNote)
     }
@@ -150,52 +178,59 @@ struct CommentsView: View {
                 }
                 performCommentAction(comment) {
                     try await model.toggleLike(subject: subject, comment: comment)
-                    return comment.action == 1 ? "已取消点赞" : "已点赞"
                 }
             },
-            reply: { comment in replyTarget = (replyTarget?.rpid == comment.rpid) ? nil : comment },
+            reply: { comment in
+                guard appState.user != nil else { appState.isShowingLogin = true; return }
+                replyTarget = comment
+                reveal = CommentReveal(root: comment.root == 0 ? comment.rpid : comment.root, id: comment.rpid)
+            },
             delete: { comment in pendingDeletion = comment },
             picture: { urls, index, rect, thumb in appState.lightbox = LightboxState(urls: urls, index: index, sourceRect: rect, thumbnail: thumb) },
             note: { cvid, fallback in openNote(cvid: cvid, fallback: fallback) },
-            more: { comment in Task { await model.loadMoreReplies(subject: subject, root: comment) } }
+            more: loadMoreReplies
         )
     }
 
-    // MARK: 头部 / 翻页
+    // MARK: 排序 / 列表末尾
 
+    /// 上面已经有「评论 / 相关推荐」的切换器，排序只用文字区分，不再放一个同样的胶囊。
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("共 \(Formatters.count(model.totalCount)) 条")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-            Spacer(minLength: 8)
-            FullWidthSegmented(options: CommentSort.allCases.map { ($0.title, $0) }, selection: Binding(
-                get: { model.sort },
-                set: { sort in
-                    guard model.sort != sort else { return }
+        HStack(spacing: 4) {
+            ForEach(CommentSort.allCases) { sort in
+                let isSelected = model.sort == sort
+                Button {
+                    guard !isSelected else { return }
+                    replyTarget = nil
                     Task { await model.reload(subject: subject, sort: sort) }
+                } label: {
+                    Text(sort.title)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                        .contentShape(Rectangle())
                 }
-            ), height: 24, fontSize: 12)
-            .frame(width: 120)
-        }
-    }
-
-    private var pagination: some View {
-        HStack(spacing: 6) {
+                .buttonStyle(.plain)
+                .pointerCursor()
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
             Spacer(minLength: 0)
-            pageButton("chevron.left", "上一页") { Task { await model.goToPreviousPage(subject: subject) } }
-                .disabled(!model.canGoToPreviousPage || model.isLoading)
-            pageButton("chevron.right", "下一页") { Task { await model.goToNextPage(subject: subject) } }
-                .disabled(!model.canGoToNextPage || model.isLoading)
         }
+        .padding(.horizontal, -6)      // 文字的左边与下面的头像对齐
     }
 
-    private func pageButton(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 12)
+    private var listFooter: AnyView? {
+        if model.displayComments.isEmpty { return nil }
+        if model.isNextPageFailed {
+            return AnyView(HStack(spacing: 10) {
+                Text("加载失败").font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("重试", action: loadNextPage).buttonStyle(.pill)
+            }.frame(maxWidth: .infinity).padding(.vertical, 12))
         }
-        .buttonStyle(.pill)
-        .help(tip)
-        .accessibilityLabel(tip)
+        if model.canGoToNextPage { return AnyView(CommentsSkeleton(rows: 3, fillsHeight: false)) }
+        if model.isPageLimitReached, appState.user == nil { return AnyView(signInForMoreCommentsHint) }
+        return nil
     }
 
     /// 未登录时 B 站只下发第一页评论，且不再给翻页游标（网页端同样如此，也会提示登录）。
@@ -212,38 +247,18 @@ struct CommentsView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.horizontal, 12).padding(.vertical, 6)
-    }
-
-    // MARK: 输入框
-
-    /// 发表评论 / 行内回复共用的输入框。**自己持有草稿和焦点状态**：它被放进列表页头 / 列表行里的独立视图，
-    /// 不能依赖外层视图的 `@State`（外层重绘不会驱动它们）。
-    private func composer(placeholder: String, button: String, height: CGFloat,
-                          replyingTo target: Comment?, accent: Bool = false) -> some View {
-        CommentComposer(
-            placeholder: placeholder, buttonTitle: button, height: height, emphasized: accent,
-            isSignedIn: appState.user != nil,
-            onLogin: { appState.isShowingLogin = true },
-            onCancel: target == nil ? nil : { replyTarget = nil },
-            onSubmit: { message in
-                try await model.postComment(subject: subject, message: message, replyingTo: target)
-                if target != nil { replyTarget = nil }
-                feedback = CommentFeedback(title: "发送成功", message: target == nil ? "评论已发布" : "回复已发布")
-            },
-            onFailure: { error in feedback = CommentFeedback(title: "发送失败", message: error.localizedDescription) }
-        )
+        .padding(.horizontal, 14).padding(.vertical, 6)
     }
 
     // MARK: 操作
 
-    private func performCommentAction(_ comment: Comment, action: @escaping () async throws -> String) {
+    private func performCommentAction(_ comment: Comment, action: @escaping () async throws -> Void) {
         guard !workingCommentIDs.contains(comment.rpid) else { return }
         workingCommentIDs.insert(comment.rpid)
         Task {
             defer { workingCommentIDs.remove(comment.rpid) }
             do {
-                feedback = CommentFeedback(title: "操作成功", message: try await action())
+                try await action()
             } catch {
                 feedback = CommentFeedback(title: "操作失败", message: error.localizedDescription)
             }
@@ -268,54 +283,105 @@ struct CommentsView: View {
     }
 }
 
-/// 输入框：文字编辑器 + 发送按钮。草稿、焦点、发送中状态都在自己里面。
+/// 固定在列表下方的输入栏：平时一行，点进去或正在回复时变高并出现发送按钮。
 private struct CommentComposer: View {
-    let placeholder: String
-    let buttonTitle: String
-    let height: CGFloat
-    let emphasized: Bool
-    let isSignedIn: Bool
-    let onLogin: () -> Void
-    let onCancel: (() -> Void)?
-    let onSubmit: (String) async throws -> Void
+    @Binding var replyTarget: Comment?
+    let onSubmit: (String, Comment?) async throws -> Void
     let onFailure: (Error) -> Void
 
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft = ""
     @State private var focused = false
+    /// 加一就把光标放进输入框。
+    @State private var focusRequest = 0
     @State private var isSubmitting = false
+
+    private var isSignedIn: Bool { appState.user != nil }
+    private var isExpanded: Bool { isSignedIn && (focused || replyTarget != nil || !draft.isEmpty) }
+    private var canSend: Bool { !isSubmitting && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CommentTextEditor(text: $draft, isFocused: $focused, isEditable: isSignedIn && !isSubmitting, placeholder: placeholder)
-                .frame(height: height)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(emphasized ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.12), lineWidth: 1)
+            if let target = replyTarget {
+                HStack(spacing: 8) {
+                    Text("回复 @\(target.member.uname)").font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button { replyTarget = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).pointerCursor()
+                    .help("取消回复").accessibilityLabel("取消回复")
                 }
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                if let onCancel { Button("取消", action: onCancel).buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12)) }
-                Button(isSignedIn ? (isSubmitting ? "发送中…" : buttonTitle) : "登录") {
-                    if isSignedIn { submit() } else { onLogin() }
-                }
-                .buttonStyle(.pillProminent)
-                .controlSize(.small)
-                .disabled(isSubmitting || (isSignedIn && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .padding(.leading, 2)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if isSignedIn { editor } else { loginField }
+                if isExpanded { sendButton }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isExpanded)
+        .onChange(of: replyTarget?.rpid) { id in if id != nil { focusRequest += 1 } }
         .onChange(of: focused) { appState.isTextInputFocused = $0 }
         .onDisappear { if focused { appState.isTextInputFocused = false } }
     }
 
+    private var editor: some View {
+        CommentTextEditor(text: $draft, isFocused: $focused, focusRequest: focusRequest,
+                          isEditable: !isSubmitting, placeholder: "说点什么…", onCancel: { replyTarget = nil })
+            .frame(height: isExpanded ? 72 : 32)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(isExpanded ? 0.6 : 0), lineWidth: 1)
+            }
+    }
+
+    private var loginField: some View {
+        Button { appState.isShowingLogin = true } label: {
+            Text("登录后参与评论").font(.system(size: 13)).foregroundStyle(.secondary)
+                .padding(.horizontal, 13)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).pointerCursor()
+    }
+
+    private var sendButton: some View {
+        Button(action: submit) {
+            ZStack {
+                Circle().fill(Color.accentColor.opacity(canSend || isSubmitting ? 1 : 0.4))
+                if isSubmitting { ProgressView().controlSize(.small).colorScheme(.dark) } else {
+                    Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                }
+            }
+            .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!canSend)
+        .help("发送（⌘↩）")
+        .accessibilityLabel("发送")
+    }
+
     private func submit() {
-        guard !isSubmitting else { return }
-        let message = draft
+        guard canSend else { return }
+        let message = draft, target = replyTarget
         isSubmitting = true
         Task {
             defer { isSubmitting = false }
-            do { try await onSubmit(message); draft = "" } catch { onFailure(error) }
+            do {
+                try await onSubmit(message, target)
+                draft = ""
+                if replyTarget?.rpid == target?.rpid { replyTarget = nil }
+                // 发完收回一行。
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            } catch { onFailure(error) }
         }
     }
 }
@@ -376,66 +442,137 @@ private struct CommentMediaPreviewView: View {
     }
 }
 
+/// 输入框本体。占位符自己画，输入法选字阶段也会隐藏。
 private struct CommentTextEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
+    let focusRequest: Int
     let isEditable: Bool
     let placeholder: String
+    let onCancel: () -> Void
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CommentTextEditor
+        var handledFocusRequest: Int
 
         init(parent: CommentTextEditor) {
             self.parent = parent
-        }
-
-        func textDidBeginEditing(_ notification: Notification) {
-            parent.isFocused = true
-        }
-
-        func textDidEndEditing(_ notification: Notification) {
-            parent.isFocused = false
+            handledFocusRequest = parent.focusRequest
         }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
         }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+            parent.onCancel()
+            textView.window?.makeFirstResponder(nil)
+            return true
+        }
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    private final class EditorScrollView: NSScrollView {
+    final class EditorScrollView: NSScrollView {
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
-    private final class EditorTextView: NSTextView {
-        var placeholder = "" {
-            didSet { needsDisplay = true }
+    final class EditorTextView: NSTextView {
+        var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
+        var onFocusChange: (Bool) -> Void = { _ in }
+        private var outsideClickMonitor: Any?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        /// 正在由 `focus()` 或读屏软件放入光标。
+        private var isFocusing = false
+
+        func focus() {
+            isFocusing = true
+            defer { isFocusing = false }
+            window?.makeFirstResponder(self)
         }
 
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        /// 弹层打开时系统会自动选中第一个输入框，输入栏会一上来就展开；只在点它、按 Tab 或明确要求时才接受光标。
+        override var acceptsFirstResponder: Bool {
+            guard super.acceptsFirstResponder else { return false }
+            if isFocusing || window?.firstResponder === self { return true }
+            guard let event = NSApp.currentEvent, event.window === window else { return false }
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown: return bounds.contains(convert(event.locationInWindow, from: nil))
+            case .keyDown: return event.keyCode == 48
+            default: return false
+            }
+        }
+
+        override func setAccessibilityFocused(_ focused: Bool) {
+            isFocusing = focused
+            defer { isFocusing = false }
+            super.setAccessibilityFocused(focused)
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted { focusChanged(true) }
+            return accepted
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let accepted = super.resignFirstResponder()
+            if accepted { focusChanged(false) }
+            return accepted
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil { stopMonitoring() }
+        }
+
+        private func focusChanged(_ focused: Bool) {
+            stopMonitoring()
+            if focused {
+                // 列表、画面都不接管键盘焦点，点到输入框外面时自己让出来。
+                outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                    MainActor.assumeIsolated {
+                        guard let self, let window = self.window, event.window === window, let area = self.enclosingScrollView,
+                              !area.bounds.contains(area.convert(event.locationInWindow, from: nil)) else { return }
+                        window.makeFirstResponder(nil)
+                    }
+                    return event
+                }
+            }
+            // 可能正在 SwiftUI 更新途中，晚一拍再改状态。
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onFocusChange(self.window?.firstResponder === self)
+            }
+        }
+
+        private func stopMonitoring() {
+            if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+            outsideClickMonitor = nil
+        }
+
+        /// 占位符不归文字排版管，拼音出现和消失时要整块重画。
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            needsDisplay = true
+        }
+
+        override func didChangeText() {
+            super.didChangeText()
+            needsDisplay = true
+        }
 
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
             guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
-            let font = font ?? NSFont.systemFont(ofSize: 13.5)
-            let padding = textContainer?.lineFragmentPadding ?? 0
-            let origin = NSPoint(
-                x: textContainerInset.width + padding,
-                y: textContainerInset.height
-            )
-            (placeholder as NSString).draw(
-                at: origin,
-                withAttributes: [
-                    .font: font,
-                    .foregroundColor: NSColor.placeholderTextColor
-                ]
-            )
+            (placeholder as NSString).draw(at: NSPoint(x: textContainerInset.width, y: textContainerInset.height), withAttributes: [
+                .font: font ?? .systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
         }
     }
 
@@ -445,7 +582,6 @@ private struct CommentTextEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
 
         let textView = EditorTextView()
         textView.delegate = context.coordinator
@@ -454,41 +590,36 @@ private struct CommentTextEditor: NSViewRepresentable {
         textView.importsGraphics = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.backgroundColor = .clear
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
-        textView.font = .systemFont(ofSize: 13.5)
-        textView.placeholder = placeholder
-        textView.textContainerInset = NSSize(width: 10, height: 9)
+        textView.font = .systemFont(ofSize: 13)
+        textView.textContainerInset = NSSize(width: 13, height: 8)
         textView.textContainer?.lineFragmentPadding = 0
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(
-            width: 0,
-            height: CGFloat.greatestFiniteMagnitude
-        )
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.setAccessibilityLabel("评论")
         scrollView.documentView = textView
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? EditorTextView else { return }
-        context.coordinator.parent = self
-        textView.isEditable = isEditable
-        textView.isSelectable = isEditable
-        textView.textColor = .labelColor
-        textView.placeholder = placeholder
-
-        if textView.string != text {
-            textView.string = text
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        textView.onFocusChange = { [weak coordinator] focused in
+            guard let coordinator, coordinator.parent.isFocused != focused else { return }
+            coordinator.parent.isFocused = focused
         }
+        textView.isEditable = isEditable
+        textView.placeholder = placeholder
+        if textView.string != text { textView.string = text; textView.needsDisplay = true }
 
-        if isFocused, isEditable, textView.window?.firstResponder !== textView {
-            DispatchQueue.main.async {
-                textView.window?.makeFirstResponder(textView)
-            }
+        if focusRequest != coordinator.handledFocusRequest {
+            coordinator.handledFocusRequest = focusRequest
+            DispatchQueue.main.async { textView.focus() }
         }
     }
 }

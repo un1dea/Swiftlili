@@ -6,17 +6,14 @@ import SwiftliliKit
 ///
 /// 和 `VideoCollection` 同一套思路：之前用 SwiftUI 的 `LazyVGrid`，滚过的海报视图不会回收，
 /// 索引一路翻页能翻到上千部，滚得越深越重。这里每个格子是复用的 UIKit 视图，布局是纯数学。
-/// 页头（筛选条 / 榜单切换）放进列表里一起滚；空 / 错误提示放在列表底部的页脚格子。
+/// 筛选条 / 榜单切换由页面固定在列表上面；空 / 错误提示放在列表底部的页脚格子。
 struct BangumiCollection: UIViewRepresentable {
     let cards: [BangumiCard]
     var showsRank = false
     var topInset: CGFloat = 0
-    /// 页面自绘页头时，把滚动视图交给它做系统滚动边缘效果。
-    var edgeLink: ScrollEdgeLink?
-    var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 90 : 30
-    var header: AnyView?
-    /// 页头固定高度。自适应高度的托管格子滑到顶部安全区时会随安全区反复变高变矮，整个列表来回弹。
-    var headerHeight: CGFloat = 0
+    /// 顶部用整块毛玻璃代替渐变，值是毛玻璃的下沿。
+    var frostedBottom: CGFloat?
+    var bottomInset: CGFloat = SafeInsets.tabBarClearance(phone: 90, pad: 30)
     var footer: AnyView?
     /// 列表末尾 / 首次加载时显示的骨架海报数量。
     var skeletonCount = 0
@@ -37,9 +34,6 @@ struct BangumiCollection: UIViewRepresentable {
         view.backgroundColor = .clear
         view.contentInsetAdjustmentBehavior = .never
         view.alwaysBounceVertical = true
-        // 和首页一样：导航栏下是柔和的渐隐，不要默认那条硬边。
-        if #available(iOS 26.0, *) { view.topEdgeEffect.style = .soft }
-        edgeLink?.scrollView = view
         view.delegate = coordinator
         coordinator.configure(view)
         if onRefresh != nil {
@@ -56,7 +50,7 @@ struct BangumiCollection: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
-        enum Item: Hashable { case header, poster(Int64), skeleton(Int), footer }
+        enum Item: Hashable { case poster(Int64), skeleton(Int), footer }
 
         var parent: BangumiCollection!
         private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
@@ -82,11 +76,6 @@ struct BangumiCollection: UIViewRepresentable {
                 guard let self, let card = self.byID[id] else { return }
                 cell.configure(card, showsRank: self.parent.showsRank)
             }
-            let headerCell = UICollectionView.CellRegistration<BangumiHeaderCell, Int> { [weak self] cell, _, _ in
-                cell.set(AnyView((self?.parent.header ?? AnyView(EmptyView()))
-                    .frame(height: self?.parent.headerHeight ?? 0)
-                    .ignoresSafeArea()))
-            }
             let footerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
                 cell.contentConfiguration = UIHostingConfiguration { self?.parent.footer ?? AnyView(EmptyView()) }.margins(.all, 0)
                 cell.backgroundConfiguration = .clear()
@@ -94,7 +83,6 @@ struct BangumiCollection: UIViewRepresentable {
             let skeletonCell = UICollectionView.CellRegistration<BangumiSkeletonCell, Int> { _, _, _ in }
             dataSource = UICollectionViewDiffableDataSource<Int, Item>(collectionView: view) { view, indexPath, item in
                 switch item {
-                case .header: return view.dequeueConfiguredReusableCell(using: headerCell, for: indexPath, item: 0)
                 case .poster(let id): return view.dequeueConfiguredReusableCell(using: posterCell, for: indexPath, item: id)
                 case .skeleton(let n): return view.dequeueConfiguredReusableCell(using: skeletonCell, for: indexPath, item: n)
                 case .footer: return view.dequeueConfiguredReusableCell(using: footerCell, for: indexPath, item: 0)
@@ -122,22 +110,25 @@ struct BangumiCollection: UIViewRepresentable {
                 view.contentInset = UIEdgeInsets(top: insets.0, left: 0, bottom: insets.1, right: 0)
                 view.verticalScrollIndicatorInsets = view.contentInset
                 if !first, shift != 0 { view.contentOffset.y = wasAtTop ? -insets.0 : view.contentOffset.y + shift }
-                if first, let top = view as? TopAnchoredCollectionView { top.anchorsToTopOnFirstLayout = true }
+                if let top = view as? TopAnchoredCollectionView {
+                    if first { top.anchorsToTopOnFirstLayout = true }
+                    if new.frostedBottom == nil { top.setTopFade(controlsBottom: insets.0) }
+                }
             }
+            if let bottom = new.frostedBottom { (view as? TopAnchoredCollectionView)?.setTopFrost(bottom: bottom) }
 
             var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
-            snapshot.appendSections([0, 1, 2])
-            if new.header != nil { snapshot.appendItems([.header], toSection: 0) }
-            snapshot.appendItems(ids.map { .poster($0) }, toSection: 1)
-            if new.skeletonCount > 0 { snapshot.appendItems((0..<new.skeletonCount).map { .skeleton($0) }, toSection: 1) }
-            if new.footer != nil { snapshot.appendItems([.footer], toSection: 2) }
+            snapshot.appendSections([0, 1])
+            snapshot.appendItems(ids.map { .poster($0) }, toSection: 0)
+            if new.skeletonCount > 0 { snapshot.appendItems((0..<new.skeletonCount).map { .skeleton($0) }, toSection: 0) }
+            if new.footer != nil { snapshot.appendItems([.footer], toSection: 1) }
 
             let replaced = !ids.starts(with: order)       // 换了数据（筛选 / 切榜单）：回到顶部
             let shown = Set(dataSource.snapshot().itemIdentifiers)
             var stale = Set(changed.map { Item.poster($0) })
             if lastShowsRank != new.showsRank { stale.formUnion(ids.map { Item.poster($0) }) }
             lastShowsRank = new.showsRank
-            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || $0 == .header || (stale.contains($0) && shown.contains($0)) })
+            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || (stale.contains($0) && shown.contains($0)) })
             order = ids
             dataSource.apply(snapshot, animatingDifferences: false)
             if replaced, !shown.isEmpty { view.setContentOffset(CGPoint(x: 0, y: -view.contentInset.top), animated: false) }
@@ -164,7 +155,7 @@ struct BangumiCollection: UIViewRepresentable {
             let width = env.container.effectiveContentSize.width - extraL - extraR
             let section: NSCollectionLayoutSection
             switch index {
-            case 1:
+            case 0:
                 let columns: Int = UIDevice.current.userInterfaceIdiom == .pad
                     ? (width >= 960 ? 6 : (width >= 640 ? 5 : 3))
                     : max(3, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
@@ -180,7 +171,7 @@ struct BangumiCollection: UIViewRepresentable {
                 section.interGroupSpacing = rowSpacing
                 section.contentInsets = .init(top: 12, leading: 0, bottom: 8, trailing: 0)
             default:
-                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: index == 0 ? .absolute(max(parent.headerHeight, 1)) : .estimated(64))
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
                 group.contentInsets = .init(top: 0, leading: extraL, bottom: 0, trailing: extraR)
                 section = NSCollectionLayoutSection(group: group)
@@ -218,41 +209,6 @@ struct BangumiCollection: UIViewRepresentable {
     }
 }
 
-// MARK: - 页头格子
-
-/// 筛选条 / 榜单切换。不用 `UIHostingConfiguration`：它的内容会跟着顶部安全区下移，
-/// 滑到导航栏下面时和第一排海报叠在一起。这里关掉托管视图的安全区。
-private final class BangumiHeaderCell: UICollectionViewCell {
-    private var host: UIHostingController<AnyView>?
-
-    func set(_ view: AnyView) {
-        if let host { host.rootView = view; return }
-        let host = UIHostingController(rootView: view)
-        if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
-        host.view.backgroundColor = .clear
-        host.view.frame = contentView.bounds
-        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentView.addSubview(host.view)
-        self.host = host
-        attach()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        attach()
-    }
-
-    /// 挂到所在页面的控制器上，筛选菜单才能正常弹出。
-    private func attach() {
-        guard window != nil, let host, host.parent == nil else { return }
-        var responder: UIResponder? = self
-        while let current = responder, !(current is UIViewController) { responder = current.next }
-        guard let parent = responder as? UIViewController else { return }
-        parent.addChild(host)
-        host.didMove(toParent: parent)
-    }
-}
-
 // MARK: - 海报格子
 
 /// 竖版海报（2:3）+ 标题 + 副标题；评分在右下，名次在左下，会员 / 独家角标在左上。
@@ -267,11 +223,17 @@ final class BangumiPosterCell: UICollectionViewCell {
     private var imageURL: URL?
     private var loadTask: Task<Void, Never>?
 
-    private static let radius: CGFloat = 10
+    static let radius: CGFloat = 10
     private static var titleFont: UIFont { UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold), maximumPointSize: 20) }
     private static var subtitleFont: UIFont { UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12), maximumPointSize: 18) }
     private static let coverToTitle: CGFloat = 6
     private static let titleToSubtitle: CGFloat = 3
+
+    /// 骨架屏用：标题、副标题的中线、行高和灰条占宽。
+    static var textLines: [(midY: CGFloat, height: CGFloat, width: CGFloat)] {
+        let title = ceil(titleFont.lineHeight), subtitle = ceil(subtitleFont.lineHeight)
+        return [(coverToTitle + title / 2, title, 0.9), (coverToTitle + title + titleToSubtitle + subtitle / 2, subtitle, 0.5)]
+    }
 
     static func height(forWidth width: CGFloat) -> CGFloat {
         ceil(width * 1.5) + coverToTitle + ceil(titleFont.lineHeight) + titleToSubtitle + ceil(subtitleFont.lineHeight)
@@ -401,17 +363,19 @@ final class BangumiPosterCell: UICollectionViewCell {
 }
 
 /// 骨架海报：灰块 + 两条文字占位，整体轻轻呼吸（只是一个 opacity 动画，滚动时不费事）。
+/// 海报骨架：版面与 `BangumiPosterCell` 一致。
 final class BangumiSkeletonCell: UICollectionViewCell {
-    private let cover = UIView()
-    private let bars = [UIView(), UIView()]
+    private let cover = ShimmerView()
+    private let bars = [ShimmerView(), ShimmerView()]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        cover.backgroundColor = .secondarySystemFill
-        cover.layer.cornerRadius = 10
+        cover.layer.cornerRadius = BangumiPosterCell.radius
         cover.layer.cornerCurve = .continuous
         contentView.addSubview(cover)
-        for bar in bars { bar.backgroundColor = .secondarySystemFill; bar.layer.cornerRadius = 3; contentView.addSubview(bar) }
+        for bar in bars { bar.layer.cornerRadius = 3; contentView.addSubview(bar) }
+        isAccessibilityElement = true
+        accessibilityLabel = "正在加载"
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -419,17 +383,9 @@ final class BangumiSkeletonCell: UICollectionViewCell {
         super.layoutSubviews()
         let w = contentView.bounds.width, coverH = ceil(w * 1.5)
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
-        bars[0].frame = CGRect(x: 0, y: coverH + 8, width: w, height: 10)
-        bars[1].frame = CGRect(x: 0, y: coverH + 25, width: w * 0.5, height: 9)
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled else { contentView.layer.removeAnimation(forKey: "pulse"); return }
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 1; pulse.toValue = 0.45
-        pulse.duration = 0.8; pulse.autoreverses = true; pulse.repeatCount = .infinity
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        contentView.layer.add(pulse, forKey: "pulse")
+        for (bar, line) in zip(bars, BangumiPosterCell.textLines) {
+            let height = (line.height * 0.72).rounded()
+            bar.frame = CGRect(x: 0, y: coverH + line.midY - height / 2, width: w * line.width, height: height)
+        }
     }
 }

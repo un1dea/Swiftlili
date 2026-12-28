@@ -1,8 +1,8 @@
 import SwiftUI
 import SwiftliliKit
 
-/// 历史记录 / 稍后再看 / 收藏。窗口标题已经是页面名，页面里不再重复大标题；
-/// 只有真正有控件的页面（历史的搜索框、收藏的收藏夹选择）才有一条页头，跟着网格一起滚动。
+/// 历史记录 / 稍后再看 / 收藏。页面里不重复大标题；
+/// 只有历史记录有一条页头（搜索框），跟着网格一起滚动。
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model: LibraryViewModel
@@ -53,26 +53,16 @@ struct LibraryView: View {
         .onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }
     }
 
-    private var hasHeader: Bool { model.mode == .history || !model.folders.isEmpty }
+    /// 类型过滤和收藏夹选择在窗口工具栏里（见 `ToolbarSwitchers.swift`），页头只剩历史记录的搜索框。
+    private var hasHeader: Bool { model.mode == .history }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            if model.mode == .history {
-                FullWidthSegmented(options: LibraryViewModel.HistoryFilter.allCases.map { ($0.title, $0) },
-                                   selection: $model.historyFilter)
-                    .frame(width: 200)
-                historySearchField
-            }
-            if !model.folders.isEmpty {
-                FilterMenu(name: "收藏夹", options: model.folders.map { ("\($0.title)（\($0.mediaCount)）", Optional($0.id)) },
-                           selection: $model.selectedFolderID, symbol: "folder")
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, VideoGridMetrics.horizontalInset)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
-        .frame(height: 40)
+        historySearchField
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, VideoGridMetrics.horizontalInset)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .frame(height: 40)
     }
 
     private var historySearchField: some View {
@@ -87,7 +77,7 @@ struct LibraryView: View {
         case .favorites:
             guard let folderID = model.selectedFolderID else { return .standard }
             return .favorites(folderID: folderID)
-        case .history: return .standard
+        case .history: return .history
         }
     }
 }

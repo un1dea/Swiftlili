@@ -45,78 +45,76 @@ struct PlayerCoverBackdrop: View {
     }
 }
 
-/// 加载提示。两种形态：
-/// - **首次加载**（还没起播）：画面轻微压暗，中间一枚深色胶囊：系统转圈 + 一行文字；
-/// - **跳转**（已经在播放）：不压暗、没有文字，只在中间出现一个小圆形转圈，而且**拖慢了才出现**（0.3 秒后淡入）——
-///   大多数跳转瞬间就落地，不该为它闪一块提示。
+/// 加载提示：深色圆盘，白色圆环沿着盘边转，网速写在盘里。
+/// - **首次加载**（还没起播）：立刻出现，画面整体轻微压暗；
+/// - **播放中**（跳转、断流）：不压暗画面，而且**拖慢了才出现**（0.3 秒后淡入）——
+///   大多数跳转瞬间就落地，不该为它闪一下。网速再晚一点，确实要等了才说。
 struct PlayerLoadingOverlay: View {
     let message: String
-    /// 已经起播过：这是一次跳转，而不是首次加载。
+    /// 已经起播过：这是跳转或断流，而不是首次加载。
     var isSeek = false
     /// 直播分片由 AVPlayer 直连 CDN、不经过本机桥，量不到，就不显示。
     var showsSpeed = true
-    @State private var visible = false
 
     var body: some View {
         ZStack {
-            // 跳转形态没有压暗层；用透明层撑满，否则在 .bottom 对齐的父 ZStack 里会沉到底部。
+            // 播放中没有压暗层；用透明层撑满，否则在 .bottom 对齐的父 ZStack 里会沉到底部。
             if isSeek { Color.clear } else { Color.black.opacity(0.22) }
-            Group {
-                if isSeek {
-                    VStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.regular)
-                            .frame(width: 44, height: 44)
-                            .glassSurface(.panel, in: .circle)
-                        if showsSpeed {
-                            NetworkSpeedText(capsule: true)
-                        }
-                    }
-                } else {
-                    // 首次加载只放圆环和网速，让模糊封面做主角；文字说明留给旁白。
-                    VStack(spacing: 10) {
-                        LoadingRing()
-                        if showsSpeed { NetworkSpeedText() }
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(message)
-                }
-            }
-            .foregroundStyle(.white)
-            .opacity(visible ? 1 : 0)
-            .animation(.easeOut(duration: 0.18), value: visible)
+            LoadingDisc(diameter: showsSpeed ? 60 : 44, speedDelay: showsSpeed ? (isSeek ? 1 : 0.6) : nil)
+                .modifier(AppearsAfter(seconds: isSeek ? 0.3 : 0))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(message)
         }
         .contentShape(Rectangle())
-        .onAppear {
-            // 首次加载立刻出现；跳转要等 0.3 秒还没落地才出现。
-            if isSeek {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { visible = true }
-            } else {
-                visible = true
-            }
-        }
     }
 }
 
+/// 它不是按钮，所以不用玻璃；固定深色，画面再亮也看得清白色圆环和数字。
+private struct LoadingDisc: View {
+    let diameter: CGFloat
+    /// 过多久显示网速；nil = 不显示。
+    var speedDelay: Double?
 
-/// 实时下载速度：每 0.5 秒取一次本机桥的累计字节数，按最近约 1 秒的增量算。
+    var body: some View {
+        Circle().fill(Color.black.opacity(0.56))
+            .overlay {
+                if let speedDelay { NetworkSpeedText().modifier(AppearsAfter(seconds: speedDelay)) }
+            }
+            .overlay { LoadingRing(diameter: diameter - 6) }
+            .frame(width: diameter, height: diameter)
+    }
+}
+
+/// 等一会儿再淡入；没等到就消失的，从头到尾不露面。
+private struct AppearsAfter: ViewModifier {
+    let seconds: Double
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(visible ? 1 : 0)
+            .task {
+                if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.2)) { visible = true }
+            }
+    }
+}
+
+/// 实时下载速度，数字和单位分两行：每 0.5 秒取一次本机桥的累计字节数，按最近约 1 秒的增量算。
 private struct NetworkSpeedText: View {
-    var capsule = false
     @State private var samples: [(time: Date, bytes: Int64)] = []
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        Group {
-            if capsule {
-                text.padding(.horizontal, 10).padding(.vertical, 5).glassSurface(.panel, in: .capsule)
-            } else {
-                text.shadow(color: .black.opacity(0.5), radius: 2)
-            }
+        VStack(spacing: -1) {
+            Text(value).font(.system(size: 14, weight: .semibold).monospacedDigit())
+            Text(unit).font(.system(size: 10, weight: .medium)).opacity(0.8)
         }
-            // 还没量到或没有流量时不显示（仍占位，圆环不跳动）。
-            .opacity(label == nil ? 0 : 1)
-            .onAppear { sample(Date()) }
-            .onReceive(timer) { sample($0) }
+        .foregroundStyle(.white)
+        .fixedSize()
+        .onAppear { sample(Date()) }
+        .onReceive(timer) { sample($0) }
     }
 
     private func sample(_ now: Date) {
@@ -124,26 +122,23 @@ private struct NetworkSpeedText: View {
         if samples.count > 3 { samples.removeFirst() }
     }
 
-    private var text: some View {
-        Text(label ?? "0 KB/s")
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.75))
-            .frame(minWidth: 64)
-    }
-
-    private var label: String? {
+    private var rate: Double {
         guard let first = samples.first, let last = samples.last,
-              last.time.timeIntervalSince(first.time) > 0.2 else { return nil }
-        let rate = Double(last.bytes - first.bytes) / last.time.timeIntervalSince(first.time)
-        if rate < 1024 { return nil }
-        if rate >= 1_048_576 { return String(format: "%.1f MB/s", rate / 1_048_576) }
-        return String(format: "%.0f KB/s", rate / 1024)
+              last.time.timeIntervalSince(first.time) > 0.2 else { return 0 }
+        return Double(last.bytes - first.bytes) / last.time.timeIntervalSince(first.time)
+    }
+    /// 1000 KB 起就进位，数字最多三位，放得进圆盘。
+    private var isMega: Bool { rate >= 1000 * 1024 }
+    private var unit: String { isMega ? "MB/s" : "KB/s" }
+    private var value: String {
+        let number = rate / (isMega ? 1_048_576 : 1024)
+        return String(format: isMega && number < 9.95 ? "%.1f" : "%.0f", number)
     }
 }
 
-/// 白色细圆环。转动交给 Core Animation，不占主线程。
+/// 白色圆环，尾巴渐隐。转动交给 Core Animation，不占主线程。
 private struct LoadingRing: View {
-    var diameter: CGFloat = 28
+    let diameter: CGFloat
 
     var body: some View {
         Layer().frame(width: diameter, height: diameter)
@@ -156,30 +151,44 @@ private struct LoadingRing: View {
 
     final class RingView: NSView {
         private let track = CAShapeLayer()
-        private let arc = CAShapeLayer()
+        /// 锥形渐变，用圆环描边做遮罩。
+        private let tail = CAGradientLayer()
+        private let tailMask = CAShapeLayer()
 
         init() {
             super.init(frame: .zero)
             wantsLayer = true
-            for (shape, alpha) in [(track, 0.22), (arc, 1.0)] {
+            for shape in [track, tailMask] {
                 shape.fillColor = nil
-                shape.strokeColor = NSColor.white.withAlphaComponent(alpha).cgColor
-                shape.lineWidth = 2.5
+                shape.strokeColor = NSColor.white.cgColor
                 shape.lineCap = .round
-                layer?.addSublayer(shape)
             }
-            arc.strokeEnd = 0.25
+            track.opacity = 0.2
+            tailMask.strokeEnd = 0.72
+            tail.type = .conic
+            tail.startPoint = CGPoint(x: 0.5, y: 0.5)
+            tail.endPoint = CGPoint(x: 1, y: 0.5)
+            // 圆头比弧线多伸出一截，白色要多留一段，再硬切到透明。
+            tail.colors = [0, 0.5, 1, 1, 0, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
+            tail.locations = [0, 0.36, 0.72, 0.82, 0.82, 1]
+            tail.mask = tailMask
+            layer?.addSublayer(track)
+            layer?.addSublayer(tail)
         }
         required init?(coder: NSCoder) { fatalError() }
 
+        /// 翻转坐标：角度增大的方向就是顺时针，弧线、渐变、转动方向一致。
+        override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func layout() {
             super.layout()
-            let path = CGPath(ellipseIn: bounds.insetBy(dx: 1.25, dy: 1.25), transform: nil)
+            let width = 2.5
+            let path = CGPath(ellipseIn: bounds.insetBy(dx: width / 2, dy: width / 2), transform: nil)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for shape in [track, arc] { shape.frame = bounds; shape.path = path }
+            tail.frame = bounds
+            for shape in [track, tailMask] { shape.frame = bounds; shape.path = path; shape.lineWidth = width }
             CATransaction.commit()
         }
 
@@ -188,11 +197,11 @@ private struct LoadingRing: View {
             guard window != nil else { return }
             let spin = CABasicAnimation(keyPath: "transform.rotation.z")
             spin.fromValue = 0
-            spin.toValue = -2 * Double.pi
+            spin.toValue = 2 * Double.pi
             spin.duration = 0.9
             spin.repeatCount = .infinity
             spin.isRemovedOnCompletion = false
-            arc.add(spin, forKey: "spin")
+            tail.add(spin, forKey: "spin")
         }
     }
 }
@@ -223,7 +232,8 @@ final class VideoHostView: NSView {
 
     override func layout() {
         super.layout()
-        videoSurface?.frame = bounds
+        // 画布可能已经交给别的宿主或正在飞行。
+        if let videoSurface, videoSurface.superview === self { videoSurface.frame = bounds }
     }
 
     /// 圆角。`allCorners == false`（Mini Player）只圆上面两角；直播间的播放区四角都圆。
@@ -576,6 +586,13 @@ struct PlayerStage: View, Equatable {
     let isMini: Bool
     @EnvironmentObject private var appState: AppState
     @State private var controlsVisible = true
+    /// 小窗：鼠标在画面上，显示播放 / 暂停。
+    #if DEBUG
+    /// `-debugMiniHover YES`：当作鼠标一直停在小窗上，后台截图用。
+    @State private var isHoveringMini = UserDefaults.standard.bool(forKey: "debugMiniHover")
+    #else
+    @State private var isHoveringMini = false
+    #endif
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var controlsInteractionActive = false
     /// 当前是否处于"长按加速"状态。
@@ -610,7 +627,9 @@ struct PlayerStage: View, Equatable {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black
+            // 进出小窗的画面飞到之前不露黑底，视频页只留一块浅色占位。
+            if !isMini, !controller.isVideoFullscreen { AppTheme.hover }
+            Color.black.modifier(RevealsAfterFlight(role: isMini ? .mini : .detail))
             PlayerView(
                 controller: controller,
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
@@ -690,11 +709,15 @@ struct PlayerStage: View, Equatable {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { openPlayingVideo() }
-                if controller.showsBlockingLoadingOverlay {
-                    LoadingRing(diameter: 24)
+                // 断流时也显示；鼠标移上来就让位给播放键。
+                if controller.showsBlockingLoadingOverlay || (controller.isLoadingVideo && !isHoveringMini) {
+                    LoadingDisc(diameter: 44)
+                        .modifier(AppearsAfter(seconds: controller.hasStartedPlayback ? 0.3 : 0))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(false)
                         .accessibilityLabel("正在加载视频")
+                } else if !(controller.isLive && controller.hasReachedEnd) {
+                    miniPlayButton
                 }
                 VStack {
                     HStack {
@@ -706,10 +729,12 @@ struct PlayerStage: View, Equatable {
                                 .glassSurface(.control, in: .circle, interactive: true)
                         }
                         .buttonStyle(.plain).padding(8).help("关闭 Mini Player")
+                        .modifier(RevealsAfterFlight(role: .mini))
                     }
                     Spacer()
                 }
             } else {
+                Group {
                 // 诊断：全屏时不放弹幕图层（怀疑它与全屏死机有关）。
                 if controller.hasStartedPlayback, !(controller.isVideoFullscreen && !PlaybackController.showsDanmakuInFullscreen) {
                     DanmakuOverlay(messages: controller.danmakuMessages, controller: controller,
@@ -765,12 +790,15 @@ struct PlayerStage: View, Equatable {
                 .padding(.top, 18)
                 .animation(.easeOut(duration: 0.18), value: controller.showsVolumeHUD)
                 .allowsHitTesting(false)
+                }
+                .modifier(RevealsAfterFlight(role: .detail))
             }
         }
         .clipShape(stageClipShape)
         .onHover { inside in
-            guard !isMini else { return }
-            if inside {
+            if isMini {
+                isHoveringMini = inside
+            } else if inside {
                 revealControls()
             } else {
                 scheduleControlsHide()
@@ -795,6 +823,30 @@ struct PlayerStage: View, Equatable {
         keepsControlsMounted = false
         PlaybackTrace.log("hold -> 兜底复位倍速到 \(speedBoostRestoreRate)")
         controller.setRate(speedBoostRestoreRate)
+    }
+
+    /// 小窗中间的播放 / 暂停：悬停时淡入，播完了是重新播放。
+    private var miniPlayButton: some View {
+        let title = controller.hasReachedEnd ? "重新播放" : controller.isPlaying ? "暂停" : "播放"
+        let symbol = controller.hasReachedEnd ? "arrow.counterclockwise" : controller.isPlaying ? "pause.fill" : "play.fill"
+        return Button {
+            if controller.hasReachedEnd { controller.seek(to: 0) }
+            controller.togglePlayback()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .glassSurface(.control, in: .circle, interactive: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .opacity(isHoveringMini ? 1 : 0)
+        .allowsHitTesting(isHoveringMini)
+        .animation(.easeOut(duration: 0.15), value: isHoveringMini)
+        .modifier(RevealsAfterFlight(role: .mini))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func openPlayingVideo() {

@@ -202,23 +202,22 @@ private final class BangumiRowView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
-    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        let inside = isPointerInside(event)
+        if inside != hovering { hovering = inside }
+    }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
-    /// 滚动时指针没动，系统不保证补发 mouseExited：按指针实际位置重算。
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
-        guard window != nil, let clip = enclosingScrollView?.contentView else { return }
-        clip.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(syncHover), name: NSView.boundsDidChangeNotification, object: clip)
+        observeScrolling(#selector(syncHover))
     }
 
     @objc private func syncHover() {
-        guard let window else { return }
-        let inside = window.isKeyWindow && visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        let inside = window?.isKeyWindow == true && isUnderPointer
         if inside != hovering { hovering = inside }
     }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }

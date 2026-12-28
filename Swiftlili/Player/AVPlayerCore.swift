@@ -85,7 +85,7 @@ final class AVPlayerCore {
     private var loadTask: Task<Void, Never>?
     private var itemObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
-    private var rateObservation: NSKeyValueObservation?
+    private var rateObserver: NSObjectProtocol?
     private var changingRateInternally = false
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -116,11 +116,11 @@ final class AVPlayerCore {
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.timeControlChanged() }
         }
-        // 画中画直接操作 AVPlayer，不经过我们的播放按钮。同步它的播放意图，
-        // 避免被快速起播的卡顿恢复逻辑当成意外暂停而重新播放。
-        rateObservation = player.observe(\.rate, options: [.old, .new]) { @Sendable [weak self] _, change in
-            guard Thread.isMainThread, let old = change.oldValue, let new = change.newValue, old != new else { return }
-            MainActor.assumeIsolated { self?.externalRateChanged(from: old, to: new) }
+        // 停下的原因只有这个通知会说：没数据时“停了”比“缓冲空了”先到，光看缓冲状态会把断流当成用户按了暂停。
+        rateObserver = NotificationCenter.default.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil) { [weak self] note in
+            let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? AVPlayer.RateDidChangeReason
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated { self?.rateChanged(reason: reason) }
         }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.publishTime(time) }
@@ -265,6 +265,7 @@ final class AVPlayerCore {
             MainActor.assumeIsolated { self?.playbackStalled(generation: gen) }
         }
         if PlayerLog.isEnabled { logLoadDiagnostics(item: item, generation: gen) }
+        backdrop.isHDR = (asset as? AVURLAsset).map { LocalHLSBridge.shared.isHDR($0.url) } ?? false
         player.replaceCurrentItem(with: item)
         setUpLegible(item: item, generation: gen)
         player.volume = volume
@@ -353,10 +354,8 @@ final class AVPlayerCore {
             let deadline = Date().addingTimeInterval(20)
             while !Task.isCancelled, Date() < deadline {
                 if item.status == .failed { break }
+                guard let ahead = self?.bufferedAhead(of: item) else { return }
                 let now = item.currentTime().seconds
-                let ahead = item.loadedTimeRanges.map(\.timeRangeValue)
-                    .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
-                    .map { $0.end.seconds - now } ?? 0
                 let total = item.duration.seconds
                 if ahead >= seconds || (total.isFinite && total > 0 && now + ahead >= total - 0.5) { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -394,20 +393,49 @@ final class AVPlayerCore {
         if value == 0 { player.pause() } else { player.rate = value }
     }
 
-    private func externalRateChanged(from old: Float, to new: Float) {
-        guard !changingRateInternally, isPiPActive, hasBecomeReady, !isPrerolling,
-              player.currentItem != nil, state != .ended else { return }
-        if old != 0, new == 0 {
-            // 空缓冲导致的自动停顿仍交给原来的卡顿恢复逻辑。
-            guard player.currentItem?.isPlaybackBufferEmpty != true else { return }
+    private func rateChanged(reason: AVPlayer.RateDidChangeReason?) {
+        guard !changingRateInternally, hasBecomeReady, !isPrerolling, let item = player.currentItem, state != .ended else { return }
+        let new = player.rate
+        PlayerLog.write("[av] 速率变为 \(new) 原因=\(reason?.rawValue ?? "-")")
+        guard reason == .setRateCalled else {
+            // 播放器自己停下：没数据了，攒够再接着播。
+            if new == 0 { playbackStalled(generation: generation) }
+            return
+        }
+        // 画中画的播放键直接操作 AVPlayer，不经过我们的按钮：把用户的意思同步过来。
+        guard isControlledExternally else { return }
+        if new == 0 {
             userPaused = true
             state = .paused
-        } else if old == 0, new != 0 {
+        } else if userPaused {
             userPaused = false
-            if abs(new - Float(rate)) > 0.01 { setPlayerRate(Float(rate)) }
-            state = .playing
+            if fastStart, !isLiveStream, bufferedAhead(of: item) < 0.5 {
+                // 还没有数据，现在播会马上又停下：先停稳，攒够再播。
+                playbackStalled(generation: generation)
+                setPlayerRate(0)
+            } else {
+                if abs(new - Float(rate)) > 0.01 { setPlayerRate(Float(rate)) }
+                state = .playing
+            }
         }
     }
+
+    /// 当前位置之后已经缓冲了多少秒。
+    private func bufferedAhead(of item: AVPlayerItem) -> Double {
+        let now = item.currentTime().seconds
+        return item.loadedTimeRanges.map(\.timeRangeValue)
+            .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
+            .map { $0.end.seconds - now } ?? 0
+    }
+
+    #if DEBUG
+    private var debugExternalControl = false
+    /// 模拟画中画窗口上的播放键：直接改 AVPlayer 的速率。
+    func debugExternalRate(_ value: Float) { debugExternalControl = true; player.rate = value }
+    private var isControlledExternally: Bool { isPiPActive || debugExternalControl }
+    #else
+    private var isControlledExternally: Bool { isPiPActive }
+    #endif
 
     func seek(to seconds: Double) {
         guard player.currentItem != nil else { return }
@@ -435,6 +463,7 @@ final class AVPlayerCore {
         generation += 1
         loadTask?.cancel()
         teardownItem()
+        LocalHLSBridge.shared.cancelAllPending()
         loadContinuation?.resume(returning: false)
         loadContinuation = nil
         userPaused = true
@@ -515,6 +544,7 @@ final class AVPlayerCore {
 
     private func didPlayToEnd(generation gen: Int) {
         guard gen == generation, !isLiveStream else { return }
+        PlayerLog.write("[av] 系统报播放结束 当前=\(player.currentTime().seconds) 总长=\(player.currentItem?.duration.seconds ?? -1)")
         userPaused = true
         state = .ended
     }
@@ -588,6 +618,13 @@ final class PiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
     var onChange: ((Bool) -> Void)?
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) { onChange?(true) }
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onChange?(false) }
+    /// 点了画中画窗口上的「回到应用」（点叉号关闭时不会调用）。系统只把画面送回来，把窗口带到最前要自己做：
+    /// App 在后台、窗口被最小化或关掉时都要能看到画面。
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        MainActor.assumeIsolated { MainWindowController.shared?.showFromBackground() }
+        completionHandler(true)
+    }
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { onChange?(false) }
 }
 

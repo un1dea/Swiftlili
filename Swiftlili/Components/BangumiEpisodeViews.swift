@@ -11,13 +11,14 @@ final class BangumiEpisodeCardView: NSView {
     /// 整张卡的底色（剧照主色压暗），剧照铺在上半部分，边缘描线在最上面。都自带圆角，不用裁切和遮罩。
     private let base = CALayer()
     private let edge = CALayer()
-    /// 阴影单独一层：macOS 14 以前 AppKit 可能覆盖视图自身图层的阴影属性。
-    private let hoverShadow = CALayer()
+    /// 整张卡：剧照、底板和印在上面的文字。悬停时一起放大，文字跟着剧照走。
+    private let coverGroup = CALayer()
     private var isHovered = false
     private let picture = CALayer()
     private let fade = CAGradientLayer()
     private let badge = CoverTagLayer()
-    private let badgeText = NSTextField(labelWithString: "")
+    private let badgeText = CATextLayer()
+    private static let badgeFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
     /// 悬停才出现的播放钮：白底黑字，和页头的「播放」按钮一致。第一次悬停时才创建。
     private lazy var play: NSView = {
         let button = NSView(frame: playFrame)
@@ -37,9 +38,7 @@ final class BangumiEpisodeCardView: NSView {
     private var playFrame: NSRect {
         NSRect(x: (bounds.width - 44) / 2, y: (Self.imageHeight - 44) / 2, width: 44, height: 44)
     }
-    private let ordinal = NSTextField(labelWithString: "")
-    private let title = NSTextField(wrappingLabelWithString: "")
-    private let duration = NSTextField(labelWithString: "")
+    private let ordinal = CATextLayer(), title = CATextLayer(), duration = CATextLayer()
     private var isMember = false
     private var task: Task<Void, Never>?
     private var imageURL: URL?
@@ -50,11 +49,8 @@ final class BangumiEpisodeCardView: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.masksToBounds = false
-        hoverShadow.shadowColor = NSColor.black.cgColor
-        hoverShadow.shadowOpacity = 0
-        hoverShadow.shadowRadius = 10
-        hoverShadow.shadowOffset = CGSize(width: 0, height: 6)
+        // macOS 14 以前视图默认裁掉超出自己的内容：投影和放大后的封面会被切成直边。
+        clipsToBounds = false
         for l in [base, picture, edge] { l.cornerRadius = 12; l.cornerCurve = .continuous }
         picture.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         picture.contentsGravity = .resizeAspectFill
@@ -62,39 +58,50 @@ final class BangumiEpisodeCardView: NSView {
         // 翻转视图里图层的 y 向下：越往下越接近底色，到剧照下缘完全融进去。
         fade.startPoint = CGPoint(x: 0.5, y: 0)
         fade.endPoint = CGPoint(x: 0.5, y: 1)
-        [hoverShadow, base, picture, fade, edge].forEach { $0.actions = ["colors": NSNull()].merging(noImplicitActions) { a, _ in a }; layer?.addSublayer($0) }
+        coverGroup.actions = noImplicitActions
+        layer?.addSublayer(coverGroup)
+        [base, picture, fade, edge].forEach { $0.actions = ["colors": NSNull()].merging(noImplicitActions) { a, _ in a }; coverGroup.addSublayer($0) }
 
-        badgeText.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        badgeText.textColor = .white
-        ordinal.font = .systemFont(ofSize: 11, weight: .semibold)
-        ordinal.textColor = NSColor.white.withAlphaComponent(0.7)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        title.textColor = .white
-        title.maximumNumberOfLines = 2
-        title.isSelectable = false
-        title.cell?.truncatesLastVisibleLine = true
-        duration.font = .systemFont(ofSize: 11, weight: .medium)
-        duration.textColor = NSColor.white.withAlphaComponent(0.75)
-        [ordinal, title, duration].forEach(addSubview)
-        layer?.addSublayer(badge)
-        addSubview(badgeText)
+        badgeText.font = Self.badgeFont
+        badgeText.fontSize = Self.badgeFont.pointSize
+        badgeText.foregroundColor = NSColor.white.cgColor
+        badgeText.actions = noImplicitActions
+        let fonts: [(CATextLayer, NSFont, CGFloat)] = [
+            (ordinal, .systemFont(ofSize: 11, weight: .semibold), 0.7),
+            (title, .systemFont(ofSize: 13, weight: .semibold), 1),
+            (duration, .systemFont(ofSize: 11, weight: .medium), 0.75),
+        ]
+        for (text, font, alpha) in fonts {
+            text.font = font
+            text.fontSize = font.pointSize
+            text.foregroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+            text.truncationMode = .end
+            text.allowsFontSubpixelQuantization = true
+            text.actions = noImplicitActions
+            coverGroup.addSublayer(text)
+        }
+        title.isWrapped = true
+        coverGroup.addSublayer(badge)
+        coverGroup.addSublayer(badgeText)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); needsLayout = true }
 
     func configure(_ episode: BangumiEpisode) {
-        ordinal.stringValue = Int(episode.number) != nil ? "第 \(episode.number) 话" : (episode.number.isEmpty ? episode.showTitle : episode.number)
-        title.stringValue = episode.longTitle.isEmpty ? episode.showTitle : episode.longTitle
-        duration.stringValue = episode.durationSeconds > 0 ? "▶ \(max(episode.durationSeconds / 60, 1)) 分钟" : ""
-        badgeText.stringValue = episode.badge
+        ordinal.string = Int(episode.number) != nil ? "第 \(episode.number) 话" : (episode.number.isEmpty ? episode.showTitle : episode.number)
+        let name = episode.longTitle.isEmpty ? episode.showTitle : episode.longTitle
+        title.string = name
+        duration.string = episode.durationSeconds > 0 ? "▶ \(max(episode.durationSeconds / 60, 1)) 分钟" : ""
+        badgeText.string = episode.badge
         isMember = episode.badge.contains("会员")
         badge.isHidden = episode.badge.isEmpty
         badgeText.isHidden = episode.badge.isEmpty
         toolTip = episode.showTitle
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(ordinal.stringValue + "，" + title.stringValue)
+        setAccessibilityLabel((ordinal.string as? String ?? "") + "，" + name)
         setHovered(false, animated: false)
         load(episode.cover)
         applyTint()
@@ -127,41 +134,23 @@ final class BangumiEpisodeCardView: NSView {
         CATransaction.commit()
     }
 
-    /// 和海报卡一致：整张以中心为准放大并浮起，中间出现播放钮。
+    /// 和其它卡片一致：放大封面、标题变粉；另外中间出现播放钮。
     func setHovered(_ hovered: Bool, animated: Bool = true) {
         if hovered || hasPlay { play.isHidden = !hovered }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             edge.borderWidth = hovered ? 1.5 : 0.5
             edge.borderColor = (hovered ? NSColor.labelColor.withAlphaComponent(0.3) : CoverStyle.edge).cgColor
         }
-        guard hovered != isHovered, let layer else { return }
+        guard hovered != isHovered else { return }
         isHovered = hovered
         let settings = SettingsStore.shared
-        let lifts = hovered && !settings.disableCardHover && !settings.reduceAnimations && !settings.lowPowerMode
-        let scale: CGFloat = lifts ? 1.04 : 1
-        let anchor = CGPoint(x: layer.anchorPoint.x * layer.bounds.width, y: layer.anchorPoint.y * layer.bounds.height)
-        var transform = CATransform3DMakeTranslation((layer.bounds.midX - anchor.x) * (1 - scale), (layer.bounds.midY - anchor.y) * (1 - scale), 0)
-        transform = CATransform3DScale(transform, scale, scale, 1)
-        let shadow: Float = lifts ? 0.32 : 0
-        layer.zPosition = lifts ? 10 : 0
-        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let move = CABasicAnimation(keyPath: "transform")
-            move.fromValue = layer.presentation()?.transform ?? layer.transform
-            move.toValue = transform
-            let fade = CABasicAnimation(keyPath: "shadowOpacity")
-            fade.fromValue = hoverShadow.presentation()?.shadowOpacity ?? hoverShadow.shadowOpacity
-            fade.toValue = shadow
-            for animation in [move, fade] {
-                animation.duration = 0.22
-                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            }
-            layer.add(move, forKey: "transform")
-            hoverShadow.add(fade, forKey: "shadow")
-        }
-        layer.transform = transform
+        let zooms = hovered && !settings.disableCardHover && !settings.reduceAnimations && !settings.lowPowerMode
+        coverGroup.setCoverZoomed(zooms, animated: animated)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        hoverShadow.shadowOpacity = shadow
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            title.foregroundColor = (zooms ? NSColor.controlAccentColor : .white).cgColor
+        }
         CATransaction.commit()
     }
 
@@ -170,18 +159,20 @@ final class BangumiEpisodeCardView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let h = Self.imageHeight, w = bounds.width
-        base.frame = bounds; edge.frame = bounds
-        hoverShadow.frame = bounds
-        hoverShadow.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 12, cornerHeight: 12, transform: nil)
+        // 放大时不能设 frame，用 bounds + 中心点。
+        coverGroup.bounds = CGRect(origin: .zero, size: bounds.size)
+        coverGroup.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        base.frame = coverGroup.bounds; edge.frame = coverGroup.bounds
         picture.frame = CGRect(x: 0, y: 0, width: w, height: h)
         fade.frame = CGRect(x: 0, y: h * 0.45, width: w, height: h * 0.55 + 1)
         if hasPlay { play.frame = playFrame }
-        badgeText.sizeToFit()
-        badge.frame = CGRect(x: 8, y: 8, width: badgeText.frame.width + 8, height: 18)
-        badgeText.frame.origin = NSPoint(x: 12, y: 8 + (18 - badgeText.frame.height) / 2)
-        ordinal.frame = NSRect(x: 10, y: h + 2, width: w - 20, height: 14)
-        title.frame = NSRect(x: 10, y: h + 20, width: w - 20, height: 34)
-        duration.frame = NSRect(x: 10, y: h + 58, width: w - 20, height: 14)
+        let badgeSize = ((badgeText.string as? String ?? "") as NSString).size(withAttributes: [.font: Self.badgeFont])
+        for text in [badgeText, ordinal, title, duration] { text.contentsScale = window?.backingScaleFactor ?? 2 }
+        badge.frame = CGRect(x: 8, y: 8, width: ceil(badgeSize.width) + 12, height: 18)
+        badgeText.frame = CGRect(x: 14, y: 8 + (18 - ceil(badgeSize.height)) / 2, width: ceil(badgeSize.width) + 2, height: ceil(badgeSize.height))
+        ordinal.frame = CGRect(x: 10, y: h + 2, width: w - 20, height: 14)
+        title.frame = CGRect(x: 10, y: h + 20, width: w - 20, height: 34)
+        duration.frame = CGRect(x: 10, y: h + 58, width: w - 20, height: 14)
         CATransaction.commit()
     }
 }

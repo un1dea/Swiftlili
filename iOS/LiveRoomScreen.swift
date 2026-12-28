@@ -286,7 +286,7 @@ final class LiveRoomModel: ObservableObject {
             withTransaction(t) { isFullscreen = full }
         }
         FullscreenCoordinator.shared.isFullscreen = full
-        StatusBarStyleCenter.shared.setHidden(full)
+        StatusBarStyleCenter.shared.setFullscreen(full)
         if full { if !isPortraitVideo { OrientationRequest.landscape() } } else { OrientationRequest.portrait() }
     }
 }
@@ -311,13 +311,16 @@ struct LiveRoomScreen: View {
         GeometryReader { geo in
             let full = model.isFullscreen
             let W = geo.size.width, H = geo.size.height
-            let side = min(W, H) >= 600 && W >= 900
             let duo = UIDevice.current.userInterfaceIdiom == .phone
-            let paneW = side ? (duo ? W / 2 : min(400, max(340, W * 0.32))) : 0
+            let usable = duo ? W : W - safeRight
+            let side = min(W, H) >= 600 && usable >= 900
+            let paneW = side ? (duo ? W / 2 : min(400, max(340, usable * 0.32)) + safeRight) : 0
             let bleed = SafeInsets.hasSideStatusBar
             let top = full || bleed ? 0 : safeTop
             let right = full ? 0 : safeRight
-            let pw = full ? W : (side ? W - paneW : (bleed ? W : W - right))
+            // iPad 竖着：画面在右侧竖栏上方就铺满宽度，会碰到才让开。
+            let clearsBar = !duo && safeTop + W * 9 / 16 <= H - PadTabBar.columnHeight
+            let pw = full ? W : (side ? W - paneW : (bleed || clearsBar ? W : W - right))
             let ph = full ? H : pw * 9 / 16
             ZStack(alignment: .topLeading) {
                 Color(.systemBackground)
@@ -335,17 +338,17 @@ struct LiveRoomScreen: View {
                             chatList
                         }
                         .padding(.top, safeTop)
-                        .padding(.trailing, right)
+                        .padding(.trailing, duo ? right : 0)
                         .frame(width: paneW, height: H)
                         .background(Color(.secondarySystemGroupedBackground))
                         .offset(x: pw)
                     } else {
                         VStack(spacing: 0) {
-                            header.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
-                            Divider()
+                            header.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8).padding(.trailing, listTrailing)
+                            Divider().padding(.trailing, listTrailing)
                             chatList
                         }
-                        .frame(width: W - right, height: max(0, H - top - ph), alignment: .top)
+                        .frame(width: duo ? W - right : W, height: max(0, H - top - ph), alignment: .top)
                         .offset(y: top + ph)
                     }
                 }
@@ -363,7 +366,7 @@ struct LiveRoomScreen: View {
             .onAppear { refreshInsets() }
             .onChange(of: geo.size) { _ in refreshInsets(); model.matchInterfaceShape() }
             .onChange(of: min(geo.size.width, geo.size.height) >= 600) { _ in model.screenSizeChanged() }
-            .background { if !side || full { LightStatusBar() } }
+            .background(LightStatusBar(light: !side || full))
             // 旋转时尺寸先变、安全区后变：安全区一变就重读，否则沿用旧值会错位。
             .background(SafeAreaObserver { refreshInsets() })
         }
@@ -378,28 +381,18 @@ struct LiveRoomScreen: View {
                     .background { LightStatusBar() }
             }
         }
-        .duoSystemBack($sideBar, enabled: !model.isFullscreen && fold == nil) { leave() }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if sideBar, !model.isFullscreen, fold == nil, let playback = model.playback {
-                    SideBarPlayButton(playback: playback)
-                    Button { playback.isFullscreen = true } label: {
-                        Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .tint(.primary)
-                }
-            }
-        }
+        .sideControls($sideBar, isFullscreen: model.isFullscreen, isFolded: fold != nil, playback: model.playback) { leave() }
         .task { await model.load(uid: session.user?.id ?? 0) }
-        .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape(); FullscreenCoordinator.shared.retainImmersive() }
-        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() }; FullscreenCoordinator.shared.releaseImmersive() }
+        .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape() }
+        .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
+        .onSectionChange { if $0 { model.resume() } else { model.pause() } }
     }
 
     private func refreshInsets() {
         guard !model.isFullscreen,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
         safeTop = SafeInsets.top
-        safeRight = window.safeAreaInsets.right
+        safeRight = SafeInsets.right
     }
 
     // MARK: 播放器
@@ -414,7 +407,7 @@ struct LiveRoomScreen: View {
                                        onLeading: { if playback.isFullscreen { playback.isFullscreen = false } else { leave() } },
                                        isLive: true, qualityMenu: AnyView(qualityMenu))
                         .withSideStatusInsets(fullscreen: playback.isFullscreen)
-                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideStatusBar)
+                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideBack)
                 }
             } else if fold == nil {
                 stateOverlay
@@ -444,8 +437,8 @@ struct LiveRoomScreen: View {
             }
             .padding(6)
             .accessibilityLabel("返回")
-            .opacity(SafeInsets.hasSideStatusBar ? 0 : 1)
-            .disabled(SafeInsets.hasSideStatusBar)
+            .opacity(SafeInsets.hasSideBack ? 0 : 1)
+            .disabled(SafeInsets.hasSideBack)
         }
     }
 
@@ -464,21 +457,28 @@ struct LiveRoomScreen: View {
 
     // MARK: 标题 / 主播
 
+    private var isPending: Bool { model.info == nil && model.isLoading }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(model.info?.title ?? "直播间").font(.title3.weight(.semibold)).lineLimit(2)
+            if isPending { SkeletonLine(.title3, width: 220).skeleton() }
+            else { Text(model.info?.title ?? "直播间").font(.title3.weight(.semibold)).lineLimit(2) }
             HStack(spacing: 8) {
                 CachedImage(url: model.anchor?.info.faceURL, placeholder: Color.secondary.opacity(0.2))
                     .frame(width: 28, height: 28).clipShape(Circle())
-                Text(model.anchor?.info.name ?? "").font(.subheadline)
+                if model.anchor == nil, model.isLoading { SkeletonLine(.subheadline, width: 90).skeleton() }
+                else { Text(model.anchor?.info.name ?? "").font(.subheadline) }
                 Spacer(minLength: 0)
                 if let info = model.info {
                     Text(info.areaName).font(.caption.weight(.medium))
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
+                } else if isPending {
+                    SkeletonLine(.caption, width: 56).padding(.vertical, 3).skeleton()
                 }
             }
             HStack(spacing: 12) {
+                if isPending { SkeletonLine(.caption, width: 150).skeleton() }
                 if let online = model.chat.onlineCount ?? model.info?.online, online > 0 {
                     Label("\(Formatters.count(online)) 在线", systemImage: "person.2")
                 }
@@ -492,24 +492,28 @@ struct LiveRoomScreen: View {
     // MARK: 聊天
 
     private var chatList: some View {
-        LiveChatList(chat: model.chat)
+        LiveChatList(chat: model.chat, trailingInset: listTrailing)
     }
+
+    /// iPad：列表铺到屏幕右边缘（滚动条贴边），只有内容让开标签栏。Duo 由外层整体让开。
+    private var listTrailing: CGFloat { UIDevice.current.userInterfaceIdiom == .pad ? safeRight : 0 }
 }
 
 /// 直播间互动消息：弹幕、礼物、醒目留言、进场 / 关注 / 舰长提示。新消息自动滚到底；手动上滑查看时暂停自动滚动。
 struct LiveChatList: View {
     @ObservedObject var chat: LiveChatModel
+    var trailingInset: CGFloat = 0
     @State private var stickToBottom = true
     /// 加一就滚到最新一条。
     @State private var jump = 0
-    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    private var hasBottomBar: Bool { SafeInsets.bottomBar > 0 }
 
     var body: some View {
         // 末尾留白给标签栏让位：滚到底时最后一条停在标签栏上方。
         RowCollection(items: chat.items, key: { item in
             guard case .gift(let gift) = item.kind else { return 0 }
             return chat.giftIcons[gift.giftID]
-        }, margin: 14, rowSpacing: 6, estimatedHeight: 22, contentTop: 8, bottomInset: isPhone ? 86 : 18,
+        }, margin: 14, rowSpacing: 6, estimatedHeight: 22, contentTop: 8, bottomInset: hasBottomBar ? 86 : 18, trailingInset: trailingInset,
                       tail: RowCollectionTail(isAtEnd: $stickToBottom, jump: jump)) { item in
             LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -526,6 +530,7 @@ struct LiveChatList: View {
                     if chat.state == .connected { Text("还没有人说话").font(.footnote).foregroundStyle(.secondary) }
                     else { ProgressView(); Text("正在连接弹幕…").font(.footnote).foregroundStyle(.secondary) }
                 }
+                .padding(.trailing, trailingInset)
             }
         }
         .overlay(alignment: .bottom) {
@@ -537,7 +542,8 @@ struct LiveChatList: View {
                         .modifier(FloatingGlassCapsule(interactive: true))
                 }
                 .buttonStyle(.plain)
-                .padding(.bottom, isPhone ? 86 : 16)
+                .padding(.bottom, hasBottomBar ? 86 : 16)
+                .padding(.trailing, trailingInset)
             }
         }
     }

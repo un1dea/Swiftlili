@@ -174,6 +174,23 @@ public struct RemoveFromFavoriteFoldersEndpoint: BiliEndpoint {
     public init(aid: Int64, folderIDs: [Int64], csrf: String) { self.aid = aid; self.folderIDs = folderIDs; self.csrf = csrf }
 }
 
+/// 删除一条浏览记录。`key` 见 `HistoryItem.deleteKey`。
+public struct DeleteHistoryEndpoint: BiliEndpoint {
+    public typealias Response = LibraryActionResponse
+    public let key: String
+    public let csrf: String
+    public let host = "api.bilibili.com"
+    public let path = "/x/v2/history/delete"
+    public let method: HTTPMethod = .post
+    public var bodyItems: [URLQueryItem] {
+        [
+            .init(name: "kid", value: key),
+            .init(name: "csrf", value: csrf)
+        ]
+    }
+    public init(key: String, csrf: String) { self.key = key; self.csrf = csrf }
+}
+
 public struct LibraryActionResponse: Decodable, Sendable {
     public let code: Int
     public let message: String
@@ -207,6 +224,8 @@ public struct HistoryItem: Decodable, Sendable {
         case liveStatus = "live_status"
         case authorName = "author_name"; case authorMid = "author_mid"; case viewAt = "view_at"
     }
+    /// 删除接口用的记录标识：`类型_编号`（视频是稿件号，番剧是 season_id，直播是房间号）。
+    public var deleteKey: String? { history.oid.map { "\(history.business)_\($0)" } }
 }
 
 public struct WatchLaterPayload: Decodable, Sendable { public let count: Int; public let list: [WatchLaterItem] }

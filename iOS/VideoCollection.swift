@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import SwiftliliKit
@@ -13,30 +14,57 @@ enum VideoCollectionFooter: Equatable {
     case end(String)
 }
 
-/// 列表滚动意图：向下滚动 → 收起顶部控件；快速向上滚（或回到顶部）→ 展开。
-enum VideoCollectionScrollIntent { case collapse, expand }
+/// 列表的滚动过程：首页搜索框据此决定收起 / 展开。
+enum VideoCollectionScroll {
+    /// 手势滚了多少（向下为正），以及离列表顶部多远。
+    case moved(by: CGFloat, offset: CGFloat)
+    /// 松手前一小段时间里手指最快的速度（pt/s，向下滚为正）。手指离屏前往往已经慢下来，只看最后一刻会把猛滑判成慢滑。
+    case released(velocity: CGFloat)
+}
 
 /// 列表所在的上下文：决定长按菜单里是「添加」还是「移出」。
 enum VideoCollectionContext: Equatable {
     case normal
+    case history
     case watchLater
     case favorites(folderID: Int64)
+}
+
+/// 视频网格的版面尺寸。
+enum VideoGridMetrics {
+    static let margin: CGFloat = 14
+    static let spacing: CGFloat = 12
+    private static let minColumnWidth: CGFloat = 170
+
+    /// iPad 封面放大：按宽度定列数——横屏 4 列，竖屏 3 列；iPhone 按最小列宽自适应。
+    static func columns(forWidth width: CGFloat) -> Int {
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? (width >= 960 ? 4 : (width >= 640 ? 3 : 2))
+            : max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
+    }
+
+    /// 连续几列封面（含中间的列距）有多宽：首页搜索框用它和封面对齐。
+    static func width(ofColumns count: Int, in width: CGFloat) -> CGFloat {
+        let columns = CGFloat(columns(forWidth: width))
+        let column = (width - 2 * margin - (columns - 1) * spacing) / columns
+        return CGFloat(count) * column + CGFloat(count - 1) * spacing
+    }
 }
 
 /// 首页专用版面：「继续观看」横排 + 「为你推荐」网格中穿插通栏大卡。
 struct VideoCollectionHome {
     var continueWatching: [Video] = []
     var onShowHistory: () -> Void = {}
-    /// 顶部浮层接系统滚动边缘效果时，用它拿到列表。
-    var edgeLink: ScrollEdgeLink?
+    /// 搜索框收起时顶部渐变跟着缩短。
+    var morph: HomeSearchMorph?
+    /// 顶部留白里属于大标题行的部分：它随内容滚走，顶部渐变只按搜索框的高度算。
+    var titleHeight: CGFloat = 0
 }
 
 struct VideoCollection: UIViewRepresentable {
     let videos: [Video]
-    /// 首页以外也要接系统滚动边缘效果时传它（首页走 `home.edgeLink`）。
-    var edgeLink: ScrollEdgeLink?
     var topInset: CGFloat = 0
-    var bottomInset: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 84 : 20
+    var bottomInset: CGFloat = SafeInsets.tabBarClearance(phone: 84, pad: 20)
     var header: AnyView?
     /// 列表头的固定高度；nil = 按内容自适应。头部高度会随滚动重新测量时，固定高度能避免列表被来回推动。
     var headerHeight: CGFloat?
@@ -48,8 +76,12 @@ struct VideoCollection: UIViewRepresentable {
     var context: VideoCollectionContext = .normal
     /// 从列表里移出了一条（稍后再看 / 取消收藏成功后）。
     var onRemoved: (Video) -> Void = { _ in }
-    /// 只在意图**变化**时回调一次。
-    var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
+    /// 每次滚动都会回调，接收方不要在里面触发整页刷新。
+    var onScroll: ((VideoCollectionScroll) -> Void)?
+    /// 顶上只有状态栏和玻璃圆钮、没有文字：渐变只盖住状态栏。
+    var fadesOnlyStatusBar = false
+    /// 顶部用整块毛玻璃代替渐变，值是毛玻璃的下沿。
+    var frostedBottom: CGFloat?
     /// nil = 普通网格。
     var home: VideoCollectionHome?
 
@@ -69,10 +101,6 @@ struct VideoCollection: UIViewRepresentable {
         view.alwaysBounceVertical = true
         view.delegate = coordinator
         coordinator.configure(view)
-        if #available(iOS 26.0, *), let link = edgeLink ?? home?.edgeLink {
-            view.topEdgeEffect.style = .soft
-            link.scrollView = view
-        }
         if onRefresh != nil {
             let refresh = UIRefreshControl()
             refresh.addTarget(coordinator, action: #selector(Coordinator.didPullToRefresh(_:)), for: .valueChanged)
@@ -98,13 +126,15 @@ struct VideoCollection: UIViewRepresentable {
         private var order: [String] = []
         private var shelfByID: [String: Video] = [:]
         private var lastInsets: (CGFloat, CGFloat) = (-1, -1)
+        /// 正在应用的内容：排版按它算每一排的高度（要赶在数据源换完之前就拿得到）。
+        private var planned = NSDiffableDataSourceSnapshot<Section, Item>()
         private weak var collection: UICollectionView?
+        private var morphObservation: AnyCancellable?
 
         // 版面常量（与首页其它控件的页边距一致：14pt）。
-        private let margin: CGFloat = 14
-        private let spacing: CGFloat = 12
+        private let margin = VideoGridMetrics.margin
+        private let spacing = VideoGridMetrics.spacing
         private let rowSpacing: CGFloat = 20
-        private let minColumnWidth: CGFloat = 170
 
         func configure(_ view: UICollectionView) {
             collection = view
@@ -177,6 +207,12 @@ struct VideoCollection: UIViewRepresentable {
             let changed = map.filter { id, video in byID[id].map { $0 != video } ?? false }.map(\.key)
             byID = map
 
+            if let morph = new.home?.morph, morphObservation == nil {
+                morphObservation = morph.$isCollapsed.dropFirst().sink { [weak view] collapsed in
+                    (view as? TopAnchoredCollectionView)?.setFadeShortened(collapsed, animated: true)
+                }
+            }
+
             let insets = (new.topInset, new.bottomInset)
             if insets != lastInsets {
                 let first = lastInsets.0 < 0
@@ -188,8 +224,14 @@ struct VideoCollection: UIViewRepresentable {
                 view.contentInset = UIEdgeInsets(top: insets.0, left: 0, bottom: insets.1, right: 0)
                 view.verticalScrollIndicatorInsets = view.contentInset
                 if !first, shift != 0 { view.contentOffset.y = wasAtTop ? -insets.0 : view.contentOffset.y + shift }
-                if first, let top = view as? TopAnchoredCollectionView { top.anchorsToTopOnFirstLayout = true }
+                if let top = view as? TopAnchoredCollectionView {
+                    if first { top.anchorsToTopOnFirstLayout = true }
+                    if new.frostedBottom == nil { top.setTopFade(controlsBottom: insets.0 - (new.home?.titleHeight ?? 0)) }
+                    top.setFadeShortened(new.fadesOnlyStatusBar || new.home?.morph?.isCollapsed == true, animated: false)
+                }
             }
+
+            if let bottom = new.frostedBottom { (view as? TopAnchoredCollectionView)?.setTopFrost(bottom: bottom) }
 
             var shelfMap: [String: Video] = [:]
             var shelfIDs: [String] = []
@@ -233,7 +275,7 @@ struct VideoCollection: UIViewRepresentable {
             }
             let tail = Section.grid(chunk)
             snapshot.appendSections([tail, .footer])
-            if showsSkeleton { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: tail) }
+            if showsSkeleton { snapshot.appendItems((0..<20).map { .skeleton($0) }, toSection: tail) }
             snapshot.appendItems(rest.map { .video($0) }, toSection: tail)
             // 翻页加载：在末尾追加一排骨架卡片，代替页脚转圈（加载完被真实卡片顶替）。
             let showsMoreSkeleton = !ids.isEmpty && new.footer == .loading
@@ -245,10 +287,15 @@ struct VideoCollection: UIViewRepresentable {
             let shown = Set(dataSource.snapshot().itemIdentifiers)
             let stale = Set(changed.flatMap { [Item.video($0), .hero($0)] } + shelfChanged.map { .shelf($0) })
             snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || $0 == .header || (stale.contains($0) && shown.contains($0)) })
-            let hadShelf = dataSource.snapshot().sectionIdentifiers.contains(.shelf)
+            let before = dataSource.snapshot().sectionIdentifiers
+            let hadShelf = before.contains(.shelf), hadHeader = before.contains(.header)
+            // 标题变了、条目换了，每一排留几行标题要重新算。
+            let relayout = !changed.isEmpty || !shelfChanged.isEmpty || planned.itemIdentifiers != snapshot.itemIdentifiers
+            planned = snapshot
             dataSource.apply(snapshot, animatingDifferences: false)
-            // 「继续观看」是后到的：本来停在顶部就保持在顶部，让它露出来。
-            if hadShelf != !shelfIDs.isEmpty {
+            if relayout { view.collectionViewLayout.invalidateLayout() }
+            // 「继续观看」「正在直播」是后到的：本来停在顶部就保持在顶部，让它露出来。
+            if hadShelf != !shelfIDs.isEmpty || hadHeader != (new.header != nil) {
                 view.collectionViewLayout.invalidateLayout()
                 if view.contentOffset.y + view.contentInset.top < 2 { view.contentOffset.y = -view.contentInset.top }
             }
@@ -256,9 +303,9 @@ struct VideoCollection: UIViewRepresentable {
 
         // MARK: 版面
 
-        /// 分页器自己的左右安全区（iPad 并排侧栏时左边是侧栏宽度）。
+        /// 分页器自己的左右安全区（iPad 和 iPhone Duo 右边是竖排的标签栏）。
         ///
-        /// 分页的每一页是并排放着的：第 0 页在屏幕里，系统给它算出侧栏的安全区；第 1、2 页在屏幕外，系统算出来是 0。
+        /// 分页的每一页是并排放着的：第 0 页在屏幕里，系统给它算出标签栏的安全区；第 1、2 页在屏幕外，系统算出来是 0。
         /// 于是离屏页按更宽的宽度排版，滑进来后安全区才生效、整页重排——封面从大变小。
         /// 所以分页里的列表不再读自己这页的安全区，统一用分页器的（对每一页都一样）。
         private func pagerInsets() -> UIEdgeInsets? {
@@ -270,12 +317,7 @@ struct VideoCollection: UIViewRepresentable {
             return nil
         }
 
-        /// iPad 封面放大：按宽度定列数——横屏（不管侧栏开没开）4 列，竖屏 3 列；iPhone 按最小列宽自适应。
-        private func columns(forWidth width: CGFloat) -> Int {
-            UIDevice.current.userInterfaceIdiom == .pad
-                ? (width >= 960 ? 4 : (width >= 640 ? 3 : 2))
-                : max(2, Int((width - 2 * margin + spacing) / (minColumnWidth + spacing)))
-        }
+        private func columns(forWidth width: CGFloat) -> Int { VideoGridMetrics.columns(forWidth: width) }
 
         /// `gap` = 标题上方额外的留白（标题贴底）。
         private func sectionTitle(gap: CGFloat = 0) -> NSCollectionLayoutBoundarySupplementaryItem {
@@ -283,6 +325,39 @@ struct VideoCollection: UIViewRepresentable {
             return NSCollectionLayoutBoundarySupplementaryItem(
                 layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
                 elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
+        }
+
+        /// 一排的高度由这一排里最长的标题决定：有两行的就整排留两行，全是一行就收紧（与 macOS 一致）。骨架按两行。
+        private func rowHeight(_ row: ArraySlice<Item>, width: CGFloat) -> CGFloat {
+            let twoLines = row.contains { item in
+                switch item {
+                case .video(let id), .hero(let id): return byID[id].map { VideoCardCell.needsTwoLines($0.title, width: width) } ?? true
+                case .shelf(let id): return shelfByID[id].map { VideoCardCell.needsTwoLines($0.title, width: width) } ?? true
+                default: return true
+                }
+            }
+            return VideoCardCell.height(forWidth: width, twoLines: twoLines)
+        }
+
+        /// 网格：逐排定高。`leading` 是第一列的左边距。
+        private func grid(_ items: [Item], columns: Int, itemWidth: CGFloat, leading: CGFloat) -> NSCollectionLayoutGroup {
+            var frames: [CGRect] = []
+            var y: CGFloat = 0
+            for start in stride(from: 0, to: items.count, by: columns) {
+                let row = items[start..<min(start + columns, items.count)]
+                let height = rowHeight(row, width: itemWidth)
+                for column in 0..<row.count {
+                    frames.append(CGRect(x: leading + CGFloat(column) * (itemWidth + spacing), y: y, width: itemWidth, height: height))
+                }
+                y += height + rowSpacing
+            }
+            let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(max(1, y - rowSpacing)))
+            return NSCollectionLayoutGroup.custom(layoutSize: size) { _ in frames.map { NSCollectionLayoutGroupCustomItem(frame: $0) } }
+        }
+
+        private func plannedItems(_ section: Section?) -> [Item] {
+            guard let section, planned.sectionIdentifiers.contains(section) else { return [] }
+            return planned.itemIdentifiers(inSection: section)
         }
 
         func layoutSection(_ index: Int, _ env: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
@@ -302,18 +377,18 @@ struct VideoCollection: UIViewRepresentable {
                 if case .hero? = identifier { isHero = true } else { isHero = false }
                 let columns = isHero ? (self.columns(forWidth: width) >= 4 ? 2 : 1) : self.columns(forWidth: width)
                 let itemW = (width - 2 * margin - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-                let itemH = VideoCardCell.height(forWidth: itemW)
-                let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(itemW), heightDimension: .absolute(itemH)))
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(itemH)),
-                    repeatingSubitem: item, count: columns)
-                group.interItemSpacing = .fixed(spacing)
-                group.contentInsets = .init(top: 0, leading: margin + extraL, bottom: 0, trailing: margin + extraR)
-                section = NSCollectionLayoutSection(group: group)
-                section.interGroupSpacing = rowSpacing
+                let items = plannedItems(identifier)
+                if items.isEmpty {
+                    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1))
+                    section = NSCollectionLayoutSection(group: .horizontal(layoutSize: size, subitems: [.init(layoutSize: size)]))
+                } else {
+                    section = NSCollectionLayoutSection(group: grid(items, columns: columns, itemWidth: itemW, leading: margin + extraL))
+                    section.interGroupSpacing = rowSpacing
+                }
                 // 顶部控件到第一行封面的距离 = 行与行之间的距离（rowSpacing），所有页面一致。
                 section.contentInsets = .init(top: rowSpacing, leading: 0, bottom: parent.home == nil ? 8 : 0, trailing: 0)
-                if hasShelf, !isHero, n == 0 {
+                let hasHeader = dataSource?.snapshot().sectionIdentifiers.contains(.header) ?? false
+                if hasShelf || (parent.home != nil && hasHeader), !isHero, n == 0 {
                     let title = sectionTitle()
                     title.contentInsets = .init(top: 0, leading: margin + extraL, bottom: 0, trailing: margin + extraR)
                     section.boundarySupplementaryItems = [title]
@@ -321,8 +396,9 @@ struct VideoCollection: UIViewRepresentable {
                     section.contentInsets.top = 12
                 }
             case .shelf?:
-                let itemW: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 240 : 196
-                let size = NSCollectionLayoutSize(widthDimension: .absolute(itemW), heightDimension: .absolute(VideoCardCell.height(forWidth: itemW)))
+                let itemW: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 240 : 230
+                let height = rowHeight(plannedItems(identifier)[...], width: itemW)
+                let size = NSCollectionLayoutSize(widthDimension: .absolute(itemW), heightDimension: .absolute(height))
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
                 section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = spacing
@@ -346,41 +422,37 @@ struct VideoCollection: UIViewRepresentable {
             return section
         }
 
-        // MARK: 滚动意图
+        // MARK: 滚动过程
 
+        /// 上一次的滚动位置（0 = 列表顶部），用来算这一帧滚了多少。
         private var lastOffset: CGFloat?
-        private var lastTime: CFTimeInterval = 0
-        private var upSpeed: CGFloat = 0
-        /// 连续向下滚动累计的距离（遇到向上的位移就清零）：手指抖动 / 惯性末端的 1～2pt 反向抖动不算"下滑"。
-        private var downRun: CGFloat = 0
-        /// 向上滚动超过这个速度（pt/s，平滑后）才算"快速上滑"。普通拖动大约 400–900，快甩 > 2000。
-        private let fastUpSpeed: CGFloat = 1500
-        private let collapseDistance: CGFloat = 28
+        /// 拖动中最近的手指速度，用来在松手时找出最快的一刻。
+        private var speeds: [(time: CFTimeInterval, value: CGFloat)] = []
+        private static let speedWindow: CFTimeInterval = 0.12
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard let report = parent?.onScrollIntent else { return }
-            let y = scrollView.contentOffset.y + scrollView.contentInset.top      // 0 = 列表顶部
-            let now = CACurrentMediaTime()
-            defer { lastOffset = y; lastTime = now }
-            guard let last = lastOffset else { return }
-            // 每次都上报当前意图（不在这里去重）：搜索框也会被"点圆钮"等操作改变状态，
-            // 由接收方按自己的当前状态决定要不要动，这样两边不会失去同步。
-            if y <= 8 { upSpeed = 0; downRun = 0; return report(.expand) }          // 回到顶部（含下拉回弹）
-            // 只响应用户手势带来的滚动；内容刷新 / 程序化跳转不算。
-            guard scrollView.isTracking || scrollView.isDecelerating else { return }
-            let dy = y - last, dt = now - lastTime
-            if dy > 0 {
-                upSpeed = 0
-                downRun += dy
-                if downRun > collapseDistance, y > 60 { report(.collapse) }
-                return
+            guard let report = parent?.onScroll else { return }
+            let y = scrollView.contentOffset.y + scrollView.contentInset.top
+            defer { lastOffset = y }
+            if scrollView.isDragging {
+                let now = CACurrentMediaTime()
+                speeds.removeAll { now - $0.time > Self.speedWindow }
+                speeds.append((now, -scrollView.panGestureRecognizer.velocity(in: scrollView).y))
             }
-            guard dy < 0 else { return }
-            downRun = 0
-            guard dt > 0.002 else { return }
-            let inst = CGFloat(-dy / dt)
-            upSpeed = upSpeed * 0.5 + inst * 0.5
-            if upSpeed > fastUpSpeed { report(.expand) }
+            let bottom = scrollView.contentSize.height + scrollView.contentInset.top + scrollView.contentInset.bottom - scrollView.bounds.height
+            // 只有手势带来的滚动才算位移；内容刷新、程序化跳转和底部回弹都不算，但位置照报（回到顶部要能展开）。
+            let isUserScroll = (scrollView.isTracking || scrollView.isDecelerating) && y < bottom
+            report(.moved(by: isUserScroll ? y - (lastOffset ?? y) : 0, offset: y))
+        }
+
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                       targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+            let now = CACurrentMediaTime()
+            let recent = speeds.filter { now - $0.time <= Self.speedWindow }.map(\.value) + [velocity.y * 1000]   // 系统给的是 pt/ms
+            speeds.removeAll()
+            let peak = recent.max { abs($0) < abs($1) } ?? 0
+            // 最后往回带了一下的不算这个方向的甩动。
+            parent?.onScroll?(.released(velocity: peak * velocity.y < 0 ? 0 : peak))
         }
 
         // MARK: 代理
@@ -407,7 +479,15 @@ struct VideoCollection: UIViewRepresentable {
                 var actions: [UIMenuElement] = [
                     UIAction(title: "打开", image: UIImage(systemName: "play.rectangle")) { _ in self.parent.onSelect(video) }
                 ]
-                if video.isLive { return UIMenu(children: actions) }
+                var delete: [UIMenuElement] = []
+                if self.parent.context == .history, let key = video.historyKey {
+                    delete = [UIMenu(options: .displayInline, children: [
+                        UIAction(title: "删除记录", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                            self.run(removing: video) { try await VideoActions.deleteHistory(key: key) }
+                        }
+                    ])]
+                }
+                if video.isLive { return UIMenu(children: actions + delete) }
                 switch self.parent.context {
                 case .watchLater:
                     actions.append(UIAction(title: "移出稍后再看", image: UIImage(systemName: "clock.badge.xmark")) { _ in
@@ -430,7 +510,7 @@ struct VideoCollection: UIViewRepresentable {
                 let copy = UIAction(title: "复制视频链接", image: UIImage(systemName: "link")) { _ in
                     Toast.show(VideoActions.copyLink(bvid: video.bvid))
                 }
-                return UIMenu(children: actions + [UIMenu(options: .displayInline, children: [copy])])
+                return UIMenu(children: actions + [UIMenu(options: .displayInline, children: [copy])] + delete)
             }
         }
 
@@ -489,12 +569,82 @@ final class TopAnchoredCollectionView: UICollectionView {
     var anchorsToTopOnFirstLayout = false
     var onWidthChange: (() -> Void)?
     private var lastWidth: CGFloat = 0
+    private var fade: TopFadeView?
+    private var frost: TopFrostView?
+
+    /// 列表从页面顶上的控件后面滚过时带顶部渐变，`controlsBottom` 是控件底边（就是列表的顶部留白）。
+    func setTopFade(controlsBottom: CGFloat) {
+        guard controlsBottom > 0 else { return }
+        let view = fade ?? TopFadeView()
+        if fade == nil {
+            fade = view
+            addSubview(view)
+            if #available(iOS 26.0, *) { topEdgeEffect.isHidden = true }
+        }
+        view.controlsBottom = controlsBottom
+        setNeedsLayout()
+    }
+
+    /// 用整块毛玻璃代替渐变，`bottom` 是它的下沿。
+    func setTopFrost(bottom: CGFloat) {
+        let view = frost ?? TopFrostView()
+        if frost == nil {
+            frost = view
+            addSubview(view)
+            if #available(iOS 26.0, *) { topEdgeEffect.isHidden = true }
+        }
+        view.bottom = bottom
+        setNeedsLayout()
+    }
+
+    /// 顶上只剩状态栏和玻璃圆钮、没有文字时，渐变往上收，只盖住状态栏。
+    func setFadeShortened(_ shortened: Bool, animated: Bool) {
+        guard let fade else { return }
+        let transform = CGAffineTransform(translationX: 0, y: shortened ? min(SafeInsets.top - fade.controlsBottom, 0) : 0)
+        guard fade.transform != transform else { return }
+        guard animated else { fade.transform = transform; return }
+        UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) { fade.transform = transform }
+    }
+
+    /// 滚动时每帧都会走 `layoutSubviews`：渐变钉在可见区域顶端，深浅跟着滚动距离。
+    private func layoutFade() {
+        if let frost {
+            frost.frame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: frost.bottom)
+            frost.update(scrolled: bounds.minY + contentInset.top)
+        }
+        guard let fade else { return }
+        fade.tail = TopFadeView.currentTail
+        fade.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: fade.length)
+        fade.center = CGPoint(x: bounds.midX, y: bounds.minY + fade.length / 2)
+        fade.alpha = TopFadeView.strength(scrolled: bounds.minY + contentInset.top)
+    }
+
+    override init(frame: CGRect, collectionViewLayout layout: UICollectionViewLayout) {
+        super.init(frame: frame, collectionViewLayout: layout)
+        // iPad 右侧的标签栏算在安全区里：内容让开它，滚动条仍贴着屏幕右边缘。
+        if UIDevice.current.userInterfaceIdiom == .pad { automaticallyAdjustsScrollIndicatorInsets = false }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// iPad 右侧标签栏占的宽度。分页里离屏页自己的安全区是 0，要取最外层分页器的。
+    var padTrailingInset: CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
+        var inset = safeAreaInsets.right
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let pager = current as? PagerController { inset = pager.view.safeAreaInsets.right }
+            responder = current.next
+        }
+        return inset
+    }
+
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         setNeedsLayout()
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        layoutFade()
         let usable = bounds.width - safeAreaInsets.left - safeAreaInsets.right
         if usable != lastWidth { lastWidth = usable; onWidthChange?() }
         guard anchorsToTopOnFirstLayout, bounds.height > 0 else { return }
@@ -517,6 +667,10 @@ final class VideoCardCell: UICollectionViewCell {
     private let durationLabel = UILabel()
     private let liveBadge = InsetLabel()
     private let liveDot = UIView()
+    /// 左上角的推荐理由。
+    private let tagBadge = UIView()
+    private let tagIcon = UIImageView()
+    private let tagLabel = UILabel()
     private var liveIsOffline = false
     private let progressTrack = UIView()
     private let progressFill = UIView()
@@ -538,10 +692,29 @@ final class VideoCardCell: UICollectionViewCell {
     /// 长按菜单托起的就是封面。
     var coverView: UIView { cover }
 
-    /// 固定高度：只由宽度和当前字号决定，滚动时不做任何测量。
-    static func height(forWidth width: CGFloat) -> CGFloat {
-        width * MobileCoverAspect.current.heightRatio + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(titleLines)
+    /// 骨架屏用：封面下面三行文字（标题两行、UP 主）的中线、行高和灰条占宽。
+    static var textLines: [(midY: CGFloat, height: CGFloat, width: CGFloat)] {
+        let title = ceil(titleFont.lineHeight), byline = ceil(bylineFont.lineHeight)
+        return [(coverToTitle + title / 2, title, 1), (coverToTitle + title * 1.5, title, 0.62),
+                (coverToTitle + title * 2 + titleToByline + byline / 2, byline, 0.4)]
+    }
+
+    /// 高度只由宽度、当前字号和这一排留几行标题决定。
+    static func height(forWidth width: CGFloat, twoLines: Bool = true) -> CGFloat {
+        width * MobileCoverAspect.current.heightRatio + coverToTitle + ceil(titleFont.lineHeight) * CGFloat(twoLines ? titleLines : 1)
             + titleToByline + ceil(bylineFont.lineHeight)
+    }
+
+    /// 标题的单行宽度只跟文字和字号有关，量一次就够。
+    private static var titleWidths: [String: CGFloat] = [:]
+    private static var measuredPointSize: CGFloat = 0
+
+    static func needsTwoLines(_ title: String, width: CGFloat) -> Bool {
+        let font = titleFont
+        if font.pointSize != measuredPointSize { measuredPointSize = font.pointSize; titleWidths = [:] }
+        let measured = titleWidths[title] ?? ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        titleWidths[title] = measured
+        return measured > width - 2      // 标签两边各缩 1pt
     }
 
     override init(frame: CGRect) {
@@ -570,6 +743,15 @@ final class VideoCardCell: UICollectionViewCell {
         cover.addSubview(statsLabel)
         cover.addSubview(durationLabel)
         cover.addSubview(liveBadge)
+        tagBadge.layer.cornerRadius = CoverPalette.tagRadius
+        tagBadge.layer.cornerCurve = .continuous
+        tagLabel.font = .systemFont(ofSize: 11, weight: .bold)
+        tagLabel.textColor = .white
+        tagIcon.tintColor = .white
+        tagIcon.contentMode = .scaleAspectFit
+        tagBadge.addSubview(tagIcon)
+        tagBadge.addSubview(tagLabel)
+        cover.addSubview(tagBadge)
         progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.35)
         progressTrack.layer.cornerRadius = 2
         progressTrack.layer.cornerCurve = .continuous
@@ -599,11 +781,13 @@ final class VideoCardCell: UICollectionViewCell {
         let coverH = w * MobileCoverAspect.current.heightRatio
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
         var y = cover.frame.maxY + Self.coverToTitle
-        let titleH = ceil(Self.titleFont.lineHeight) * CGFloat(Self.titleLines)
+        // 这一排留几行由版面按整排决定，格子从自己拿到的高度得知：同一排的 UP 主行因此水平。
+        let twoLines = contentView.bounds.height >= Self.height(forWidth: w) - 0.5
+        let titleH = ceil(Self.titleFont.lineHeight) * CGFloat(twoLines ? Self.titleLines : 1)
         // 顶对齐：单行标题不要在两行的高度里居中（UILabel 默认垂直居中）。
         let fit = min(titleH, ceil(titleLabel.sizeThatFits(CGSize(width: w - 2, height: titleH)).height))
         titleLabel.frame = CGRect(x: 1, y: y, width: w - 2, height: fit)
-        y += fit + Self.titleToByline      // 紧跟实际行数；格子总高度仍固定，空白留在底部
+        y += titleH + Self.titleToByline
         bylineLabel.frame = CGRect(x: 1, y: y, width: w - 2, height: ceil(Self.bylineFont.lineHeight))
 
         let hasBar = !progressTrack.isHidden
@@ -628,6 +812,11 @@ final class VideoCardCell: UICollectionViewCell {
         }
         liveBadge.frame = CGRect(x: 8, y: 8, width: liveIsOffline ? 52 : 50, height: 20)
         liveDot.frame = CGRect(x: 9, y: 7.5, width: 5, height: 5)
+        let iconSpace: CGFloat = tagIcon.isHidden ? 0 : 15
+        let textWidth = min(ceil(tagLabel.intrinsicContentSize.width), max(0, w - 28 - iconSpace))
+        tagBadge.frame = CGRect(x: 8, y: 8, width: textWidth + iconSpace + 12, height: 20)
+        tagIcon.frame = CGRect(x: 6, y: 4, width: 12, height: 12)
+        tagLabel.frame = CGRect(x: 6 + iconSpace, y: 0, width: textWidth, height: 20)
     }
 
     private static let upMarkImage = UIGraphicsImageRenderer(size: UPMark.size).image { context in
@@ -668,6 +857,12 @@ final class VideoCardCell: UICollectionViewCell {
         bylineLabel.attributedText = byline
 
         liveBadge.isHidden = !isLive
+        let kind = CoverTagKind(video.tag)
+        tagBadge.isHidden = isLive || video.tag.isEmpty
+        tagBadge.backgroundColor = kind?.color ?? UIColor(white: 0.32, alpha: 1)
+        tagIcon.image = kind.flatMap { UIImage(named: $0.iconName)?.withRenderingMode(.alwaysTemplate) }
+        tagIcon.isHidden = kind == nil
+        tagLabel.text = video.tag
         watchedFraction = CGFloat(video.watchedFraction ?? 0)
         progressTrack.isHidden = video.watchedFraction == nil
         // 未开播：灰色标记（"未开播"），圆点与封面一起淡下去，和"直播中"的粉色区分开。
@@ -681,7 +876,7 @@ final class VideoCardCell: UICollectionViewCell {
         durationLabel.text = video.duration
         statsLabel.attributedText = Self.statsText(video, isLive: isLive)
         setNeedsLayout()   // 有无观看进度会改变底部一行的布局
-        accessibilityLabel = [isLive ? "直播" : nil, video.title, video.creator, video.views, video.danmaku]
+        accessibilityLabel = [isLive ? "直播" : nil, video.tag, video.title, video.creator, video.views, video.danmaku]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         accessibilityTraits = .button
         setNeedsLayout()
@@ -901,4 +1096,8 @@ final class ScrollBench: NSObject {
 /// 页头文字就跟着手指移位、压到下面的卡片上。
 final class UnshiftedHostingCell: UICollectionViewCell {
     override var safeAreaInsets: UIEdgeInsets { .zero }
+    /// 内容自己变高（图片、表情、展开）时直接到位，不让下面的行跟着滑动。
+    override func invalidateIntrinsicContentSize() {
+        UIView.performWithoutAnimation { super.invalidateIntrinsicContentSize() }
+    }
 }

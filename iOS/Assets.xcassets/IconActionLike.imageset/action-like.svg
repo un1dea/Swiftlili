@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <title>action-like</title>
+  <path d="M7.4 10L10.3 4.1C10.65 3.4 11.2 3 11.9 3C13.4 3 14.4 4.3 14.1 5.7L13.4 9.2L18.6 9.2C20.15 9.2 21.25 10.6 20.9 12L19.5 18.1C19.15 19.45 18 20.4 16.6 20.4L5.4 20.4C4.05 20.4 3 19.35 3 18L3 12.4C3 11.05 4.05 10 5.4 10z" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.5 10.2L7.5 20.2" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

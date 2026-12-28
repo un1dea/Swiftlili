@@ -30,16 +30,25 @@ struct EditProfileScreen: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    TextField("昵称", text: $model.name).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if model.isLoading { SkeletonLine(.body, width: 120).skeleton() }
+                    else { TextField("昵称", text: $model.name).textInputAutocapitalization(.never).autocorrectionDisabled() }
                 } header: { Text("昵称") } footer: {
                     Text(model.nicknameIsFree ? "本次改名免费。" : "改名可能需要消耗硬币，且有次数限制，以 B 站提示为准。")
                 }
                 Section("个性签名") {
-                    TextField("介绍一下自己", text: $model.sign, axis: .vertical).lineLimit(2...5)
+                    if model.isLoading {
+                        VStack(alignment: .leading, spacing: 0) { SkeletonLine(.body); SkeletonLine(.body, width: 160) }.skeleton()
+                    } else {
+                        TextField("介绍一下自己", text: $model.sign, axis: .vertical).lineLimit(2...5)
+                    }
                 }
                 Section {
-                    Picker("性别", selection: $model.sex) {
-                        ForEach(ProfileSex.allCases) { Text($0.title).tag($0) }
+                    if model.isLoading {
+                        HStack { Text("性别"); Spacer(); SkeletonLine(.body, width: 44).skeleton() }
+                    } else {
+                        Picker("性别", selection: $model.sex) {
+                            ForEach(ProfileSex.allCases) { Text($0.title).tag($0) }
+                        }
                     }
                     Toggle("设置生日", isOn: $hasBirthday)
                     if hasBirthday {
@@ -48,7 +57,6 @@ struct EditProfileScreen: View {
                 }
             }
             .disabled(model.isLoading || model.isSaving)
-            .overlay { if model.isLoading { ProgressView() } }
             .navigationTitle("编辑资料")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

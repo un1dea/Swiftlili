@@ -113,7 +113,11 @@ final class DanmakuCanvasView: UIView {
     /// 画布压在顶部安全区里的那一段；内联播放时画布本来就在安全区下面，算出来是 0。
     private func safeTop() -> CGFloat {
         guard let window, bounds.height > bounds.width else { return 0 }
-        return max(0, window.safeAreaInsets.top - convert(bounds, to: window).minY)
+        var top = window.safeAreaInsets.top
+        #if os(iOS)
+        top = max(top, StatusBarStyleCenter.shared.reservedTop)
+        #endif
+        return max(0, top - convert(bounds, to: window).minY)
     }
     private var fontSize: CGFloat { max(12, min(26, bounds.height * 0.075)) * CGFloat(fontScale) }
     private var lineHeight: CGFloat { ceil(fontSize * 1.4) }

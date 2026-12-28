@@ -27,16 +27,13 @@ struct UserView: View {
         // 资料块 + 标签条是页面**固定的头部**，只有这一份，切换标签时不重建；
         // 下面只换内容区域（视频网格 / 动态列表）。
         // （早先每个标签的列表里各带一份头，切换时整个滚动视图销毁重建，头部先以 0 高度出现再撑开，页面整体跳动。）
-        VStack(spacing: 0) {
+        PinnedHeaderPage(topPadding: 10, bottomPadding: 12) {
             headerBar
-            Divider().opacity(0.6)
-            Group {
-                switch model.tab {
-                case .videos: videosPage
-                case .dynamics: dynamicsPage
-                }
+        } content: { headerHeight, toolbarHeight, onScrolled in
+            switch model.tab {
+            case .videos: videosPage(headerHeight, toolbarHeight, onScrolled)
+            case .dynamics: dynamicsPage(headerHeight, toolbarHeight, onScrolled)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(AppTheme.background)
         .task { if !model.hasLoaded { await model.load() } }
@@ -78,9 +75,6 @@ struct UserView: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var videoOrder: Binding<UserVideoOrder> {
@@ -107,28 +101,32 @@ struct UserView: View {
 
     // MARK: - 内容：投稿视频
 
-    private var videosPage: some View {
+    private func videosPage(_ headerHeight: CGFloat, _ toolbarHeight: CGFloat, _ onScrolled: @escaping (Bool) -> Void) -> some View {
         ZStack {
             VideoGrid(
                 videos: model.videos,
                 onNearEnd: { Task { if let last = model.videos.last { await model.loadMoreVideosIfNeeded(current: last) } } },
                 restoreKey: "user-\(mid)-videos",
-                isLoadingMore: !model.videos.isEmpty && (model.isLoadingVideos || model.hasMoreVideos)
+                isLoadingMore: !model.videos.isEmpty && (model.isLoadingVideos || model.hasMoreVideos),
+                pinnedHeader: headerHeight,
+                onScrolled: onScrolled
             )
             GridStatus(
                 isEmpty: model.videos.isEmpty,
-                isLoading: model.isLoadingVideos,
-                errorMessage: model.videosError,
+                // 投稿在资料之后才请求，等资料的这段时间也算加载中，不能先显示「还没有投稿」。
+                isLoading: model.isLoadingVideos || (model.profile == nil && model.errorMessage == nil),
+                errorMessage: model.videosError ?? model.errorMessage,
                 emptySymbol: "play.rectangle",
                 emptyText: model.videoKeyword.isEmpty ? "TA 还没有投稿" : "TA 的投稿里没有匹配「\(model.videoKeyword)」的内容",
-                retry: { Task { await model.loadVideos(reset: true) } }
+                retry: { Task { if model.profile == nil { await model.load() } else { await model.loadVideos(reset: true) } } }
             )
+            .padding(.top, toolbarHeight + headerHeight)
         }
     }
 
     // MARK: - 内容：动态
 
-    private var dynamicsPage: some View {
+    private func dynamicsPage(_ headerHeight: CGFloat, _ toolbarHeight: CGFloat, _ onScrolled: @escaping (Bool) -> Void) -> some View {
         ZStack {
             TimelineList(
                 items: model.dynamics,
@@ -154,7 +152,9 @@ struct UserView: View {
                 },
                 onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } },
                 restoreKey: "user-\(mid)-dynamics",
-                isLoadingMore: !model.dynamics.isEmpty && (model.isLoadingDynamics || model.hasMoreDynamics)
+                isLoadingMore: !model.dynamics.isEmpty && (model.isLoadingDynamics || model.hasMoreDynamics),
+                pinnedHeader: headerHeight,
+                onScrolled: onScrolled
             )
             GridStatus(
                 isEmpty: model.dynamics.isEmpty,
@@ -165,6 +165,7 @@ struct UserView: View {
                 skeleton: .timeline,
                 retry: { Task { await model.loadDynamics(reset: true) } }
             )
+            .padding(.top, toolbarHeight + headerHeight)
         }
     }
 
@@ -194,6 +195,8 @@ struct UserView: View {
                         if let stat = model.stat {
                             statItem(Formatters.count(stat.follower), "粉丝")
                             statItem(Formatters.count(stat.following), "关注")
+                        } else if model.isLoading {
+                            SkeletonBar(width: 180, height: 11).skeletonShimmer()
                         }
                         // 充电：只在确实开通时显示。实测未开通时 `total=0` 且 `user_card={}`，
                         // 而两个信号在个别账号上会互相矛盾，所以不显示"未开通"这种结论。
@@ -204,14 +207,15 @@ struct UserView: View {
                                 .help(upower.isHighTier ? "已开通高档充电" : "已开通充电")
                         }
                     }
+                    .frame(height: 16)
                 }
                 Spacer(minLength: 12)
                 followButton
             }
-        } else if model.isLoading {
-            ProfileHeaderSkeleton()
         } else if let error = model.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
+        } else {
+            ProfileHeaderSkeleton(showsFollow: appState.user?.id != model.mid)
         }
     }
 
@@ -238,6 +242,8 @@ struct UserView: View {
                     .padding(6)
             }
             .buttonStyle(.plain)
+            // 光环画在外面、不占位置：直播中和没直播时头像、文字都在同一处。
+            .padding(-6)
             .pointerCursor()
             .help("正在直播，点击进入直播间")
         } else {

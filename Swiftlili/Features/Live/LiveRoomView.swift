@@ -27,7 +27,11 @@ struct LiveRoomView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     playerArea(width: width, height: height)
-                    if let info = model.info { infoSection(info).frame(width: width, alignment: .leading) }
+                    if let info = model.info {
+                        infoSection(info).frame(width: width, alignment: .leading)
+                    } else if model.isLoading {
+                        LiveInfoSkeleton(width: width).frame(width: width, alignment: .leading)
+                    }
                     if let error = model.errorMessage { errorBanner(error).frame(width: width) }
                 }
                 .padding(.vertical, pagePadding)
@@ -66,11 +70,13 @@ struct LiveRoomView: View {
     private var playerStatusOverlay: some View {
         if model.isOffline, let info = model.info {
             ZStack {
-                Color.black
-                if let cover = info.coverURL {
-                    CachedAsyncImage(url: cover, contentMode: .fill)
-                        .blur(radius: 18)
-                        .overlay(Color.black.opacity(0.55))
+                // 封面按填充放大会超出播放区，挂在底色上才不会把整层撑大、盖住下面的标题。
+                Color.black.overlay {
+                    if let cover = info.coverURL {
+                        CachedAsyncImage(url: cover, contentMode: .fill)
+                            .blur(radius: 18)
+                            .overlay(Color.black.opacity(0.55))
+                    }
                 }
                 VStack(spacing: 10) {
                     Image(systemName: "moon.zzz").font(.system(size: 30, weight: .light))

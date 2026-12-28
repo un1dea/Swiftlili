@@ -200,7 +200,13 @@ public struct VideoDetailPayload: Decodable, Sendable {
             return rotate == 1 ? Double(height) / Double(width) : Double(width) / Double(height)
         }
     }
-    public struct Page: Decodable, Sendable { public let cid: Int64; public let page: Int; public let part: String; public let duration: Int; public var dimension: Dimension? = nil }
+    public struct Page: Decodable, Sendable {
+        public let cid: Int64; public let page: Int; public let part: String; public let duration: Int
+        public var dimension: Dimension? = nil
+        /// 这一 P 的首帧截图；老稿件没有。
+        public var firstFrame: String? = nil
+        private enum CodingKeys: String, CodingKey { case cid, page, part, duration, dimension, firstFrame = "first_frame" }
+    }
     public struct Stat: Decodable, Sendable { public let view: Int; public let danmaku: Int; public let reply: Int; public let favorite: Int; public let coin: Int; public let share: Int; public let like: Int }
     public let bvid: String
     public let aid: Int64

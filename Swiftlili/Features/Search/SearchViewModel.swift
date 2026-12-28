@@ -15,6 +15,8 @@ final class SearchViewModel: ObservableObject {
     private var activeSearch = ""
     private var query = ""
     private var page = 0
+    /// 到底之后不再翻页：骨架屏出现、消失本身就会再触发一次"快到底了"。
+    private var hasMore = true
     /// 代际计数。reset / prepare 时 +1，用来丢弃"上一批关键词"的迟到响应。
     /// 否则"清空输入框的瞬间刚好有请求返回"会把旧数据写回列表。
     private var generation = 0
@@ -30,6 +32,7 @@ final class SearchViewModel: ObservableObject {
         users = []
         bangumi = []
         page = 0
+        hasMore = true
         errorMessage = nil
         isLoading = false
     }
@@ -43,13 +46,14 @@ final class SearchViewModel: ObservableObject {
         users = []
         bangumi = []
         page = 0
+        hasMore = true
         errorMessage = nil
         isLoading = false
     }
 
     /// 加载下一页。用内部记录的关键词，而不是调用方手里的"上一次提交词"。
     func loadNextPage() async {
-        guard !activeSearch.isEmpty, !isLoading else { return }
+        guard !activeSearch.isEmpty, !isLoading, hasMore else { return }
         await performSearch(activeSearch, page: page + 1)
     }
 
@@ -91,8 +95,14 @@ final class SearchViewModel: ObservableObject {
         users = []
         bangumi = []
         page = 0
+        hasMore = true
         errorMessage = nil
         isLoading = false
+    }
+
+    /// 没有新结果，或已经是接口说的最后一页，就到底了。
+    private func updateHasMore(fresh: Int, pages: Int?) {
+        hasMore = fresh > 0 && page < (pages ?? .max)
     }
 
     /// - Parameters:
@@ -122,7 +132,9 @@ final class SearchViewModel: ObservableObject {
                 }
                 guard requestGeneration == generation else { return }
                 let known = Set(videos.map(\.id))
-                videos.append(contentsOf: data.videos.map(Video.init).filter { !known.contains($0.id) })
+                let fresh = data.videos.map(Video.init).filter { !known.contains($0.id) }
+                videos.append(contentsOf: fresh)
+                updateHasMore(fresh: fresh.count, pages: data.numPages)
             case .live:
                 let signedItems = try await WBISigner.shared.sign([
                     "search_type": "live_room",
@@ -139,10 +151,13 @@ final class SearchViewModel: ObservableObject {
                 }
                 guard requestGeneration == generation else { return }
                 let known = Set(videos.map(\.id))
-                videos.append(contentsOf: data.rooms.map(Self.liveVideo).filter { !known.contains($0.id) })
-            case .bangumi:
+                let fresh = data.rooms.map(Self.liveVideo).filter { !known.contains($0.id) }
+                videos.append(contentsOf: fresh)
+                updateHasMore(fresh: fresh.count, pages: data.numPages)
+            case .bangumi, .film:
+                // 影视（电影、电视剧、纪录片等）和番剧是同一套条目，只是搜索类型不同。
                 let signedItems = try await WBISigner.shared.sign([
-                    "search_type": "media_bangumi",
+                    "search_type": kind == .film ? "media_ft" : "media_bangumi",
                     "keyword": keyword,
                     "page": String(page),
                     "platform": "pc",
@@ -155,7 +170,9 @@ final class SearchViewModel: ObservableObject {
                 }
                 guard requestGeneration == generation else { return }
                 let known = Set(bangumi.map(\.id))
-                bangumi.append(contentsOf: data.cards.filter { !known.contains($0.id) })
+                let fresh = data.cards.filter { !known.contains($0.id) }
+                bangumi.append(contentsOf: fresh)
+                updateHasMore(fresh: fresh.count, pages: data.numPages)
             case .user:
                 let signedItems = try await WBISigner.shared.sign([
                     "search_type": "bili_user",
@@ -177,11 +194,14 @@ final class SearchViewModel: ObservableObject {
                 }
                 guard requestGeneration == generation else { return }
                 let known = Set(users.map(\.id))
-                users.append(contentsOf: data.users.filter { !known.contains($0.id) })
+                let fresh = data.users.filter { !known.contains($0.id) }
+                users.append(contentsOf: fresh)
+                updateHasMore(fresh: fresh.count, pages: data.numPages > 0 ? data.numPages : nil)
             }
         } catch {
             guard requestGeneration == generation else { return }
             page = max(0, requestedPage - 1)
+            hasMore = false
             errorMessage = error.localizedDescription
         }
     }

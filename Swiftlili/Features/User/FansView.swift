@@ -12,13 +12,14 @@ struct FansView: View {
 
     var body: some View {
         FansList(fans: model.fans, total: model.total, following: model.following, busy: model.busy,
+                 isLoadingMore: model.isLoading && !model.fans.isEmpty,
                  open: { appState.openUser($0) },
                  setFollow: { id, on in Task { await model.setFollow(id, on) } },
                  onNearEnd: { Task { await model.loadMore() } })
         .overlay {
             if model.fans.isEmpty {
                 if model.isLoading {
-                    ProgressView()
+                    FansSkeleton()
                 } else if let error = model.error {
                     VStack(spacing: 10) {
                         Text(error).foregroundStyle(.secondary)
@@ -30,9 +31,8 @@ struct FansView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if !model.fans.isEmpty {
-                if model.isLoading { ProgressView().controlSize(.small).padding(10) }
-                else if model.error != nil { Button("加载失败，重试") { Task { await model.loadMore() } }.buttonStyle(.pill).padding(10) }
+            if !model.fans.isEmpty, model.error != nil {
+                Button("加载失败，重试") { Task { await model.loadMore() } }.buttonStyle(.pill).padding(10)
             }
         }
         .task { if model.fans.isEmpty { await model.loadMore() } }

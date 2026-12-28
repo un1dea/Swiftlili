@@ -31,12 +31,15 @@ struct PagedTabs<First: View, Second: View>: View {
     let first: First
     let second: Second
     var topInset: CGFloat = 0
+    /// 切换器右侧让位；页面自己铺到右边缘、自己让内容。
+    var trailingInset: CGFloat = 0
     @StateObject private var progress: PagerProgress
 
-    init(titles: [String], selection: Binding<Int>, topInset: CGFloat = 0, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
+    init(titles: [String], selection: Binding<Int>, topInset: CGFloat = 0, trailingInset: CGFloat = 0, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
         self.titles = titles
         _selection = selection
         self.topInset = topInset
+        self.trailingInset = trailingInset
         self.first = first()
         self.second = second()
         _progress = StateObject(wrappedValue: PagerProgress(CGFloat(selection.wrappedValue)))
@@ -47,13 +50,13 @@ struct PagedTabs<First: View, Second: View>: View {
             PagerRepresentable(pages: [AnyView(first), AnyView(second)],
                                selection: $selection, progress: progress)
             // 宽屏右栏的底色是 secondarySystemGroupedBackground。
-            AboveCapsule(capsuleTop: topInset + 8)
-                .fill(Color(.secondarySystemGroupedBackground))
+            SwitcherBackdrop(capsuleTop: topInset + 8, trailing: trailingInset, color: Color(.secondarySystemGroupedBackground))
                 .frame(height: topInset + 8 + TabSwitcherView.height)
                 .allowsHitTesting(false)
             TabSwitcher(titles: titles, progress: progress) { selection = $0 }
                 .padding(.horizontal, 14)
                 .padding(.top, topInset + 8)
+                .padding(.trailing, trailingInset)
         }
     }
 }
@@ -67,9 +70,26 @@ struct PagedTabs<First: View, Second: View>: View {
 /// - 点击切换的弹簧用 `UIView.animate(usingSpringWithDamping:)`，由 Core Animation 在渲染服务端插值，
 ///   主线程即使在忙（页面在 diff / 解码图片）滑块也不掉帧；
 /// - 滑块盖住的那一段文字变白，用"白字层 + 跟着滑块走的遮罩"实现，颜色变化与滑块严格同步。
-struct TabSwitcher: UIViewRepresentable {
+///
+/// 宽度：窄的地方撑满；可用宽度到了 `wideThreshold`（iPad、iPhone Duo 横着展开）按文字宽度，靠右。
+/// 和标题等控件排在同一行时加 `.fixedSize()`，也是按文字宽度。`fillsWidth`：总是撑满（设置、登录的表单里）。
+struct TabSwitcher: View {
+    static let wideThreshold: CGFloat = 500
     let titles: [String]
     let progress: PagerProgress
+    var fillsWidth = false
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        TabSwitcherRepresentable(titles: titles, progress: progress, fillsWidth: fillsWidth, onSelect: onSelect)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+private struct TabSwitcherRepresentable: UIViewRepresentable {
+    let titles: [String]
+    let progress: PagerProgress
+    let fillsWidth: Bool
     let onSelect: (Int) -> Void
     func makeUIView(context: Context) -> TabSwitcherView {
         TabSwitcherView(titles: titles, progress: progress, onSelect: onSelect)
@@ -82,13 +102,24 @@ struct TabSwitcher: UIViewRepresentable {
 
     @available(iOS 16.0, *)
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TabSwitcherView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 240, height: TabSwitcherView.height)
+        let fitting = TabSwitcherView.fittingWidth(titles)
+        guard let width = proposal.width, width.isFinite else { return CGSize(width: fitting, height: TabSwitcherView.height) }
+        let fits = !fillsWidth && width >= TabSwitcher.wideThreshold
+        return CGSize(width: fits ? min(fitting, width) : width, height: TabSwitcherView.height)
     }
 }
 
 final class TabSwitcherView: UIView {
     static let height: CGFloat = 36
-    private let inset: CGFloat = 2
+    private static let inset: CGFloat = 2
+    private var inset: CGFloat { Self.inset }
+    private static let font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+
+    /// 每段一样宽，按最长的文字左右各留 20。
+    static func fittingWidth(_ titles: [String]) -> CGFloat {
+        let longest = titles.map { ($0 as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }.max() ?? 0
+        return (longest + 40) * CGFloat(titles.count) + inset * 2
+    }
 
     var onSelect: (Int) -> Void
     private let progress: PagerProgress
@@ -174,7 +205,7 @@ final class TabSwitcherView: UIView {
             titles.map { title in
                 let label = UILabel()
                 label.text = title
-                label.font = .systemFont(ofSize: 14, weight: .semibold)
+                label.font = Self.font
                 label.textColor = color
                 label.textAlignment = .center
                 label.adjustsFontSizeToFitWidth = true
@@ -297,8 +328,38 @@ struct PagerRepresentable: UIViewControllerRepresentable {
     }
 }
 
+/// 左右分页的滚动视图。从能横向滚动的条（栏目标签、选集、头像排）上开始的拖动只归那一条：
+/// 甩得快、或滑到尽头继续拖，都不翻页，页面也不跟着晃；翻页从内容区滑，或点切换器。条内容放得下、滚不动时照常翻页。
+/// 触摸落在这样的条上时直接停用分页滚动。只拦分页手势不够：iOS 17.4 起滚到头的内层会绕过手势推动外层；
+/// 也不要拒收 `contentOffset`，系统以为外层接走了这段位移，条会自己往回弹、再跳回去。停用滚动后系统不把外层算作接手者。
+final class PagingScrollView: UIScrollView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        // 翻页动画途中不改，免得停在两页中间。
+        if !isDragging, !isDecelerating { isScrollEnabled = horizontalScroller(containing: hit) == nil }
+        return hit
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer,
+           horizontalScroller(containing: hitTest(gestureRecognizer.location(in: self), with: nil)) != nil { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    private func horizontalScroller(containing hit: UIView?) -> UIScrollView? {
+        var view = hit
+        while let current = view, current !== self {
+            if let scroller = current as? UIScrollView, scroller.isScrollEnabled,
+               scroller.contentSize.width > scroller.bounds.width + 1,
+               scroller.contentSize.height <= scroller.bounds.height + 1 { return scroller }
+            view = current.superview
+        }
+        return nil
+    }
+}
+
 final class PagerController: UIViewController, UIScrollViewDelegate {
-    private let scroll = UIScrollView()
+    private let scroll = PagingScrollView()
     private var hosts: [UIHostingController<AnyView>]
     private var index = 0
     private var lastWidth: CGFloat = 0
@@ -355,7 +416,7 @@ final class PagerController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    /// 侧栏开合 / 旋转让分页器自己的安全区变了：页内的列表要按新的边距重排。
+    /// 分屏 / 旋转让分页器自己的安全区变了：页内的列表要按新的边距重排。
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         func invalidate(_ v: UIView) {
@@ -462,12 +523,17 @@ struct StickyPagedTabs<Lead: View, Header: View, First: View, Second: View>: Vie
     let first: First
     let second: Second
     @StateObject private var state = PagerProgress()
+    /// 页头和切换器右侧让位、最宽多少（居中）；分页铺满整宽，页面用同样的数让内容。
+    var trailingInset: CGFloat = 0
+    var maxWidth: CGFloat = .infinity
     /// 切换器滚进画面下方那一段时回调（用来收掉画面向下的微光）。
     var onRaisedChange: (Bool) -> Void = { _ in }
 
     init(
         titles: [String],
         selection: Binding<Int>,
+        trailingInset: CGFloat = 0,
+        maxWidth: CGFloat = .infinity,
         onRaisedChange: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder lead: () -> Lead,
         @ViewBuilder header: () -> Header,
@@ -476,6 +542,8 @@ struct StickyPagedTabs<Lead: View, Header: View, First: View, Second: View>: Vie
     ) {
         self.titles = titles
         _selection = selection
+        self.trailingInset = trailingInset
+        self.maxWidth = maxWidth
         self.onRaisedChange = onRaisedChange
         self.lead = lead()
         self.header = header()
@@ -485,6 +553,8 @@ struct StickyPagedTabs<Lead: View, Header: View, First: View, Second: View>: Vie
 
     var body: some View {
         StickyPagedTabsRepresentable(
+            trailingInset: trailingInset,
+            maxWidth: maxWidth,
             titles: titles,
             selection: $selection,
             state: state,
@@ -498,10 +568,11 @@ struct StickyPagedTabs<Lead: View, Header: View, First: View, Second: View>: Vie
 }
 
 /// 切换器上方的底色形状：从顶部一直铺到胶囊的垂直中线，并沿胶囊上半圆弧挖开，
-/// 两个上角不会露出下面滚过的内容。`capsuleTop` 是胶囊顶边的 y，胶囊左右各缩进 `inset`。
+/// 两个上角不会露出下面滚过的内容。`capsuleTop` 是胶囊顶边的 y，`left` / `right` 是胶囊离两边的距离。
 private struct AboveCapsule: Shape {
     var capsuleTop: CGFloat
-    var inset: CGFloat = 14
+    var left: CGFloat
+    var right: CGFloat
 
     func path(in rect: CGRect) -> Path {
         let r = TabSwitcherView.height / 2, midY = capsuleTop + r
@@ -509,11 +580,11 @@ private struct AboveCapsule: Shape {
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: midY))
-        p.addLine(to: CGPoint(x: rect.maxX - inset, y: midY))
-        p.addArc(center: CGPoint(x: rect.maxX - inset - r, y: midY), radius: r,
+        p.addLine(to: CGPoint(x: rect.maxX - right, y: midY))
+        p.addArc(center: CGPoint(x: rect.maxX - right - r, y: midY), radius: r,
                  startAngle: .degrees(0), endAngle: .degrees(-90), clockwise: true)
-        p.addLine(to: CGPoint(x: rect.minX + inset + r, y: capsuleTop))
-        p.addArc(center: CGPoint(x: rect.minX + inset + r, y: midY), radius: r,
+        p.addLine(to: CGPoint(x: rect.minX + left + r, y: capsuleTop))
+        p.addArc(center: CGPoint(x: rect.minX + left + r, y: midY), radius: r,
                  startAngle: .degrees(-90), endAngle: .degrees(-180), clockwise: true)
         p.addLine(to: CGPoint(x: rect.minX, y: midY))
         p.closeSubpath()
@@ -521,10 +592,29 @@ private struct AboveCapsule: Shape {
     }
 }
 
+/// 切换器撑满时只铺它上方；宽屏上切换器靠右、左边是空的，整行铺实。
+/// 总是铺满整宽，`leading` / `trailing` 只是切换器让开的距离：左右切换时另一页会从让开的那一条里经过，不能露出来。
+private struct SwitcherBackdrop: View {
+    let capsuleTop: CGFloat
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            if geo.size.width - leading - trailing - 28 >= TabSwitcher.wideThreshold { color }
+            else { AboveCapsule(capsuleTop: capsuleTop, left: leading + 14, right: trailing + 14).fill(color) }
+        }
+    }
+}
+
 struct StickyTabBarWrapper: View {
     let titles: [String]
     let state: PagerProgress
     var topInset: CGFloat = 0
+    /// 切换器所在的那一栏离左右边缘多远（右侧让开 iPad 标签栏、限制最宽时）；底色铺满整行。
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -532,8 +622,10 @@ struct StickyTabBarWrapper: View {
             .padding(.horizontal, 14)
             .padding(.top, 7 + topInset)
             .padding(.bottom, 7)
+            .padding(.leading, leading)
+            .padding(.trailing, trailing)
             // 纯色底只铺切换器上方（含两个上角）；切换器后面和下方照常透出列表。
-            .background(AboveCapsule(capsuleTop: 7 + topInset).fill(Color(.systemBackground)))
+            .background(SwitcherBackdrop(capsuleTop: 7 + topInset, leading: leading, trailing: trailing, color: Color(.systemBackground)))
     }
 }
 
@@ -558,6 +650,8 @@ struct StickyHeaderWrapper: View {
 
 struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     var pinInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
+    var maxWidth: CGFloat = .infinity
     let titles: [String]
     @Binding var selection: Int
     let state: PagerProgress
@@ -569,6 +663,8 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> StickyPagedTabsController {
         let vc = StickyPagedTabsController(state: state, pages: pages)
         vc.pinInset = pinInset
+        vc.maxWidth = maxWidth
+        vc.trailingInset = trailingInset
         vc.onRaisedChange = onRaisedChange
         vc.onSelectTab = { index in
             if selection != index { selection = index }
@@ -582,6 +678,8 @@ struct StickyPagedTabsRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: StickyPagedTabsController, context: Context) {
         vc.pinInset = pinInset
+        vc.maxWidth = maxWidth
+        vc.trailingInset = trailingInset
         vc.onRaisedChange = onRaisedChange
         vc.onSelectTab = { index in
             if selection != index { selection = index }
@@ -615,7 +713,7 @@ final class SimultaneousScrollView: UIScrollView, UIGestureRecognizerDelegate {
 
 final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private let outerScroll = SimultaneousScrollView()
-    private let pagerScroll = UIScrollView()
+    private let pagerScroll = PagingScrollView()
     private let leadHost = UIHostingController(rootView: AnyView(EmptyView()))
     private let headerHost = UIHostingController(rootView: AnyView(EmptyView()))
     private let tabBarHost = UIHostingController(rootView: AnyView(EmptyView()))
@@ -625,6 +723,13 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
     private let tabBarHeight: CGFloat = 50
     /// 吸顶时切换器离屏幕顶的距离（状态栏高度）：状态栏透明，内容从它下面滚过。
     var pinInset: CGFloat = 0 { didSet { if pinInset != oldValue { view.setNeedsLayout() } } }
+    /// 页头和切换器右侧让位、最宽多少；分页铺满整宽，滚动条贴着右边缘。
+    var trailingInset: CGFloat = 0 { didSet { if trailingInset != oldValue { view.setNeedsLayout() } } }
+    var maxWidth: CGFloat = .infinity
+    private var column: (x: CGFloat, width: CGFloat) {
+        let available = max(view.bounds.width - trailingInset, 0), width = min(available, maxWidth)
+        return ((available - width) / 2, width)
+    }
     /// 切换器 / 分页区在内容坐标里的 y：没吸顶时紧贴头部下方（上方 `pinInset` 是留给状态栏的透明区，与头部底部重叠）；
     /// 吸顶后跟着滚动偏移走（始终贴在屏幕顶）。头部要继续滚到完全离开屏幕，所以滚动上限仍是 `headerHeight`。
     private var stickyY: CGFloat { max(max(headerHeight - pinInset, 0), outerScroll.contentOffset.y) }
@@ -714,7 +819,8 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
 
     private var pendingUpdate: (titles: [String], lead: AnyView?, header: AnyView, pages: [AnyView])?
     private var appliedTitles: [String] = []
-    private var appliedInset: CGFloat = -1
+    private var titles: [String] = []
+    private var appliedInsets: [CGFloat] = []
 
     /// 切换动画 / 拖动 / 惯性期间不重设内嵌 SwiftUI 内容（见 `PagerController.update`）；落位后一次性应用。
     private var isInteracting: Bool { isProgrammaticScroll || pagerScroll.isDragging || pagerScroll.isDecelerating }
@@ -734,16 +840,22 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         headerHost.rootView = AnyView(StickyHeaderWrapper(content: header) { [weak self] h in
             self?.setHeight(h, for: \.restHeight)
         })
-        // 切换器自己是 UIKit 视图、直接观察进度：标题没变就不需要重设（重设会打断它的弹簧动画）。
-        if titles != appliedTitles || appliedInset != pinInset {
-            appliedTitles = titles
-            appliedInset = pinInset
-            tabBarHost.rootView = AnyView(StickyTabBarWrapper(titles: titles, state: state, topInset: pinInset) { [weak self] i in
-                self?.onSelectTab(i)
-            })
-        }
+        self.titles = titles
+        updateTabBar()
         for (host, page) in zip(pageHosts, pages) { host.rootView = page }
         view.setNeedsLayout()
+    }
+
+    /// 切换器自己是 UIKit 视图、直接观察进度：标题和位置没变就不需要重设（重设会打断它的弹簧动画）。
+    private func updateTabBar() {
+        let column = column, trailing = max(view.bounds.width - column.x - column.width, 0)
+        let insets = [pinInset, column.x, trailing]
+        guard titles != appliedTitles || insets != appliedInsets else { return }
+        appliedTitles = titles
+        appliedInsets = insets
+        tabBarHost.rootView = AnyView(StickyTabBarWrapper(titles: titles, state: state, topInset: pinInset, leading: column.x, trailing: trailing) { [weak self] i in
+            self?.onSelectTab(i)
+        })
     }
 
     private func flushPending() {
@@ -786,15 +898,17 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         let h = view.bounds.height
         guard w > 0, h > 0 else { return }
 
-        let fitting = CGSize(width: w, height: .greatestFiniteMagnitude)
+        let column = column
+        let fitting = CGSize(width: column.width, height: .greatestFiniteMagnitude)
         if hasLead, leadHeight == 0 { leadHeight = ceil(leadHost.sizeThatFits(in: fitting).height) }
         if restHeight == 0 { restHeight = ceil(headerHost.sizeThatFits(in: fitting).height) }
 
         outerScroll.frame = view.bounds
         outerScroll.contentSize = CGSize(width: w, height: headerHeight + h)
 
-        leadHost.view.frame = CGRect(x: 0, y: 0, width: w, height: leadHeight)
-        headerHost.view.frame = CGRect(x: 0, y: leadHeight, width: w, height: restHeight)
+        leadHost.view.frame = CGRect(x: column.x, y: 0, width: column.width, height: leadHeight)
+        headerHost.view.frame = CGRect(x: column.x, y: leadHeight, width: column.width, height: restHeight)
+        updateTabBar()
         tabBarHost.view.frame = CGRect(x: 0, y: stickyY, width: w, height: tabBarHeight + pinInset)
 
         // 分页内容从 headerHeight 开始，顶部的 50pt 由列表自身留白，滚上去时内容直接透在悬浮液态玻璃标签下方。

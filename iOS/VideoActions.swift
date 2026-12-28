@@ -38,6 +38,15 @@ enum VideoActions {
         return "已取消收藏"
     }
 
+    @MainActor static func deleteHistory(key: String) async throws -> String {
+        let csrf: String
+        do { csrf = try await AuthService.shared.authenticatedCSRFToken() } catch { throw Failure("未找到安全凭证，请重新登录后再试") }
+        // 刚看过的那条还在上报时先等它发完，否则删掉又被写回来。
+        await HistoryReports.settle()
+        try validate(try await APIClient.shared.send(DeleteHistoryEndpoint(key: key, csrf: csrf)))
+        return "已删除这条记录"
+    }
+
     @MainActor static func copyLink(bvid: String) -> String {
         UIPasteboard.general.string = "https://www.bilibili.com/video/\(bvid)"
         return "视频链接已复制"

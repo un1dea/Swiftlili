@@ -16,6 +16,7 @@ enum CoverStyle {
     /// 数据行到封面左右边的距离。
     static let inset: CGFloat = 10
     static let scrimHeight = CoverPalette.scrimHeight
+    static let hoverScale: CGFloat = 1.045
 
     fileprivate static func shade(_ luma: ImageLuma?, brightness: CGFloat) -> NSColor {
         let t = luma?.tint ?? CoverPalette.neutral
@@ -34,6 +35,37 @@ enum CoverStyle {
     static let edge = NSColor(name: nil) { appearance in
         let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         return dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.1)
+    }
+}
+
+/// 综合热门推荐理由的分类：底色和图标。底色是不透明的亮色（点赞用主题粉），上面是白字。
+enum CoverTagKind: CaseIterable {
+    case views, likes, shares, rising
+
+    init?(_ text: String) {
+        if text.hasSuffix("播放") { self = .views }
+        else if text.hasSuffix("点赞") { self = .likes }
+        else if text.hasSuffix("分享") { self = .shares }
+        else if text.hasSuffix("飙升") { self = .rising }
+        else { return nil }
+    }
+
+    var color: NSColor {
+        switch self {
+        case .views: NSColor(srgbRed: 0, green: 0.682, blue: 0.925, alpha: 1)     // B 站蓝 #00AEEC
+        case .likes: CoverStyle.accentTag                                          // 主题粉
+        case .shares: NSColor(srgbRed: 0.204, green: 0.78, blue: 0.349, alpha: 1)  // 系统绿 #34C759
+        case .rising: NSColor(srgbRed: 1, green: 0.584, blue: 0, alpha: 1)         // 系统橙 #FF9500
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .views: "IconTagViews"
+        case .likes: "IconTagLikes"
+        case .shares: "IconTagShares"
+        case .rising: "IconTagRising"
+        }
     }
 }
 
@@ -112,6 +144,26 @@ final class CoverShadowLayer: CALayer {
     }
 }
 
+extension CALayer {
+    /// 列表卡片统一的悬停效果：只放大封面这一组图层，文字不动。以图层中心为准，图层要用 bounds + position 摆放。
+    func setCoverZoomed(_ zoomed: Bool, animated: Bool, scale: CGFloat = CoverStyle.hoverScale) {
+        let target = CATransform3DMakeScale(zoomed ? scale : 1, zoomed ? scale : 1, 1)
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let animation = CABasicAnimation(keyPath: "transform")
+            animation.fromValue = presentation()?.transform ?? transform
+            animation.toValue = target
+            animation.duration = 0.22
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            add(animation, forKey: "hover")
+        } else {
+            removeAnimation(forKey: "hover")
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        transform = target
+        CATransaction.commit()
+    }
+}
+
 // MARK: - SwiftUI
 
 /// 带数据行的封面：图片 + 底部渐变 + 白字。尺寸由外面定。
@@ -122,14 +174,19 @@ struct CoverImage<Info: View>: View {
     let radius: CGFloat
     @ViewBuilder let info: () -> Info
     @State private var luma: ImageLuma?
+    @State private var settledURL: URL?
+
+    /// 加载中只是一块骨架，渐变和白字等图片出来（或确定失败）再显示。
+    private var showsInfo: Bool { url == nil || settledURL == url }
 
     var body: some View {
         Color.clear
-            .overlay { CachedAsyncImage(url: url, maximumPixelSize: maximumPixelSize, showsStatus: showsStatus, onLuma: { luma = $0 }) }
+            .overlay { CachedAsyncImage(url: url, maximumPixelSize: maximumPixelSize, showsStatus: showsStatus, onLuma: { luma = $0; settledURL = url }) }
             .overlay(alignment: .bottom) {
                 LinearGradient(stops: zip(CoverStyle.scrim(luma), CoverStyle.scrimLocations).map { .init(color: Color(nsColor: $0), location: $1) },
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: CoverStyle.scrimHeight)
+                    .opacity(showsInfo ? 1 : 0)
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottom) {
@@ -138,6 +195,7 @@ struct CoverImage<Info: View>: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .padding(.horizontal, CoverStyle.inset).padding(.bottom, 7)
+                    .opacity(showsInfo ? 1 : 0)
                     .allowsHitTesting(false)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))

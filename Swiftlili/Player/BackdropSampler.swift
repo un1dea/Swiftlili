@@ -6,6 +6,8 @@ import SwiftUI
 /// 只在控制条显示时工作：每秒取 5 次 160×90 的小图，在后台线程换算成亮度，再按各控件的位置求平均。
 /// 控制条收起后必须把取样输出从视频上**拆掉**，只停计时器不够：挂着它时视频走不了系统的直出通道，
 /// 实测空闲时显卡占用会从接近 0 升到约 27%（4K 60 帧，画面上没有叠其它东西时）。
+///
+/// HDR / 杜比视界**不能**取样：挂上 BGRA 输出后画面会过曝偏色，拆掉也不恢复。这类视频一律用加深的玻璃。
 @MainActor
 final class BackdropSampler {
     /// 一个控件的取样点。
@@ -16,6 +18,16 @@ final class BackdropSampler {
         fileprivate var hasValue = false
         /// 连续几次都偏向另一边才切换，避免画面一闪就跟着闪。
         fileprivate var pendingFlips = 0
+    }
+
+    /// 正在播的是 HDR / 杜比视界。要在换上新 item 之前设好。
+    var isHDR = false {
+        didSet {
+            guard isHDR != oldValue else { return }
+            detach()
+            picture = nil
+            probes.values.forEach { $0.hasValue = false; update($0) }
+        }
     }
 
     /// 控制条的尺寸；它与画面同宽、贴着画面底边。
@@ -71,7 +83,7 @@ final class BackdropSampler {
 
     private func tick() {
         // 关掉了「玻璃效果」或「玻璃适应画面」：不再需要取样。
-        guard GlassAdaptation.followsBackdrop else { detach(); return }
+        guard GlassAdaptation.followsBackdrop, !isHDR else { detach(); return }
         // 换集 / 换清晰度会换掉 item，跟着换。
         if attached?.item !== player.currentItem {
             detach()
@@ -99,6 +111,10 @@ final class BackdropSampler {
     }
 
     private func update(_ probe: Probe) {
+        if isHDR {
+            if !probe.isBright { probe.isBright = true }
+            return
+        }
         guard let picture, barSize.height > 0, probe.frame.width > 0 else { return }
         let video = layer.videoRect
         guard video.width > 0, video.height > 0 else { return }
@@ -110,7 +126,8 @@ final class BackdropSampler {
         guard probe.hasValue else {
             // 控件刚出现：直接用正确的深浅，不要先浅后深闪一下。
             probe.hasValue = true
-            if luminance > Self.becomesBright { probe.isBright = true }
+            let bright = luminance > Self.becomesBright
+            if probe.isBright != bright { probe.isBright = bright }
             return
         }
         let wantsFlip = probe.isBright ? luminance < Self.becomesDark : luminance > Self.becomesBright

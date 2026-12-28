@@ -13,20 +13,26 @@ import SwiftliliKit
 ///       userInfo: ["cmd": "goto", "arg": "history"])
 @MainActor
 enum DebugCommands {
-    static let name = Notification.Name("life.vae.Swiftlili.debug")
+    /// 启动参数 `-debugChannel 名字`：只听自己的通道，卡顿记录也分开写，不影响同时开着的其它调试实例。
+    private static let channel = UserDefaults.standard.string(forKey: "debugChannel").map { "." + $0 } ?? ""
+    static let name = Notification.Name("life.vae.Swiftlili.debug" + channel)
+    private static let stallPath = "/tmp/stall_live\(channel).txt"
     private static var token: NSObjectProtocol?
 
     /// 常驻的主线程卡顿监视：间隔超过 40ms 就记一行到 /tmp/stall_live.txt（带主滚动视图的位置），用来分析真人操作时的掉帧。
     private static func startStallMonitor() {
+        // 启动参数 `-debugStallMS 毫秒` 可以改门槛，看小掉帧用 20。
+        let custom = UserDefaults.standard.double(forKey: "debugStallMS")
+        let threshold = custom > 0 ? custom / 1000 : 0.040
         var last = CACurrentMediaTime(); let start = last; var lastY = 0.0
         let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
             let now = CACurrentMediaTime(); let gap = now - last; last = now
             let y = mainScrollView(in: MainWindowController.shared?.window.contentView)?.contentView.bounds.origin.y ?? 0
             let dy = y - lastY; lastY = y
-            if gap > 0.040 || abs(dy) > 1200 {
+            if gap > threshold || abs(dy) > 1200 {
                 let line = String(format: "t=%.2f gap=%.0fms dy=%.0f y=%.0f\n", now - start, gap * 1000, dy, y)
-                if let h = FileHandle(forWritingAtPath: "/tmp/stall_live.txt") { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
-                else { try? line.write(toFile: "/tmp/stall_live.txt", atomically: true, encoding: .utf8) }
+                if let h = FileHandle(forWritingAtPath: stallPath) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+                else { try? line.write(toFile: stallPath, atomically: true, encoding: .utf8) }
             }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -51,8 +57,18 @@ enum DebugCommands {
         let window = controller.window
         let state = AppState.shared
         switch cmd {
+        case "popular":     // arg: 榜单栏目（all weekly precious rank music game），排行榜可带分区序号 "rank,1"，音乐榜 "music,3"
+            let parts = arg.split(separator: ",").map(String.init)
+            let hub = PopularHubViewModel.shared
+            if let section = parts.first.flatMap(PopularHubViewModel.Section.init) { hub.section = section }
+            if parts.count > 1, let n = Int(parts[1]) {
+                if hub.section == .rank, PopularHubViewModel.RankCategory.all.indices.contains(n) { hub.category = PopularHubViewModel.RankCategory.all[n].value }
+                if hub.section == .music, let kind = MusicChartKind(rawValue: n) { hub.musicKind = kind }
+            }
         case "goto":        // arg: AppDestination.rawValue（home popular dynamic live watchLater favorites history following search）
             if let d = AppDestination(rawValue: arg) { state.selection = d }
+        case "alldynamics": // 关注页选中「全部动态」
+            if let mid = state.user?.id { FollowingsViewModel.model(for: mid).select(FollowingsViewModel.allID) }
         case "sidebar":     // arg: toggle | show | hide
             let item = controller.splitViewController.splitViewItems[0]
             switch arg {
@@ -79,6 +95,15 @@ enum DebugCommands {
                     }
                 }
             }
+        case "wheelat":     // arg: "x,y,每次像素,次数"。滚动该位置所在的列表
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 4, let root = window.contentView?.superview,
+                  let hit = root.hitTest(NSPoint(x: p[0], y: window.frame.height - p[1])),
+                  let scroll = (hit as? NSScrollView) ?? hit.enclosingScrollView else { break }
+            for _ in 0..<Int(p[3]) {
+                if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(p[2]), wheel2: 0, wheel3: 0),
+                   let event = NSEvent(cgEvent: cg) { scroll.scrollWheel(with: event) }
+            }
         case "chatflood":   // arg: 条数。往直播消息列表灌假消息（只在本机显示）
             LiveChatCenter.shared.chat.debugFlood(Int(arg) ?? 20)
         case "iwheel":      // arg: "每次像素,次数"。滚动**右侧栏**里的列表（最靠右的滚动视图）
@@ -98,7 +123,7 @@ enum DebugCommands {
             """
             if let comment = try? JSONDecoder().decode(Comment.self, from: Data(json.utf8)) {
                 let input = CommentRowInput(root: comment, replies: [], moreTitle: nil, isLoadingMore: false,
-                                            working: [], composerFor: nil, userMID: nil, isLoadingNote: false)
+                                            working: [], userMID: nil, isLoadingNote: false)
                 let layout = CommentRowLayout.make(input, width: 380)
                 var dbg = "attachments=\(layout.attachments.count)\n"
                 for t in layout.texts { if let b = t.box {
@@ -111,7 +136,7 @@ enum DebugCommands {
                 let row = CommentRowView(frame: NSRect(x: 0, y: 0, width: 380, height: layout.height))
                 let host = NSWindow(contentRect: row.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 host.contentView = row
-                row.configure(layout, composer: nil)
+                row.configure(layout)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     row.needsDisplay = true
                     row.displayIfNeeded()
@@ -134,6 +159,19 @@ enum DebugCommands {
         case "lightbox":    // 打开图片浏览层（用几张公开图片）；arg 可写起始序号
             let urls = ["https://i0.hdslb.com/bfs/archive/23da0e03bac7adeeeb7f30e1d5857c7665bfe713.jpg", "https://i2.hdslb.com/bfs/archive/9a06744ebe0a8444ec019b81570e65eceada4c7d.jpg", "https://i2.hdslb.com/bfs/archive/e20b5b70190d5045d754eb5e15f18c242e76dc2e.jpg"].compactMap(URL.init(string:))
             state.lightbox = LightboxState(urls: urls, index: Int(arg) ?? 0)
+        case "lightboxzoom": // 等于双击图片
+            NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugLightboxZoom"), object: nil)
+        case "lightboxpan": // arg: "每次dx,每次dy,次数"。模拟触控板双指拖动，每 8 毫秒一次，最后松手
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 3 else { break }
+            Task { @MainActor in
+                for i in 0...Int(p[2]) {
+                    let ended = i == Int(p[2])
+                    NotificationCenter.default.post(name: .lightboxScroll, object: nil, userInfo: [
+                        "dx": CGFloat(ended ? 0 : p[0]), "dy": CGFloat(ended ? 0 : p[1]), "ended": ended, "wheel": false])
+                    try? await Task.sleep(nanoseconds: 8_000_000)
+                }
+            }
         case "lightboxclose":
             state.lightbox = nil
         case "danmakustyle": // arg: scrolling | simple
@@ -158,6 +196,7 @@ enum DebugCommands {
         case "search":      // arg: 关键词（提交搜索）
             if arg.hasPrefix("live:") { state.searchKind = .live; state.searchText = String(arg.dropFirst(5)) }
             else if arg.hasPrefix("user:") { state.searchKind = .user; state.searchText = String(arg.dropFirst(5)) }
+            else if arg.hasPrefix("film:") { state.searchKind = .film; state.searchText = String(arg.dropFirst(5)) }
             else if arg.hasPrefix("bangumi:") { state.searchKind = .bangumi; state.searchText = String(arg.dropFirst(8)) }
             else { state.searchText = arg }
             state.submitSearch()
@@ -192,6 +231,8 @@ enum DebugCommands {
             if let id = Int64(arg) { state.openLiveRoom(id) }
         case "inspectorwidth":   // arg: 像素。模拟用户拖分隔线
             controller.debugSetInspectorWidth(CGFloat(Double(arg) ?? 360))
+        case "activate":    // 把测试窗口切到最前（玻璃按钮在后台是灰的），会抢焦点
+            NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
         case "report":      // 把分栏状态写到 /tmp/swiftlili-layout.txt
             controller.debugReport()
         case "login":       // 打开登录 sheet
@@ -219,6 +260,53 @@ enum DebugCommands {
                     type == .leftMouseDown ? target.mouseDown(with: event) : target.mouseUp(with: event)
                 }
             }
+        case "drag":        // arg: "x1,y1,x2,y2"。直接把按下、拖动（分 20 步）、抬起交给起点命中的视图，不动用户的指针
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 4, let root = window.contentView?.superview,
+                  let target = root.hitTest(NSPoint(x: p[0], y: window.frame.height - p[1])) else { break }
+            for step in 0...21 {
+                let t = min(Double(step) / 20, 1)
+                let at = NSPoint(x: p[0] + (p[2] - p[0]) * t, y: window.frame.height - p[1] - (p[3] - p[1]) * t)
+                let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 21 ? .leftMouseUp : .leftMouseDragged
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) / 60) {
+                    guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                    switch type {
+                    case .leftMouseDown: target.mouseDown(with: event)
+                    case .leftMouseUp: target.mouseUp(with: event)
+                    default: target.mouseDragged(with: event)
+                    }
+                }
+            }
+            try? "\(type(of: target))".write(toFile: "/tmp/drag.txt", atomically: true, encoding: .utf8)
+        case "hover":       // arg: "x,y"。把鼠标移动交给该位置所有跟踪鼠标的视图（系统同样不管遮挡），不动真实指针
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2, let root = window.contentView else { break }
+            let at = NSPoint(x: p[0], y: window.frame.height - p[1])
+            guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { break }
+            NSView.debugPointer = at
+            // 收到的视图写到 /tmp/hover.txt。
+            var hits: [String] = []
+            func visit(_ view: NSView) {
+                guard !view.isHidden else { return }
+                // 网格的跟踪区要窗口在前台才装上，后台测试时直接认类型。
+                if view.bounds.intersection(view.visibleRect).contains(view.convert(at, from: nil)),
+                   view is VideoGridCollectionView || view is RowCellView || view is HoverTracker.TrackingView || view.trackingAreas.contains(where: { $0.owner === view && $0.options.contains(.mouseMoved) }) { view.mouseMoved(with: event); hits.append("\(type(of: view))") }
+                view.subviews.forEach(visit)
+            }
+            visit(root)
+            try? "covered=\(PointerCover.contains(at, in: window)) \(hits)".write(toFile: "/tmp/hover.txt", atomically: true, encoding: .utf8)
+        case "contextmenu": // arg: "x,y"。该位置右键会出现的菜单，标题写到 /tmp/contextmenu.txt（不弹出）
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2, let root = window.contentView else { break }
+            let at = NSPoint(x: p[0], y: window.frame.height - p[1])
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { break }
+            var view = root.superview?.hitTest(at), menu: NSMenu?
+            while let current = view, menu == nil { menu = current.menu(for: event); view = current.superview }
+            if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
+            try? "\(menu?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? [])".write(toFile: "/tmp/contextmenu.txt", atomically: true, encoding: .utf8)
         case "cmdkey":      // arg: 字母。发一次 ⌘+字母；随后把输入框内容和选中范围写到 /tmp/field.txt
             if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: arg, charactersIgnoringModifiers: arg,
@@ -272,7 +360,11 @@ enum DebugCommands {
             MainWindowController.shared?.closeContent()
         case "playerstate": // 写到 /tmp/playerstate.txt
             let c = PlaybackController.shared
-            try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) page=\(state.selection)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
+            try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) t=\(Int(PlaybackController.core.preciseTime)) page=\(state.selection)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
+        case "segmentdelay": // arg: 秒数，每个分片晚这么久才开始下载，0 恢复
+            LocalHLSBridge.shared.debugDelaySegments(Double(arg) ?? 0)
+        case "externalrate": // arg: 0 | 1，模拟画中画窗口的暂停 / 播放
+            PlaybackController.core.debugExternalRate(Float(arg) ?? 0)
         case "back":
             state.goBack()
         case "scrollreport":

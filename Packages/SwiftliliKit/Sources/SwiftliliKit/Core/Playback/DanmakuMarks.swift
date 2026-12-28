@@ -13,8 +13,10 @@ public enum DanmakuMarks {
     private static var likedSet = Set(liked)
     private static var sentCache: [Int64: [Sent]] = [:]
 
-    /// B 站服务器给的弹幕 ID 是 18–19 位；直播和本地占位 ID 小得多，不能点赞。
-    public static func isLikeable(_ id: UInt64) -> Bool { id > 100_000_000_000_000_000 }
+    /// 本机生成的 ID（直播弹幕、没拿到服务器 ID 的自己的弹幕）带最高位，和服务器给的分开。
+    /// 不能按数值大小猜：服务器的弹幕 ID 从 10 位（早年的弹幕）到 19 位都有。
+    public static func localID(_ n: UInt64) -> UInt64 { n | 1 << 63 }
+    public static func isLikeable(_ id: UInt64) -> Bool { id > 0 && id < 1 << 63 }
 
     public static func isLiked(_ id: UInt64) -> Bool { likedSet.contains(String(id)) }
 

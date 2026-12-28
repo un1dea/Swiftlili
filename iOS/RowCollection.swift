@@ -31,12 +31,18 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
     var estimatedHeight: CGFloat = 90
     /// 顶部让位，做成滚动视图的内边距（下拉刷新的转圈会在它下面）。吸顶分页里不能用，用 `contentTop`。
     var topInset: CGFloat = 0
+    /// 顶部用整块毛玻璃代替渐变，值是毛玻璃的下沿。
+    var frostedBottom: CGFloat?
     /// 顶部留白，算在内容里。
     var contentTop: CGFloat = 0
     var bottomInset: CGFloat = 0
+    /// 右侧让位：列表铺到屏幕右边缘（滚动条贴边），只有内容让开。页面自己排版、没有安全区时用（视频页、直播间）。
+    var trailingInset: CGFloat = 0
     var header: AnyView?
     var footer: AnyView?
     var tail: RowCollectionTail?
+    /// 停在这一项（居中）：第一次显示直接就位，之后换了项滚动过去。项还没加载到就等它出现。
+    var focus: Item.ID?
     /// 快到末尾了，该加载下一页。
     var onNearEnd: () -> Void = {}
     var onRefresh: (() async -> Void)?
@@ -48,7 +54,7 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
         let coordinator = context.coordinator
         let configuration = UICollectionViewCompositionalLayoutConfiguration()
         configuration.scrollDirection = axis == .vertical ? .vertical : .horizontal
-        // 左右安全区由外层 SwiftUI 布局处理，这里不再缩进。
+        // 左右安全区由外层 SwiftUI 布局处理，这里不再缩进；只有 iPad 右侧标签栏由 `padTrailingInset` 让开。
         configuration.contentInsetsReference = .none
         coordinator.parent = self
         let layout = UICollectionViewCompositionalLayout(sectionProvider: { [weak coordinator] index, env in
@@ -90,6 +96,8 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
         private var lastTop: CGFloat?
         private var isFollowing = true
         private var lastJump: Int?
+        private var lastFocus: Item.ID?
+        private var needsFocus = false
         private weak var collection: UICollectionView?
 
         func configure(_ view: UICollectionView) {
@@ -101,6 +109,8 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
                 view.dequeueConfiguredReusableCell(using: cell, for: path, item: entry)
             }
             (view as? TopAnchoredCollectionView)?.onWidthChange = { [weak self] in
+                // 宽度变了（第一次排版、旋转）：重新居中。
+                if self?.lastFocus != nil { self?.needsFocus = true; self?.focusIfNeeded(animated: false) }
                 DispatchQueue.main.async { if self?.parent.tail != nil, self?.isFollowing == true { self?.scrollToEnd(animated: false) } }
             }
             #if DEBUG
@@ -129,7 +139,9 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
         }
 
         func update(_ new: RowCollection, environment: EnvironmentValues, view: UICollectionView) {
+            let trailingChanged = parent.trailingInset != new.trailingInset
             parent = new
+            if trailingChanged { view.collectionViewLayout.invalidateLayout() }
             self.environment = environment
             var map: [Item.ID: Item] = [:], ids: [Item.ID] = [], newKeys: [Item.ID: AnyHashable] = [:]
             for item in new.items where map[item.id] == nil {
@@ -145,6 +157,7 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
             byID = map; keys = newKeys; order = ids
 
             applyTopInset(new.topInset, view: view)
+            if let bottom = new.frostedBottom { (view as? TopAnchoredCollectionView)?.setTopFrost(bottom: bottom) }
 
             var snapshot = NSDiffableDataSourceSnapshot<Int, Entry>()
             snapshot.appendSections([0, 1, 2])
@@ -159,7 +172,17 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
             })
             // 往回翻着看时，顶部的旧消息被裁掉也不能让画面跳：记住第一条可见的行在哪。
             let anchor = new.tail != nil && !isFollowing ? topAnchor(view, keeping: map) : nil
-            dataSource.apply(snapshot, animatingDifferences: false)
+            // 不带动画、当场量好行高：否则新内容先按估算高度摆上去（行会叠在一起），再弹着撑开。
+            UIView.performWithoutAnimation {
+                dataSource.apply(snapshot, animatingDifferences: false)
+                view.layoutIfNeeded()
+            }
+            if lastFocus != new.focus {
+                let isFirst = lastFocus == nil
+                lastFocus = new.focus
+                needsFocus = new.focus != nil
+                focusIfNeeded(animated: !isFirst)
+            } else { focusIfNeeded(animated: false) }
             guard let tail = new.tail else { return }
             if let lastJump, lastJump != tail.jump { follow(true); scrollToEnd(animated: true) }
             else if isFollowing, !view.isTracking { scrollToEnd(animated: false) }
@@ -178,8 +201,32 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
             lastTop = top
             view.contentInset.top = top
             view.verticalScrollIndicatorInsets.top = top
+            if parent.frostedBottom == nil { (view as? TopAnchoredCollectionView)?.setTopFade(controlsBottom: top) }
             if isFirst { (view as? TopAnchoredCollectionView)?.anchorsToTopOnFirstLayout = parent.tail == nil && top > 0 }
             else { view.contentOffset.y = wasAtTop ? -top : view.contentOffset.y + shift }
+        }
+
+        // MARK: 停在指定项
+
+        private func focusIfNeeded(animated: Bool) {
+            guard needsFocus, let view = collection, view.bounds.width > 0, view.bounds.height > 0,
+                  let id = lastFocus, let path = dataSource.indexPath(for: .row(id)) else { return }
+            needsFocus = false
+            let isVertical = parent.axis == .vertical
+            func center(animated: Bool) {
+                guard let frame = view.collectionViewLayout.layoutAttributesForItem(at: path)?.frame else { return }
+                let size = view.collectionViewLayout.collectionViewContentSize, inset = view.contentInset
+                var offset = view.contentOffset
+                if isVertical {
+                    offset.y = max(min(frame.midY - view.bounds.height / 2, size.height + inset.bottom - view.bounds.height), -inset.top)
+                } else {
+                    offset.x = max(min(frame.midX - view.bounds.width / 2, size.width + inset.right - view.bounds.width), -inset.left)
+                }
+                view.setContentOffset(offset, animated: animated)
+            }
+            center(animated: animated)
+            // 纵向的行高先按估算排，滚过去量准以后再对一次。
+            if isVertical, !animated { DispatchQueue.main.async { center(animated: false) } }
         }
 
         // MARK: 跟随末尾
@@ -245,7 +292,8 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
                 if index == 1 { section.contentInsets = .init(top: 0, leading: parent.margin, bottom: 0, trailing: parent.margin) }
                 return section
             }
-            let width = env.container.effectiveContentSize.width
+            let trailing = parent.trailingInset + ((collection as? TopAnchoredCollectionView)?.padTrailingInset ?? 0)
+            let width = env.container.effectiveContentSize.width - trailing
             let side = max((width - parent.maxWidth) / 2, 0)
             let isRows = index == 1
             let margin = side + (isRows ? parent.margin : 0)
@@ -259,7 +307,7 @@ struct RowCollection<Item: Identifiable, Row: View>: UIViewRepresentable where I
             group.interItemSpacing = .fixed(parent.rowSpacing)
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = isRows ? parent.rowSpacing : 0
-            section.contentInsets = .init(top: 0, leading: margin, bottom: 0, trailing: margin)
+            section.contentInsets = .init(top: 0, leading: margin, bottom: 0, trailing: margin + trailing)
             return section
         }
     }

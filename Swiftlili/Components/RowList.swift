@@ -25,7 +25,7 @@ class RowCellView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
     }
@@ -34,8 +34,20 @@ class RowCellView: NSView {
         let hit = super.hitTest(point)
         return hit != nil && onClick != nil ? self : hit
     }
-    override func mouseEntered(with event: NSEvent) { hovering = onClick != nil }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        let inside = onClick != nil && isPointerInside(event)
+        if inside != hovering { hovering = inside }
+    }
     override func mouseExited(with event: NSEvent) { hovering = false }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observeScrolling(#selector(syncHover))
+    }
+    @objc private func syncHover() {
+        let inside = onClick != nil && isUnderPointer
+        if inside != hovering { hovering = inside }
+    }
     override func mouseDown(with event: NSEvent) { if onClick == nil { super.mouseDown(with: event) } }
     override func mouseUp(with event: NSEvent) {
         guard let onClick else { return super.mouseUp(with: event) }

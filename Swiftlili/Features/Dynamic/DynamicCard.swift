@@ -36,9 +36,8 @@ struct DynamicCard: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 header
-                if let text = item.modules.moduleDynamic.desc?.text, !text.isEmpty {
-                    Text(text)
-                        .font(.system(size: 14))
+                if let desc = item.modules.moduleDynamic.desc, !desc.text.isEmpty {
+                    EmoteText(message: desc.text, emotes: desc.emotes, pointSize: 14)
                         .lineSpacing(3)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -121,9 +120,8 @@ struct DynamicCard: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            if let text = original.modules.moduleDynamic.desc?.text, !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 13))
+            if let desc = original.modules.moduleDynamic.desc, !desc.text.isEmpty {
+                EmoteText(message: desc.text, emotes: desc.emotes, pointSize: 13)
                     .lineSpacing(3)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -160,9 +158,9 @@ private struct DynamicAttachments: View {
                 if let title = major?.opus?.title, !title.isEmpty {
                     Text(title).font(.system(size: 14, weight: .semibold))
                 }
-                if let summary = major?.opus?.summary?.text, !summary.isEmpty {
-                    Text(summary)
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                if let summary = major?.opus?.summary, !summary.text.isEmpty {
+                    EmoteText(message: summary.text, emotes: summary.emotes, pointSize: 13)
+                        .foregroundStyle(.secondary)
                         .lineSpacing(3).lineLimit(5)
                 }
                 let pictures = pictureURLs

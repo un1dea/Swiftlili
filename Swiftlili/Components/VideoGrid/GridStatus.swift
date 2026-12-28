@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftliliKit
 
-/// 网格页面共用的状态层：首次加载转圈、空态、出错（可重试）、翻页时底部小转圈。
+/// 网格页面共用的状态层：首次加载的骨架屏、空态、出错（可重试）。
 /// 不抢占网格的点击（只有按钮可点）。
 struct GridStatus: View {
     var isEmpty: Bool
@@ -14,7 +14,7 @@ struct GridStatus: View {
     var headerInset: CGFloat = 0
     var retry: () -> Void
 
-    enum Skeleton { case cards, rows, timeline, users, none }
+    enum Skeleton { case cards, rows, timeline }
 
     var body: some View {
         ZStack {
@@ -24,8 +24,6 @@ struct GridStatus: View {
                     case .cards: VideoGridSkeleton(headerInset: headerInset)
                     case .rows: VideoGridSkeleton(rows: true)
                     case .timeline: TimelineSkeleton()
-                    case .users: UserRowsSkeleton()
-                    case .none: ProgressView()
                     }
                 } else if let errorMessage {
                     message(symbol: "wifi.exclamationmark", title: "加载失败", detail: errorMessage, showsRetry: true)

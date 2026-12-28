@@ -10,6 +10,10 @@ extension NSToolbarItem.Identifier {
     static let account = NSToolbarItem.Identifier("swiftlili.account")
     static let refresh = NSToolbarItem.Identifier("swiftlili.refresh")
     static let bangumiTabs = NSToolbarItem.Identifier("swiftlili.bangumiTabs")
+    static let popularTabs = NSToolbarItem.Identifier("swiftlili.popularTabs")
+    static let liveTabs = NSToolbarItem.Identifier("swiftlili.liveTabs")
+    static let historyTabs = NSToolbarItem.Identifier("swiftlili.historyTabs")
+    static let favoriteFolders = NSToolbarItem.Identifier("swiftlili.favoriteFolders")
     static let inspectorTracking = NSToolbarItem.Identifier("swiftlili.inspectorTracking")
     static let inspectorToggle = NSToolbarItem.Identifier("swiftlili.inspectorToggle")
 }
@@ -124,6 +128,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         toolbar.autosavesConfiguration = false
         window.toolbar = toolbar
 
+        appState.onSelectionChange = { [weak self] in self?.refreshInspector(animated: false) }
         // 任何状态变化都在下一个主线程轮次刷新一次；refresh 是幂等的，只写变化了的属性。
         appState.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -144,11 +149,29 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     // MARK: Actions
 
+    /// App 在后台时把窗口带到最前（例如点了系统画中画窗口上的「回到应用」）。
+    /// macOS 14 起后台的 App 不能用 `NSApp.activate` 自己切到最前，要请系统来打开，和点程序坞图标一样。
+    func showFromBackground() {
+        show()
+        guard !NSApp.isActive else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.addsToRecentItems = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+    }
+
     func show() {
+        let isReopening = !window.isVisible
         if window.isMiniaturized { window.deminiaturize(nil) }
+        // 重新打开时不走系统的弹出动画：动画期间侧栏带主题色的图标会消失两次（系统问题，换图标写法照样）。
+        // 只在这一次关掉，关窗动画照旧。
+        let animation = window.animationBehavior
+        if isReopening { window.animationBehavior = .none }
         window.makeKeyAndOrderFront(nil)
+        if isReopening { DispatchQueue.main.async { [window] in window.animationBehavior = animation } }
         NSApp.activate(ignoringOtherApps: true)
         fixLegacySidebarInset()
+        if isReopening { nudgeLegacyLayout() }
         if isRestoringLayout {
             // 窗口第一次排版完之后，恢复上次拖出来的侧栏宽度。
             DispatchQueue.main.async { [weak self] in self?.restoreLayout() }
@@ -173,27 +196,36 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         apply()
         DispatchQueue.main.async(execute: apply)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: apply)
-        nudgeLegacyLayoutOnce()
     }
 
-    private var didNudgeLegacyLayout = false
-
-    /// 实测：在 macOS 12 上，窗口第一次出现后只要有一次真实的尺寸变化（拖动窗口边缘、进出全屏），
-    /// 系统就会把侧栏的安全区算对。所以首次显示后主动做一次 1pt 的尺寸变化再还原，复现这个"触发"。
-    private func nudgeLegacyLayoutOnce() {
-        guard !didNudgeLegacyLayout, !window.styleMask.contains(.fullScreen) else { return }
-        didNudgeLegacyLayout = true
+    /// 实测：在 macOS 12 上，窗口出现后只要有一次真实的尺寸变化（拖动窗口边缘、进出全屏），
+    /// 系统就会把侧栏的安全区算对。所以每次打开窗口后主动做一次 1pt 的尺寸变化再还原，复现这个"触发"。
+    /// 只能减、不能加：窗口占满屏幕时，系统会把加高的 1pt 挡回去，尺寸没变就触发不了。
+    private func nudgeLegacyLayout() {
+        guard #unavailable(macOS 13.0) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, !self.window.styleMask.contains(.fullScreen) else { return }
+            guard let self, self.window.isVisible, !self.window.styleMask.contains(.fullScreen) else { return }
             let frame = self.window.frame
-            var bigger = frame
-            bigger.size.height += 1; bigger.origin.y -= 1
-            self.window.setFrame(bigger, display: true, animate: false)
+            var smaller = frame
+            smaller.size.height -= 1; smaller.origin.y += 1
+            self.window.setFrame(smaller, display: true, animate: false)
             self.window.setFrame(frame, display: true, animate: false)
         }
     }
 
-    func windowDidResize(_ notification: Notification) { fixLegacySidebarInset() }
+    func windowDidResize(_ notification: Notification) {
+        fixLegacySidebarInset()
+        updateSwitcherWidth()
+    }
+
+    /// 工具栏切换器可用的宽度 = 内容区宽度减去后退按钮，再减去右边的刷新、搜索框（压缩后）和头像。
+    private func updateSwitcherWidth() {
+        let leading = sidebarItem.isCollapsed ? 170 : sidebarItem.viewController.view.frame.width
+        let content = window.frame.width - leading
+        // 内容区很窄时搜索框本来就会收成按钮，省出来的宽度给切换器。
+        let width = max(content - 60 - (content < 720 ? 170 : 330), 120)
+        if ToolbarSpace.shared.switcherWidth != width { ToolbarSpace.shared.switcherWidth = width }
+    }
     func windowDidEnterFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
     func windowDidExitFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
 
@@ -244,6 +276,9 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     }
 
     /// 页面决定右侧栏"能不能有"（只有视频页、直播间），用户决定"开不开"（`appState.isInspectorOpen`）。
+    ///
+    /// 用户手动开合时滑动；换页时（`animated: false`）宽度一步到位、内容淡入：
+    /// 滑动会让内容区每一帧都重排，和进出小窗的动画撞在一起就掉帧。
     private func refreshInspector(animated: Bool = true) {
         guard !isRestoringLayout else { return }
         let wantsOpen = inspectorAvailable && appState.isInspectorOpen && !isVideoFullscreen
@@ -252,7 +287,15 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             // 展开的瞬间分栏是默认宽度，不能把它当成用户拖出来的宽度记下来：等恢复完再开始记。
             isApplyingWidth = true
             ensureWindowFitsInspector()
-            if animated { inspectorItem.animator().isCollapsed = false } else { inspectorItem.isCollapsed = false }
+            if animated {
+                inspectorItem.animator().isCollapsed = false
+            } else {
+                // 刚展开时 `setPosition` 不生效，先把宽度范围锁成记住的值，第一次排版就是最终宽度。
+                inspectorItem.minimumThickness = inspectorWidth
+                inspectorItem.maximumThickness = inspectorWidth
+                inspectorItem.isCollapsed = false
+                fadeInInspector()
+            }
             // 展开动画结束后恢复上次的宽度（分隔线在检查器左边，位置 = 总宽 - 检查器宽 - 分隔线厚度）。
             applyInspectorWidthWhenExpanded(attempt: 0)
         } else {
@@ -261,6 +304,16 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     }
 
     private var isApplyingWidth = false
+
+    private func fadeInInspector() {
+        let view = inspectorItem.viewController.view
+        view.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.animator().alphaValue = 1
+        }
+    }
 
     /// 展开动画 / 页面首次排版期间分栏可能还没到位：每 0.1 秒看一次，展开且有宽度了再设（最多等 2 秒）。
     private func applyInspectorWidthWhenExpanded(attempt: Int) {
@@ -272,7 +325,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
                 self?.applyInspectorWidthWhenExpanded(attempt: attempt + 1)
             }
         } else {
-            isApplyingWidth = false
+            applyInspectorWidth(attempt: 20)
         }
     }
 
@@ -280,6 +333,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     /// 所以每 0.1 秒试一次，直到实际宽度到位（最多 2 秒）。
     private func applyInspectorWidth(attempt: Int = 0) {
         isApplyingWidth = true
+        if inspectorItem.minimumThickness != Self.inspectorMinWidth { inspectorItem.minimumThickness = Self.inspectorMinWidth }
+        if inspectorItem.maximumThickness != Self.inspectorMaxWidth { inspectorItem.maximumThickness = Self.inspectorMaxWidth }
         guard !inspectorItem.isCollapsed else { isApplyingWidth = false; return }
         let target = inspectorWidth
         let split = splitViewController.splitView
@@ -308,6 +363,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     /// 用户拖分隔线、折叠 / 展开分栏之后：把状态记下来。
     private func splitViewDidResize() {
+        updateSwitcherWidth()
         // 视频全屏期间、以及全屏进出的系统动画结束前，分栏的收起 / 恢复都是程序动作，不是用户的选择：不记录。
         guard !isRestoringLayout, !isApplyingWidth, !isVideoFullscreen, Date() > fullscreenSettleUntil else { return }
         let defaults = UserDefaults.standard
@@ -410,9 +466,10 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         var ids = fixedHead
         ids.append(.back)
         if appState.selection == .video || appState.selection == .liveRoom { ids.append(.close) }
-        if appState.selection == .bangumi { ids.append(.bangumiTabs) }
-        if Self.refreshablePages.contains(appState.selection) { ids.append(.refresh) }
+        if let switcher = switcherIdentifier { ids.append(switcher) }
+        // 弹性空白放在刷新前面：有切换器的页面不显示标题，刷新仍要靠右。
         ids.append(.flexibleSpace)
+        if Self.refreshablePages.contains(appState.selection) { ids.append(.refresh) }
         ids.append(.search)
         ids.append(.account)
         if inspectorAvailable {
@@ -423,10 +480,23 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         return ids
     }
 
+    /// 占标题位置的页面切换器。
+    private var switcherIdentifier: NSToolbarItem.Identifier? {
+        switch appState.selection {
+        case .bangumi: return .bangumiTabs
+        case .popular: return .popularTabs
+        case .live: return .liveTabs
+        case .history: return .historyTabs
+        // 没有收藏夹（还在加载、没登录）时照常显示标题。
+        case .favorites: return LibraryViewModel.store(for: .favorites).folders.isEmpty ? nil : .favoriteFolders
+        default: return nil
+        }
+    }
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        fixedHead + [.back, .close, .bangumiTabs, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
+        fixedHead + [.back, .close, .bangumiTabs, .popularTabs, .liveTabs, .historyTabs, .favoriteFolders, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -472,6 +542,16 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         tabs.visibilityPriority = .high          // 窗口变窄时先压缩搜索框
         items[.bangumiTabs] = tabs
 
+        addSwitcher(.popularTabs, "榜单栏目", PopularToolbarTabs())
+        addSwitcher(.liveTabs, "直播分区", LiveToolbarTabs())
+        addSwitcher(.historyTabs, "历史类型", HistoryToolbarTabs())
+        addSwitcher(.favoriteFolders, "收藏夹", FavoriteFolderToolbarMenu())
+        // 收藏夹列表到了才有这一项。
+        foldersObserver = LibraryViewModel.store(for: .favorites).$folders
+            .map(\.isEmpty).removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }
+
         searchField.placeholderString = "搜索视频 / UP 主"
         searchField.delegate = self
         searchField.target = self
@@ -503,12 +583,21 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         accountButton.action = #selector(accountAction)
         accountButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            accountButton.widthAnchor.constraint(equalToConstant: 30),
+            accountButton.widthAnchor.constraint(equalToConstant: 30 + AvatarButton.trailingSpace),
             accountButton.heightAnchor.constraint(equalToConstant: 30),
         ])
         account.view = accountButton
         items[.account] = account
     }
+
+    private func addSwitcher<V: View>(_ id: NSToolbarItem.Identifier, _ label: String, _ view: V) {
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = label; item.paletteLabel = label
+        item.view = ToolbarHostingView(rootView: view)
+        item.visibilityPriority = .high
+        items[id] = item
+    }
+    private var foldersObserver: AnyCancellable?
 
     @objc private func searchFieldAction() {
         // 点叉号清除时也会走到这里，且不一定先有 `controlTextDidChange`：模型里还是旧词，直接提交就会把旧词再搜一遍。
@@ -543,12 +632,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         let title = appState.titleOverride ?? page.title
         if window.title != title { window.title = title }
 
-        // 番剧首页标题的位置放分区切换，详情页的主视觉顶到窗口上沿、标题压在画面上读不清；侧栏已经标明位置。
+        // 番剧、直播、历史、收藏的标题位置放切换器，番剧详情页的主视觉顶到窗口上沿、标题压在画面上读不清；侧栏已经标明位置。
         // 视频页和直播间的画面下面就有标题，工具栏不重复。
-        let hidesTitle = [.bangumiDetail, .bangumi, .video, .liveRoom].contains(page)
+        let hidesTitle = [.bangumiDetail, .video, .liveRoom].contains(page) || switcherIdentifier != nil
         if window.titleVisibility != (hidesTitle ? .hidden : .visible) { window.titleVisibility = hidesTitle ? .hidden : .visible }
 
         // 增减页面专属的工具栏项（NSToolbarItem.isHidden 需要 macOS 15，所以用 insert/remove）。
+        updateSwitcherWidth()
         syncToolbarItems()
         refreshInspector()
 
@@ -584,7 +674,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         }
     }
 
-    private let accountButton = NSButton()
+    private let accountButton = AvatarButton()
     private let accountPopover = NSPopover()
 
     @objc private func accountAction() {
@@ -612,7 +702,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
                     self.appState.push(destination)
                 }
             }))
-        accountPopover.show(relativeTo: accountButton.bounds, of: accountButton, preferredEdge: .minY)
+        accountPopover.show(relativeTo: accountButton.avatarRect, of: accountButton, preferredEdge: .minY)
     }
 
     private var profileSheet: NSWindow?
@@ -792,4 +882,26 @@ final class MainSplitViewController: NSSplitViewController {
 private final class ToolbarHostingView<Content: View>: NSHostingView<Content> {
     override var mouseDownCanMoveWindow: Bool { false }
     override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
+}
+
+/// 工具栏的头像按钮。macOS 26 起工具栏右边距比左边窄，头像会贴着窗口边：按钮自己在右侧多占一点，和左边的返回按钮对称。
+/// 不要改成外面套一层容器：系统会给非按钮的视图垫一圈玻璃底。
+private final class AvatarButton: NSButton {
+    static var trailingSpace: CGFloat { if #available(macOS 26.0, *) { 4 } else { 0 } }
+
+    override class var cellClass: AnyClass? { get { Cell.self } set {} }
+
+    var avatarRect: NSRect {
+        let space = Self.trailingSpace
+        return NSRect(x: userInterfaceLayoutDirection == .rightToLeft ? space : 0, y: 0, width: bounds.width - space, height: bounds.height)
+    }
+
+    private final class Cell: NSButtonCell {
+        override func imageRect(forBounds rect: NSRect) -> NSRect {
+            super.imageRect(forBounds: (controlView as? AvatarButton)?.avatarRect ?? rect)
+        }
+        override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
+            super.drawImage(image, withFrame: imageRect(forBounds: controlView.bounds), in: controlView)
+        }
+    }
 }

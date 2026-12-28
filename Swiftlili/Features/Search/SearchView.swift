@@ -67,13 +67,13 @@ struct SearchView: View {
                     Text("搜索你感兴趣的内容")
                         .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(AppTheme.primaryText)
-                    Text("在顶部搜索框输入关键词，可搜索视频、番剧、UP 主或直播间")
+                    Text("在顶部搜索框输入关键词，可搜索视频、番剧、影视、UP 主或直播间")
                         .font(.system(size: 13.5))
                         .foregroundStyle(AppTheme.secondaryText)
                         .multilineTextAlignment(.center)
                 }
 
-                kindPicker.frame(width: 300)
+                kindPicker.frame(width: 360)
 
                 Button {
                     appState.focusSearch()
@@ -120,7 +120,7 @@ struct SearchView: View {
                 .font(.headline)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            kindPicker.frame(width: 280)
+            kindPicker.frame(width: 340)
         }
         .padding(.horizontal, VideoGridMetrics.horizontalInset)
         .padding(.top, 6)
@@ -128,7 +128,7 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        if appState.submittedSearchKind == .bangumi {
+        if appState.submittedSearchKind == .bangumi || appState.submittedSearchKind == .film {
             bangumiResults
         } else if appState.submittedSearchKind != .user {
             ZStack {
@@ -158,7 +158,7 @@ struct SearchView: View {
     private var bangumiResults: some View {
         BangumiPosterGrid(
             cards: model.bangumi,
-            skeletonCount: model.isLoading ? 6 : 0,
+            skeletonCount: model.isLoading ? (model.bangumi.isEmpty ? 24 : 6) : 0,
             header: AnyView(resultsHeader),
             onNearEnd: { Task { await model.loadNextPage() } },
             onOpen: { appState.openBangumi($0.seasonID) })
@@ -167,12 +167,12 @@ struct SearchView: View {
                 if model.bangumi.isEmpty && !model.isLoading {
                     if let error = model.errorMessage {
                         BangumiErrorView(message: error) {
-                            Task { await model.search(appState.submittedSearchText, kind: .bangumi, reset: true) }
+                            Task { await model.search(appState.submittedSearchText, kind: appState.submittedSearchKind, reset: true) }
                         }
                     } else if appState.user == nil {
                         // 未登录时 B 站的番剧搜索接口返回空数据（不是真的没有结果）。
-                        BangumiEmptyView(symbol: "person.crop.circle", text: "登录后才能搜索番剧")
-                    } else { BangumiEmptyView(symbol: "magnifyingglass", text: "没有找到相关番剧") }
+                        BangumiEmptyView(symbol: "person.crop.circle", text: "登录后才能搜索\(appState.submittedSearchKind.title)")
+                    } else { BangumiEmptyView(symbol: "magnifyingglass", text: "没有找到相关\(appState.submittedSearchKind.title)") }
                 }
             }
     }
@@ -180,9 +180,9 @@ struct SearchView: View {
     private var userResults: some View {
         RowList<SearchUserRowView>(
             items: model.users.map(SearchUserRow.init),
-            horizontalPadding: VideoGridMetrics.horizontalInset,
-            rowSpacing: 8,
-            header: AnyView(resultsHeader.padding(.bottom, 12)),
+            // 行自带 12pt 内边距：悬停底色向外扩，头像仍和页头对齐。
+            horizontalPadding: VideoGridMetrics.horizontalInset - 12,
+            header: AnyView(resultsHeader.padding(.bottom, 4)),
             footer: userFooter,
             onSelect: { appState.openUser($0.user.mid) },
             onNearEnd: { Task { await model.loadNextPage() } })
@@ -192,8 +192,8 @@ struct SearchView: View {
     private var userFooter: AnyView? {
         if model.isLoading {
             return model.users.isEmpty
-                ? AnyView(UserRowsSkeleton().frame(height: 420).padding(.horizontal, VideoGridMetrics.horizontalInset))
-                : AnyView(ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding())
+                ? AnyView(UserRowsSkeleton())
+                : AnyView(UserRowsSkeleton(rows: 2))
         }
         guard model.users.isEmpty else { return nil }
         return AnyView(Text(model.errorMessage ?? "没有找到相关UP主").foregroundStyle(.secondary)

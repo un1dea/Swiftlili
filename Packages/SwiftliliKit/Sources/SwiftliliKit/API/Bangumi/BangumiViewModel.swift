@@ -26,7 +26,6 @@ public final class BangumiViewModel: ObservableObject {
     @Published public private(set) var discoverError: String?
 
     // MARK: 排行
-    @Published public var rankDays = 3 { didSet { if oldValue != rankDays { rank = []; Task { await loadRank() } } } }
     @Published public private(set) var rank: [BangumiCard] = []
     @Published public private(set) var isLoadingRank = false
     @Published public private(set) var rankError: String?
@@ -95,7 +94,7 @@ public final class BangumiViewModel: ObservableObject {
         guard !isLoadingDiscover else { return }
         isLoadingDiscover = true; discoverError = nil
         defer { isLoadingDiscover = false }
-        async let rankResult = Self.fetchRank(days: 3)
+        async let rankResult = Self.fetchRank()
         async let hot = Self.fetchIndex(order: "3")
         async let score = Self.fetchIndex(order: "4")
         async let recent = Self.fetchIndex(order: "0")
@@ -112,7 +111,7 @@ public final class BangumiViewModel: ObservableObject {
         guard !isLoadingRank else { return }
         isLoadingRank = true; rankError = nil
         defer { isLoadingRank = false }
-        do { rank = try await Self.fetchRank(days: rankDays) }
+        do { rank = try await Self.fetchRank() }
         catch { rankError = error.localizedDescription }
     }
 
@@ -163,8 +162,8 @@ public final class BangumiViewModel: ObservableObject {
         }
     }
 
-    private static func fetchRank(days: Int) async throws -> [BangumiCard] {
-        let response = try await APIClient.shared.send(BangumiRankEndpoint(day: days))
+    private static func fetchRank() async throws -> [BangumiCard] {
+        let response = try await APIClient.shared.send(BangumiRankEndpoint())
         guard response.code == 0, let result = response.result else {
             throw APIError.server(code: response.code, message: response.message)
         }

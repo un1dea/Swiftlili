@@ -241,6 +241,7 @@ final class LibraryViewModel: ObservableObject {
                 published: Formatters.relativeDate(item.viewAt), duration: "直播",
                 thumbnailURL: secureURL(item.cover), ownerID: item.authorMid
             )
+            live.historyKey = item.deleteKey
             live.liveRoomID = room
             live.liveOffline = item.liveStatus != 1
             return live
@@ -257,6 +258,7 @@ final class LibraryViewModel: ObservableObject {
             thumbnailURL: secureURL(item.cover),
             ownerID: item.authorMid
         )
+        video.historyKey = item.deleteKey
         if progress > 0 { video.resumeSeconds = progress }
         if progress < 0 { video.watchedFraction = 1 }
         else if progress > 0, item.duration > 0 { video.watchedFraction = min(1, Double(progress) / Double(item.duration)) }

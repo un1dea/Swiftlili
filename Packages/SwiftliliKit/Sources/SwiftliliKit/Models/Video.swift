@@ -21,10 +21,14 @@ public struct Video: Identifiable, Hashable {
     public var liveOffline = false
     /// 番剧分集：所属番剧的 season_id（视频页据此显示选集）。
     public var seasonID: Int64?
+    /// 浏览记录条目的删除标识；只有历史记录里的条目有。
+    public var historyKey: String?
     /// 历史记录里的观看进度（0...1，看完为 1）；没有进度就是 nil。
     public var watchedFraction: Double?
     /// 画面宽高比：列表接口带尺寸时才有，视频页据此先把画面区摆成对应比例。
     public var aspect: Double?
+    /// 封面左上角的标签（推荐理由）。
+    public var tag = ""
     public var isLive: Bool { liveRoomID != nil }
     public var bvid: String { id }
 

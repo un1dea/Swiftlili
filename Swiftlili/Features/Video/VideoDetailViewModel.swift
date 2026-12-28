@@ -27,6 +27,11 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var playlist: PlaybackPlaylist?
     /// 队列里"下一集"的标题。没有下一集时为 nil —— 界面据此决定是否给入口。
     @Published private(set) var nextEpisode: PlaylistEntry?
+    /// 当前视频 UP 主的投稿与粉丝数。
+    @Published private(set) var creator: UserViewModel?
+    @Published private(set) var isLoadingCreator = true
+    /// 右侧栏的评论。
+    let comments = CommentsViewModel(accumulatesPages: true)
     let bvid: String
     private var qualityRequestGeneration = 0
     private var danmakuCID: Int64?
@@ -74,6 +79,88 @@ final class VideoDetailViewModel: ObservableObject {
     init(bvid: String, seasonID: Int64? = nil) {
         self.bvid = bvid
         self.seasonID = seasonID
+        attachToPlayer()
+        playbackTimeObservation = vlcController.clock.$timeSeconds
+            .sink { [weak self] time in
+                Task { @MainActor [weak self] in
+                    self?.loadDanmakuIfNeeded(at: time)
+                    self?.updateUpNext(at: time)
+                }
+            }
+    }
+
+    // MARK: 离开页面后继续播放
+
+    /// 离开视频页后在小窗里接着播的那一页。回来时直接用它，画面、详情、评论都不重新加载；
+    /// 播放器关闭或换了视频就放掉。
+    private static var suspended: VideoDetailViewModel?
+    private var suspendedObservation: AnyCancellable?
+    /// 正在小窗里播，这一页的数据留着等回来。
+    var isSuspended: Bool { Self.suspended === self }
+    /// 这次显示是从小窗接回来的：沿用当前的倍速和弹幕开关。
+    private(set) var isResumed = false
+    /// 上次按设置应用的「简洁弹幕模式」。
+    var appliedSimpleMode: Bool?
+
+    /// 打开视频页用的数据：正在播的就是它时接着用原来那一份。
+    static func make(bvid: String, cid: Int64?, seasonID: Int64?) -> VideoDetailViewModel {
+        guard let kept = suspended, kept.bvid == bvid, cid == nil || cid == kept.currentPartCID,
+              kept.isPlayingHere, !kept.isLoading, kept.errorMessage == nil else {
+            return VideoDetailViewModel(bvid: bvid, seasonID: seasonID)
+        }
+        return kept
+    }
+
+    /// 播放器里正是这一页的视频。
+    private var isPlayingHere: Bool {
+        currentPartCID != nil && vlcController.bvid == bvid && vlcController.cid == currentPartCID
+    }
+
+    func pageDidAppear() {
+        isPageVisible = true
+        isResumed = Self.suspended === self
+        Self.suspended = nil
+        suspendedObservation = nil
+        guard isResumed else { return }
+        // 离开期间可能点开过别的视频又退了回来，播放器上的回调和提示要重新接上。
+        attachToPlayer()
+        hasAdvancedForCurrentEpisode = false
+        refreshNextTitle()
+        let page = detail?.pages.first { $0.cid == currentPartCID }
+        if let aspect = page?.dimension?.aspect, vlcController.videoAspect != aspect { vlcController.videoAspect = aspect }
+    }
+
+    func pageDidDisappear() {
+        isPageVisible = false
+        // 还在缓冲也先留着，回来时再看有没有加载完。
+        guard isPlayingHere else { return }
+        Self.suspended = self
+        suspendedObservation = vlcController.$bvid.combineLatest(vlcController.$cid).sink { [weak self] bvid, cid in
+            guard let self, bvid != self.bvid || cid != self.currentPartCID, Self.suspended === self else { return }
+            Self.suspended = nil
+            if VideoSidePaneCenter.shared.model === self { VideoSidePaneCenter.shared.model = nil }
+        }
+    }
+
+    func loadCreator(isLoggedIn: Bool, userID: Int64?) async {
+        guard let owner = detail?.owner else { return }
+        let needsRelation = isLoggedIn && userID != owner.mid
+        if let creator, creator.mid == owner.mid, !isLoadingCreator {
+            // 离开期间可能在别处关注 / 取关过。
+            if needsRelation { await creator.loadRelation() }
+            return
+        }
+        let user = UserViewModel(mid: owner.mid)
+        user.knownName = owner.name
+        creator = user
+        async let follower: Void = user.loadFollowerCount()
+        async let videos: Void = user.loadVideos(reset: true)
+        async let relation: Void = needsRelation ? user.loadRelation() : ()
+        _ = await (follower, videos, relation)
+        if !Task.isCancelled { isLoadingCreator = false }
+    }
+
+    private func attachToPlayer() {
         vlcController.qualityChangeHandler = { [weak self] quality in
             guard let self else { return }
             Task { await self.changeQuality(quality) }
@@ -87,13 +174,6 @@ final class VideoDetailViewModel: ObservableObject {
         }
         vlcController.upNextAcceptHandler = { [weak self] in self?.acceptUpNext() }
         vlcController.upNextCancelHandler = { [weak self] in self?.cancelUpNext() }
-        playbackTimeObservation = vlcController.clock.$timeSeconds
-            .sink { [weak self] time in
-                Task { @MainActor [weak self] in
-                    self?.loadDanmakuIfNeeded(at: time)
-                    self?.updateUpNext(at: time)
-                }
-            }
     }
 
     /// 播放自然结束。
@@ -311,8 +391,8 @@ final class VideoDetailViewModel: ObservableObject {
             // 分P 就找不到「下一P」而落到相关推荐），定下 P 之后必须按它重算一次队列。
             applyPlaylist(detail)
             if vlcController.bvid == bvid, vlcController.cid == target.cid, vlcController.hasMedia {
-                // Returning from the mini player recreates this view model, but
-                // playback belongs to the shared session and must not reload.
+                // 正在播的就是它，但原来那一页没留住（例如还没加载完就离开了）：
+                // 只补页面数据，不重新载入播放器。
                 selectedQuality = vlcController.selectedQuality
                 availableQualities = vlcController.qualityOptions
                 isLoading = false
@@ -416,8 +496,13 @@ final class VideoDetailViewModel: ObservableObject {
         loadDanmakuIfNeeded(at: vlcController.timeSeconds)
     }
 
+    /// 弹幕列表和播放时钟都是共用的：播放器里不是这一个视频时，既不加载也不写入。
+    private func isPlaying(cid: Int64) -> Bool {
+        danmakuCID == cid && vlcController.bvid == bvid && vlcController.cid == cid
+    }
+
     private func loadDanmakuIfNeeded(at playbackTime: TimeInterval) {
-        guard let cid = danmakuCID, playbackTime.isFinite else { return }
+        guard let cid = danmakuCID, isPlaying(cid: cid), playbackTime.isFinite else { return }
         let segmentLength = DanmakuService.segmentDuration
         let totalSegments = max(1, Int(ceil(Double(danmakuDuration) / segmentLength)))
         let currentSegment = min(totalSegments, max(1, Int(playbackTime / segmentLength) + 1))
@@ -441,6 +526,7 @@ final class VideoDetailViewModel: ObservableObject {
                 let messages = try await DanmakuService.shared.load(cid: cid, segment: segment)
                 guard let self, self.danmakuCID == cid else { return }
                 self.loadingDanmakuSegments.remove(segment)
+                guard self.isPlaying(cid: cid) else { return }
                 self.loadedDanmakuSegments.insert(segment)
                 self.danmakuRetryAfter.removeValue(forKey: segment)
 
@@ -774,6 +860,4 @@ final class VideoDetailViewModel: ObservableObject {
             throw APIError.server(code: response.code, message: response.message)
         }
     }
-    // Playback belongs to the shared session and continues in the mini player.
-    func stop() {}
 }

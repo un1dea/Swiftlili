@@ -21,6 +21,10 @@ struct EditProfileView: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .trailing)
             content().frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(model.isLoading ? 0 : 1)
+                .overlay {
+                    if model.isLoading { SkeletonBar(radius: 8).frame(maxHeight: .infinity).skeletonShimmer() }
+                }
         }
     }
 
@@ -73,7 +77,6 @@ struct EditProfileView: View {
             }
             .padding(.horizontal, 24)
             .disabled(model.isLoading || model.isSaving)
-            .overlay { if model.isLoading { ProgressView().controlSize(.small) } }
 
             Spacer(minLength: 20)
             Divider()

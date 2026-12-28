@@ -7,10 +7,11 @@ struct FeedScreen: View {
     @ObservedObject var store: DiscoveryViewModel
     /// 顶部留白（上面有悬浮的切换器时用）。
     var topInset: CGFloat = 0
-    var onScrollIntent: ((VideoCollectionScrollIntent) -> Void)?
+    var onScroll: ((VideoCollectionScroll) -> Void)?
     /// 上层要往系统工具栏放按钮时（iPhone Duo 首页的搜索），保留导航栏。
     var showsNavigationBar = false
     var home: VideoCollectionHome?
+    var header: AnyView?
     /// 下拉刷新时顺带刷新的东西。
     var onExtraRefresh: (() async -> Void)?
     @Environment(\.openVideo) private var openVideo
@@ -19,6 +20,7 @@ struct FeedScreen: View {
         VideoCollection(
             videos: store.videos,
             topInset: topInset,
+            header: header,
             footer: footer,
             onNearEnd: { video in Task { await store.loadMoreIfNeeded(current: video) } },
             onSelect: { openVideo($0) },
@@ -27,12 +29,13 @@ struct FeedScreen: View {
                 await onExtraRefresh?()
                 await store.refresh()
             },
-            onScrollIntent: onScrollIntent,
+            onScroll: onScroll,
             home: home
         )
         .ignoresSafeArea()
         .toolbar(showsNavigationBar ? .visible : .hidden, for: .navigationBar)
         .task { await store.loadInitialIfNeeded() }
+        .onSectionChange { if $0 { Task { await store.loadInitialIfNeeded() } } }
     }
 
     private var footer: VideoCollectionFooter {

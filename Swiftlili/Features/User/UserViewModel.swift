@@ -82,17 +82,9 @@ final class UserViewModel: ObservableObject {
     func load() async {
         hasLoaded = true
         isLoading = true; defer { isLoading = false }
-        // 粉丝数单独拉：它走的是另一个接口，而且**实测匿名可用**，
-        // 即使资料接口失败也能显示出来。
-        if let statResponse = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)),
-           statResponse.code == 0 {
-            stat = statResponse.data
-        }
-        // 充电信息单独拉，同样匿名可用；失败就不显示，不打扰用户。
-        if let upowerResponse = try? await APIClient.shared.send(UserUpowerEndpoint(mid: mid)),
-           upowerResponse.code == 0 {
-            upower = upowerResponse.data
-        }
+        errorMessage = nil
+        // 三个接口互不依赖，同时请求。
+        async let extras: Void = loadExtras()
         do {
             let profileItems = try await WBISigner.shared.sign(["mid": String(mid)])
             let profileResponse = try await APIClient.shared.send(UserInfoEndpoint(signedItems: profileItems))
@@ -101,11 +93,27 @@ final class UserViewModel: ObservableObject {
             await loadVideos(reset: true)
             await loadRelation()
         } catch { errorMessage = error.localizedDescription }
+        await extras
+    }
+
+    private func loadExtras() async {
+        async let power = try? APIClient.shared.send(UserUpowerEndpoint(mid: mid))
+        // 粉丝数单独拉：它走的是另一个接口，而且**实测匿名可用**，
+        // 即使资料接口失败也能显示出来。
+        if let statResponse = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)),
+           statResponse.code == 0 {
+            stat = statResponse.data
+        }
+        // 充电信息单独拉，同样匿名可用；失败就不显示，不打扰用户。
+        if let upowerResponse = await power,
+           upowerResponse.code == 0 {
+            upower = upowerResponse.data
+        }
     }
 
     // MARK: - 关注状态
 
-    private func loadRelation() async {
+    func loadRelation() async {
         guard let response = try? await APIClient.shared.send(UserRelationEndpoint(mid: mid)),
               response.code == 0 else { return }
         relation = response.data
@@ -130,6 +138,8 @@ final class UserViewModel: ObservableObject {
                 return
             }
             relationMessage = target ? "已关注" : "已取消关注"
+            // 视频页和主页各有一份：在这边改了，常驻的主页也要跟着变。
+            if let page = Self.cache[mid], page !== self { page.relation = relation }
             // 关注数会变，顺手刷新一下。
             if let statResponse = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)),
                statResponse.code == 0 {

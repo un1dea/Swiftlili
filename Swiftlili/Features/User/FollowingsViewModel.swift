@@ -46,6 +46,11 @@ final class FollowingsViewModel: ObservableObject {
         if let mid, mid != selected { selected = mid }
     }
 
+    /// 从「全部动态」回到按 UP 主浏览。
+    func showUsers() {
+        if showsAll { selected = users.first?.mid }
+    }
+
     /// 进页面时：没数据就拉；放了几分钟再回来就重拉（别处新关注的人能看到）。
     func appear() async {
         if users.isEmpty { await loadMoreIfNeeded() }

@@ -10,10 +10,16 @@ struct CreatorVideosSection: View {
     let width: CGFloat
     @EnvironmentObject private var appState: AppState
 
-    private let spacing: CGFloat = 16
+    /// 首次加载还没结束：先放骨架。
+    var isLoading = false
+    /// 右键菜单操作的结果提示。
+    let onMessage: (String) -> Void
+
+    static let spacing: CGFloat = 16
+    static func columnCount(width: CGFloat) -> Int { max(2, min(4, Int((width + spacing) / 236))) }
 
     var body: some View {
-        let columnCount = max(2, min(4, Int((width + spacing) / 236)))
+        let columnCount = Self.columnCount(width: width)
         // 排满整行，最多三行。
         let others = model.videos.filter { $0.id != currentBVID }
         let count = min(others.count, columnCount * 3)
@@ -29,29 +35,11 @@ struct CreatorVideosSection: View {
                     }
                     .buttonStyle(.plain)
                 }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: columnCount),
-                          alignment: .leading, spacing: 18) {
-                    ForEach(shown) { card($0, width: (width - spacing * CGFloat(columnCount - 1)) / CGFloat(columnCount)) }
-                }
+                CreatorVideosGrid(videos: shown, columns: columnCount, width: width, onMessage: onMessage)
+                    .frame(width: width, height: CreatorVideosGrid.height(shown, columns: columnCount, width: width))
             }
+        } else if isLoading {
+            CreatorVideosSkeleton(width: width).skeletonShimmer().allowsHitTesting(false)
         }
-    }
-
-    private func card(_ video: Video, width: CGFloat) -> some View {
-        Button { appState.openVideo(video.id, cover: video.thumbnailURL.flatMap { URL(string: $0.absoluteString + "@480w_270h_1c.webp") }, aspect: video.aspect) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                CoverImage(url: video.thumbnailURL.flatMap { URL(string: $0.absoluteString + "@480w_270h_1c.webp") },
-                           maximumPixelSize: 480, radius: 8) {
-                    Text(video.duration).frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .frame(width: width, height: width * 9 / 16)
-                Text(video.title).font(.system(size: 13)).lineLimit(2).multilineTextAlignment(.leading)
-                Text("\(video.views) · \(video.published)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(width: width, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(video.title)
     }
 }

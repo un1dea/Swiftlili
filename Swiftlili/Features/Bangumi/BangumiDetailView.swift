@@ -47,7 +47,7 @@ struct BangumiDetailView: View {
         } else if let error = model.errorMessage {
             BangumiErrorView(message: error) { Task { await model.load() } }.frame(maxHeight: .infinity, alignment: .top).padding(.top, 80)
         } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 120)
+            BangumiDetailSkeleton(topInset: topInset).ignoresSafeArea(.container, edges: .top)
         }
     }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 视频简介：正文直接排在页面上，与标题左对齐，不加底框。
-/// 平时最多露出三行，末行淡出，下面是「更多」；行宽有上限，窗口再宽也好读。
+/// 视频简介：正文直接排在页面上，与标题左对齐，占满内容宽度，不加底框。
+/// 平时最多露出两行，「更多」在第二行末尾，文字在它前面淡出；展开后「收起」在最下面。
 struct VideoDescription: View {
     private let text: String
     private let previewLines: Int
@@ -10,7 +10,7 @@ struct VideoDescription: View {
     @State private var previewHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let maxWidth: CGFloat = 680
+    private static let moreWidth: CGFloat = 34
 
     /// 没有内容（或 UP 主只填了 "-"）时返回 nil。
     init?(_ raw: String) {
@@ -21,8 +21,8 @@ struct VideoDescription: View {
             lines.append(line)
         }
         if lines.last?.isEmpty == true { lines.removeLast() }
-        // 第三行正好是空行就只露两行，不留一截空白。
-        previewLines = lines.count > 2 && lines[2].isEmpty ? 2 : 3
+        // 第一段只有短短一行、后面空一行：只露这一行，不留一截空白。
+        previewLines = lines.count > 1 && lines[1].isEmpty && lines[0].count < 30 ? 1 : 2
         text = lines.joined(separator: "\n")
         if text.isEmpty || text == "-" { return nil }
     }
@@ -41,31 +41,33 @@ struct VideoDescription: View {
                 .mask(alignment: .top) {
                     VStack(spacing: 0) {
                         Color.black
-                        LinearGradient(colors: [.black, .black.opacity(isCollapsed ? 0.15 : 1)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: previewHeight / CGFloat(previewLines))
+                        HStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .black.opacity(isCollapsed ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 40)
+                            Color.black.opacity(isCollapsed ? 0 : 1).frame(width: Self.moreWidth)
+                        }
+                        .frame(height: previewHeight / CGFloat(previewLines))
                     }
                 }
                 // 没露出来的文字仍占着下面的位置，收起时不接收点击，免得盖住按钮。
                 .allowsHitTesting(!isCollapsed)
                 .background(measure)
-            if isCollapsible {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { isExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(isExpanded ? "收起" : "更多").font(.system(size: 13, weight: .medium))
-                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    }
-                    .foregroundStyle(.secondary)
-                    .frame(height: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "收起简介" : "展开简介")
-            }
+                .overlay(alignment: .bottomTrailing) { if isCollapsed { toggle("更多") } }
+            if isCollapsible, isExpanded { toggle("收起") }
         }
-        .frame(maxWidth: Self.maxWidth, alignment: .leading)
+    }
+
+    private func toggle(_ title: String) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { isExpanded.toggle() }
+        } label: {
+            Text(title).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                // 点按范围比文字大一圈，排版上不占地方。
+                .padding(8).contentShape(Rectangle()).padding(-8)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "收起简介" : "展开简介")
     }
 
     private var content: some View {

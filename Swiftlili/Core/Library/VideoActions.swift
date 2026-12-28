@@ -46,6 +46,14 @@ enum VideoActions {
         return "已取消收藏"
     }
 
+    static func deleteHistory(key: String) async throws -> String {
+        guard let csrf = csrfToken else { throw Failure("未找到安全凭证，请重新登录后再试") }
+        // 刚看过的那条还在上报时先等它发完，否则删掉又被写回来。
+        await HistoryReports.settle()
+        try validate(try await APIClient.shared.send(DeleteHistoryEndpoint(key: key, csrf: csrf)))
+        return "已删除这条记录"
+    }
+
     static func copyLink(bvid: String) -> String {
         let board = NSPasteboard.general
         board.clearContents()

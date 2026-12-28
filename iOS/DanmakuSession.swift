@@ -90,7 +90,7 @@ final class DanmakuSession: ObservableObject {
         let now = (player?.currentTime().seconds ?? 0).finiteOrZero
         for text in texts {
             liveCounter += 1
-            all.append(DanmakuMessage(id: 8_000_000_000 + liveCounter, time: now + 0.05, text: text, color: 0xFFFFFF,
+            all.append(DanmakuMessage(id: DanmakuMarks.localID(liveCounter), time: now + 0.05, text: text, color: 0xFFFFFF,
                                       mode: 1, pool: 0, weight: 0, attr: 0))
         }
         // 只在很长时才裁剪（裁剪会让画布重置一次）。
@@ -145,7 +145,7 @@ final class DanmakuSession: ObservableObject {
             bvid: bvid, cid: cid, message: message, progressMilliseconds: Int(max(0, time) * 1000), csrf: csrf,
             color: Int(color), mode: mode))
         guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
-        let own = DanmakuMessage(id: response.dmid ?? UInt64(Date().timeIntervalSince1970 * 1_000_000), time: max(0, time),
+        let own = DanmakuMessage(id: response.dmid ?? DanmakuMarks.localID(UInt64(Date().timeIntervalSince1970 * 1_000_000)), time: max(0, time),
                                  text: message, color: color, mode: mode, pool: 0, weight: 0, attr: 1)
         DanmakuMarks.addSent(own, cid: cid)
         merge([own])

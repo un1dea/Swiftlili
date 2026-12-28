@@ -26,7 +26,7 @@ struct SwiftliliCommands: Commands {
         }
         CommandMenu("导航") {
             Button("首页") { go(.home) }.keyboardShortcut("1", modifiers: .command)
-            Button("热门") { go(.popular) }.keyboardShortcut("2", modifiers: .command)
+            Button("榜单") { go(.popular) }.keyboardShortcut("2", modifiers: .command)
             Button("直播") { go(.live) }.keyboardShortcut("3", modifiers: .command)
             Button("关注") { go(.following) }.keyboardShortcut("4", modifiers: .command)
             Divider()

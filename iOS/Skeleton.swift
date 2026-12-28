@@ -63,22 +63,42 @@ struct SkeletonCircle: View {
     var body: some View { Circle().fill(Color.primary.opacity(0.08)).frame(width: size, height: size) }
 }
 
-/// 相关推荐：横向缩略图 + 两行文字。
+/// 一行文字的骨架：占的高度就是这个字体真实一行的高度，灰条居中，换成真实文字时不会上下错位，也跟着系统字号变。
+struct SkeletonLine: View {
+    let font: Font
+    /// nil = 撑满。
+    var width: CGFloat?
+
+    init(_ font: Font, width: CGFloat? = nil) { self.font = font; self.width = width }
+
+    var body: some View {
+        Text("集").font(font).lineLimit(1).hidden()
+            .frame(minWidth: width, maxWidth: width ?? .infinity, alignment: .leading)
+            .overlay {
+                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(0.08)).padding(.vertical, 3)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// 相关推荐：与 `RelatedRow` 一致。
 struct RelatedSkeleton: View {
     var count = 6
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(0..<count, id: \.self) { _ in
                 HStack(alignment: .top, spacing: 10) {
-                    SkeletonBar(width: 150, height: 84, radius: 10)
-                    VStack(alignment: .leading, spacing: 8) {
-                        SkeletonBar(height: 14)
-                        SkeletonBar(width: 110, height: 14)
-                        Spacer(minLength: 0)
-                        SkeletonBar(width: 70, height: 11)
+                    SkeletonBar(width: 150, height: 84, radius: 8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            SkeletonLine(.subheadline)
+                            SkeletonLine(.subheadline, width: 110)
+                        }
+                        SkeletonLine(.caption, width: 80)
+                        SkeletonLine(.caption2, width: 120)
                     }
-                    .frame(height: 84)
                 }
+                .frame(height: 84, alignment: .top)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,24 +108,25 @@ struct RelatedSkeleton: View {
 
 /// 评论列表：头像 + 昵称 + 正文 +（部分）回复框 + 底部操作行。间距与 `CommentRowView` 一一对应，换成真实内容时不跳。
 struct CommentsSkeleton: View {
-    var count = 5
+    var count = 8
     var body: some View {
         VStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
                 HStack(alignment: .top, spacing: 10) {
                     SkeletonCircle(size: 36)
                     VStack(alignment: .leading, spacing: 6) {
-                        SkeletonBar(width: 90, height: 11).frame(height: 16)
-                        SkeletonBar(height: 13).frame(height: 18)
-                        if index % 2 == 0 { SkeletonBar(width: 180, height: 13).frame(height: 18) }
+                        SkeletonLine(.footnote, width: 90)
+                        VStack(alignment: .leading, spacing: 0) {
+                            SkeletonLine(.subheadline)
+                            if index % 2 == 0 { SkeletonLine(.subheadline, width: 180) }
+                        }
                         if index % 3 == 0 { SkeletonBar(height: 62, radius: 10) }
                         HStack(spacing: 16) {
-                            SkeletonBar(width: 70, height: 10)
+                            SkeletonLine(.caption, width: 70)
                             Spacer()
-                            SkeletonBar(width: 40, height: 10)
-                            SkeletonBar(width: 40, height: 10)
+                            SkeletonLine(.caption, width: 40)
+                            SkeletonLine(.caption, width: 34)
                         }
-                        .frame(height: 16)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -118,12 +139,13 @@ struct CommentsSkeleton: View {
 
 /// 关注页窄屏的头像条：圆头像 + 名字，尺寸与 `FollowingHub.stripItem` 一致。
 struct UserStripSkeleton: View {
+    var count = 6
     var body: some View {
         HStack(spacing: 12) {
-            ForEach(0..<6, id: \.self) { _ in
+            ForEach(0..<count, id: \.self) { _ in
                 VStack(spacing: 5) {
                     SkeletonCircle(size: 52).padding(2)
-                    SkeletonBar(width: 40, height: 9).frame(width: 60, height: 13)
+                    SkeletonLine(.caption2, width: 40).frame(width: 60)
                 }
             }
         }
@@ -134,12 +156,13 @@ struct UserStripSkeleton: View {
 
 /// 关注页宽屏的左栏：圆头像 + 名字，尺寸与 `FollowingHub.sidebarRow` 一致。
 struct UserColumnSkeleton: View {
+    var count = 24
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(0..<12, id: \.self) { index in
+            ForEach(0..<count, id: \.self) { index in
                 HStack(spacing: 12) {
                     SkeletonCircle(size: 40)
-                    SkeletonBar(width: index % 2 == 0 ? 110 : 80, height: 13)
+                    SkeletonLine(.body, width: index % 2 == 0 ? 110 : 80)
                 }
                 .frame(height: 56)
             }
@@ -170,11 +193,13 @@ struct DynamicSkeleton: View {
     private var videoRow: some View {
         HStack(alignment: .top, spacing: 12) {
             SkeletonBar(width: isPad ? 224 : 148, height: isPad ? 126 : 83, radius: 8)
-            VStack(alignment: .leading, spacing: 8) {
-                SkeletonBar(height: 13)
-                SkeletonBar(width: 130, height: 13)
-                SkeletonBar(width: 100, height: 10)
-                SkeletonBar(width: 80, height: 10)
+            VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SkeletonLine(isPad ? .headline : .subheadline)
+                    SkeletonLine(isPad ? .headline : .subheadline, width: 130)
+                }
+                SkeletonLine(.caption, width: 110)
+                SkeletonLine(.caption, width: 90)
             }
         }
         .padding(.horizontal, 16)
@@ -185,17 +210,28 @@ struct DynamicSkeleton: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 SkeletonCircle(size: isPad ? 44 : 38)
-                VStack(alignment: .leading, spacing: 7) {
-                    SkeletonBar(width: 100, height: 12)
-                    SkeletonBar(width: 60, height: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    SkeletonLine(.subheadline, width: 100)
+                    SkeletonLine(.caption, width: 60)
                 }
                 Spacer()
             }
-            SkeletonBar(height: 13)
-            SkeletonBar(width: 220, height: 13)
-            SkeletonBar(height: 170, radius: 10)
+            SkeletonLine(isPad ? .body : .subheadline, width: 240)
+            // 视频投稿：iPad 封面在左、标题在右，手机上下排。
+            if isPad {
+                HStack(alignment: .top, spacing: 14) {
+                    SkeletonBar(width: 300, height: 300 * 9 / 16, radius: 10)
+                    postInfo
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.08))
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                    postInfo
+                }
+            }
             HStack(spacing: 24) {
-                ForEach(0..<3, id: \.self) { _ in SkeletonBar(width: 48, height: 12).frame(height: 28) }
+                ForEach(0..<3, id: \.self) { _ in SkeletonLine(.caption, width: 48).frame(height: 28) }
                 Spacer()
             }
             .padding(.top, 2)
@@ -203,38 +239,53 @@ struct DynamicSkeleton: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
     }
+
+    private var postInfo: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // iPad 右侧剩多少宽就用多少：写死宽度会把整行撑出屏幕。
+            SkeletonLine(isPad ? .headline : .subheadline, width: isPad ? nil : 260)
+            SkeletonLine(.caption, width: 130)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
-/// 用户搜索结果：头像 + 昵称 + 简介。
+/// UP 主搜索结果：卡片，与 `SearchUserCard` 一致；宽屏同样分栏。
 struct UserRowsSkeleton: View {
-    var count = 6
+    var count = 24
     var body: some View {
-        VStack(spacing: 18) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
             ForEach(0..<count, id: \.self) { _ in
                 HStack(spacing: 12) {
                     SkeletonCircle(size: 52)
-                    VStack(alignment: .leading, spacing: 8) {
-                        SkeletonBar(width: 120, height: 13)
-                        SkeletonBar(width: 200, height: 11)
+                    VStack(alignment: .leading, spacing: 4) {
+                        SkeletonLine(.headline, width: 120)
+                        SkeletonLine(.caption, width: 100)
+                        SkeletonLine(.caption, width: 190)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .skeleton()
     }
 }
 
-/// 个人中心：头像 + 昵称。
-struct ProfileSkeleton: View {
+/// 「我的关注」「我的粉丝」的一行。
+struct MemberRowSkeleton: View {
     var body: some View {
-        VStack(spacing: 14) {
-            SkeletonCircle(size: 72)
-            SkeletonBar(width: 120, height: 16)
-            SkeletonBar(width: 180, height: 11)
+        HStack(spacing: 12) {
+            SkeletonCircle(size: 48)
+            VStack(alignment: .leading, spacing: 3) {
+                SkeletonLine(.body, width: 110)
+                SkeletonLine(.caption, width: 170)
+            }
+            Spacer(minLength: 0)
+            SkeletonBar(width: 60, height: 30, radius: 15)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .skeleton()
     }
 }
@@ -318,10 +369,11 @@ final class SkeletonCardCell: UICollectionViewCell {
         let w = contentView.bounds.width
         let coverH = w * MobileCoverAspect.current.heightRatio      // 跟随设置里的封面比例
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
-        var y = coverH + 12
-        line1.frame = CGRect(x: 1, y: y, width: w - 2, height: 14); y += 20
-        line2.frame = CGRect(x: 1, y: y, width: (w - 2) * 0.62, height: 14); y += 24
-        byline.frame = CGRect(x: 1, y: y, width: (w - 2) * 0.4, height: 11)
+        // 灰条居中在真实文字的那一行上。
+        for (bar, line) in zip([line1, line2, byline], VideoCardCell.textLines) {
+            let height = (line.height * 0.72).rounded()
+            bar.frame = CGRect(x: 1, y: coverH + line.midY - height / 2, width: (w - 2) * line.width, height: height)
+        }
     }
 }
 

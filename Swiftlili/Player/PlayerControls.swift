@@ -165,7 +165,7 @@ struct PlayerControls: View {
         Button { controller.danmakuEnabled.toggle() } label: {
             ZStack {
                 Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 17, height: 17)
+                    .frame(width: 16, height: 16)
                     .opacity(controller.danmakuEnabled ? 1 : 0.55)
                 if !controller.danmakuEnabled {
                     Capsule().frame(width: 1.5, height: 19).rotationEffect(.degrees(45))
@@ -181,7 +181,12 @@ struct PlayerControls: View {
             danmakuSettingsButton
             if !controller.isLive {
                 if compact {
-                    iconButton("square.and.pencil", help: "发弹幕") { composing = true }
+                    Button { composing = true } label: {
+                        sendIcon.frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .help("发弹幕")
+                    .accessibilityLabel("发弹幕")
+                    .sampledGlass()
                 } else {
                     sendField(maxWidth: 260).padding(.leading, 4)
                 }
@@ -193,8 +198,8 @@ struct PlayerControls: View {
     private var danmakuSettingsButton: some View {
         Button { isShowingDanmakuSettings.toggle() } label: {
             ZStack(alignment: .bottomTrailing) {
-                Text("弹").font(.system(size: 14, weight: .semibold)).padding(.trailing, 4).padding(.bottom, 2)
-                Image(systemName: "gearshape.fill").font(.system(size: 8, weight: .bold))
+                Text("弹").font(.system(size: 12, weight: .semibold)).padding(.trailing, 3.5).padding(.bottom, 1)
+                Image(systemName: "gearshape.fill").font(.system(size: 7, weight: .bold))
             }
             .frame(width: 28, height: 28).contentShape(Rectangle())
         }
@@ -204,19 +209,26 @@ struct PlayerControls: View {
         .sampledGlass()
     }
 
+    /// 发弹幕：弹幕横线 + 铅笔。图形约占画框的 3/4，18pt 时与这一排 12pt 的系统图标看起来一样大。
+    private var sendIcon: some View {
+        Image("IconDanmakuSend").renderingMode(.template).resizable().scaledToFit()
+            .frame(width: 18, height: 18)
+    }
+
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
     private func sendField(maxWidth: CGFloat) -> some View {
         let canType = controller.canSendDanmaku && appState.user != nil
-        let placeholder = controller.canSendDanmaku ? (appState.user == nil ? "登录后发弹幕" : "发个弹幕…") : "暂不可发送"
+        // 从长到短，取放得下的第一个。
+        let placeholders = controller.canSendDanmaku
+            ? (appState.user == nil ? ["登录后发弹幕", "需登录"] : ["发个弹幕…", "发弹幕"])
+            : ["暂不可发送", "不可发送"]
         return HStack(spacing: 6) {
-            Image(systemName: "text.bubble")
-                .font(.system(size: 12, weight: .medium))
+            sendIcon
                 .foregroundStyle(fieldFocused ? Color.glassPrimary : Color.glassSecondary)
             // 占位符自己画：系统占位符在画面上发灰、对比不够，且颜色改不了。
             ZStack(alignment: .leading) {
                 if draft.isEmpty, !fieldHasText {
-                    Text(placeholder)
-                        .font(.system(size: 12))
+                    FittingPlaceholder(options: placeholders)
                         .foregroundStyle(Color.glassSecondary.opacity(canType ? 1 : 0.6))
                         .allowsHitTesting(false)
                 }
@@ -812,5 +824,26 @@ private struct ClickOutsideMonitor: NSViewRepresentable {
             }
             return view.subviews.contains { isOnPicture(location, in: $0) }
         }
+    }
+}
+
+/// 单行占位符：按现有宽度取第一个放得下的文案，都放不下就不显示。（`ViewThatFits` 要 macOS 13。）
+private struct FittingPlaceholder: View {
+    let options: [String]
+    private static let fontSize: CGFloat = 12
+
+    var body: some View {
+        GeometryReader { geo in
+            if let text = options.first(where: { Self.width($0) <= geo.size.width }) {
+                Text(text)
+                    .font(.system(size: Self.fontSize))
+                    .lineLimit(1).fixedSize()
+                    .frame(maxHeight: .infinity, alignment: .center)
+            }
+        }
+    }
+
+    private static func width(_ text: String) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)]).width)
     }
 }

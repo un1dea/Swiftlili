@@ -11,7 +11,6 @@ struct LiveView: View {
         ZStack {
             VideoGrid(
                 videos: model.rooms.map(Self.card(for:)),
-                header: AnyView(areaPicker),
                 onOpen: { video in
                     if let id = Self.roomID(of: video) { AppState.shared.openLiveRoom(id) }
                 },
@@ -33,7 +32,7 @@ struct LiveView: View {
             .ignoresSafeArea(.container, edges: .top)
             GridStatus(
                 isEmpty: model.rooms.isEmpty, isLoading: model.isLoading, errorMessage: model.errorMessage,
-                emptySymbol: "dot.radiowaves.left.and.right", emptyText: "这个分区现在没有直播", headerInset: 44,
+                emptySymbol: "dot.radiowaves.left.and.right", emptyText: "这个分区现在没有直播",
                 retry: { Task { await model.loadMore() } }
             )
         }
@@ -60,23 +59,5 @@ struct LiveView: View {
 
     private static func roomID(of video: Video) -> Int64? {
         video.id.hasPrefix("live-") ? Int64(video.id.dropFirst(5)) : nil
-    }
-
-    // MARK: 分区
-
-    private func select(_ area: LiveParentArea) {
-        Task { await model.select(area) }
-    }
-
-    /// 一级分区切换。窗口太窄放不下时横向滚动。
-    private var areaPicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            FullWidthSegmented(options: LiveParentArea.all.map { ($0.title, $0) },
-                               selection: Binding(get: { model.area }, set: { select($0) }),
-                               fitsContent: true)
-                .padding(.horizontal, VideoGridMetrics.horizontalInset)
-                .padding(.top, 6)
-        }
-        .frame(height: 44)
     }
 }

@@ -85,7 +85,8 @@ private struct PointingCursorView: NSViewRepresentable {
         private func reportCurrentPointerState() {
             guard onHoverChange != nil, let window else { return }
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            report(bounds.contains(point) && visibleRect.contains(point))
+            report(bounds.contains(point) && visibleRect.contains(point)
+                   && !isPointerCovered(window.mouseLocationOutsideOfEventStream))
         }
 
         /// 「离开」的宽限窗口。
@@ -110,8 +111,18 @@ private struct PointingCursorView: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             installTrackingAreaIfNeeded()
+            if onHoverChange != nil { observeScrolling(#selector(pageScrolled)) }
             // 等这一轮布局完成、视图有了真实的 frame 再判断。
             DispatchQueue.main.async { [weak self] in self?.reportCurrentPointerState() }
+        }
+
+        /// 滚动时指针没动，系统不保证补发进入 / 离开，按指针实际位置重算。
+        @objc private func pageScrolled() {
+            let inside = isUnderPointer
+            guard inside != (lastReportedInside ?? false) else { return }
+            if inside { Self.lastEnterAt = Date() }
+            updateCursor(inside)
+            report(inside)
         }
 
         /// 跟踪区**只安装一次**（`.inVisibleRect` 会自动跟随视图尺寸，
@@ -126,11 +137,7 @@ private struct PointingCursorView: NSViewRepresentable {
             ))
         }
 
-        override func mouseEntered(with event: NSEvent) {
-            Self.lastEnterAt = Date()
-            updateCursor(true)
-            report(true)
-        }
+        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
 
         /// **关键**：快速移动时只有 `mouseMoved` 跟得上。
         ///
@@ -141,12 +148,18 @@ private struct PointingCursorView: NSViewRepresentable {
         /// `mouseMoved` 在鼠标位于本视图内时高频触发，每次都把光标设成手型，
         /// 因此即便漏掉几次 `mouseEntered` 也能立刻纠正回来。
         override func mouseMoved(with event: NSEvent) {
+            if isPointerCovered(event.locationInWindow) {
+                if lastReportedInside == true { mouseExited(with: event) }
+                return
+            }
             Self.lastEnterAt = Date()
             updateCursor(true)
             report(true)
         }
 
-        override func cursorUpdate(with event: NSEvent) { updateCursor(true) }
+        override func cursorUpdate(with event: NSEvent) {
+            if !isPointerCovered(event.locationInWindow) { updateCursor(true) }
+        }
 
         override func mouseExited(with event: NSEvent) {
             updateCursor(false)

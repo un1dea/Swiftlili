@@ -8,23 +8,25 @@ func makeSearchPage() -> UIViewController {
     let results = SearchResultsViewController()
     let search = UISearchController(searchResultsController: results)
     search.searchResultsUpdater = results
-    search.searchBar.placeholder = "搜索视频、番剧、直播间"
+    search.searchBar.placeholder = "搜索视频、番剧、影视、直播间"
     search.searchBar.scopeButtonTitles = SearchResultsViewController.Scope.allCases.map(\.title)
     search.searchBar.delegate = results
     search.searchBar.showsScopeBar = true
     search.obscuresBackgroundDuringPresentation = false
     results.search = search
-    return UISearchContainerViewController(searchController: search)
+    // 外面要套一层导航控制器（苹果示例同样如此）：直接当标签页时，焦点停在标签上搜索界面是空的。
+    return UINavigationController(rootViewController: UISearchContainerViewController(searchController: search))
 }
 
 @MainActor
 final class SearchResultsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating, UISearchBarDelegate {
     enum Scope: Int, CaseIterable {
-        case video, bangumi, live
+        case video, bangumi, film, live
         var title: String {
             switch self {
             case .video: "视频"
             case .bangumi: "番剧"
+            case .film: "影视"
             case .live: "直播间"
             }
         }
@@ -46,6 +48,8 @@ final class SearchResultsViewController: UIViewController, UICollectionViewDeleg
     private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: Self.videoLayout())
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private let status = StatusView()
+    /// 结果只有一两个时都靠左，从中间的分类条按下键正下方没有东西，焦点下不来；这条引导把它接到结果上。
+    private let resultsGuide = UIFocusGuide()
 
     private static let historyKey = "tv.search.history"
     private var history: [String] { UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? [] }
@@ -71,16 +75,24 @@ final class SearchResultsViewController: UIViewController, UICollectionViewDeleg
                 ? view.dequeueConfiguredReusableCell(using: video, for: index, item: id)
                 : view.dequeueConfiguredReusableCell(using: poster, for: index, item: id)
         }
+        view.addLayoutGuide(resultsGuide)
+        resultsGuide.preferredFocusEnvironments = [collection]
+        NSLayoutConstraint.activate([
+            resultsGuide.topAnchor.constraint(equalTo: view.topAnchor),
+            resultsGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            resultsGuide.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            resultsGuide.heightAnchor.constraint(equalToConstant: 2),
+        ])
         status.install(in: view) { [weak self] in self?.restart() }
         showHint()
         updateSuggestions([], icon: "clock")
         #if DEBUG
-        // 模拟器的屏幕键盘没法脚本打字：`-debugSearch 关键词 [bangumi]` 直接填进去。
+        // 模拟器的屏幕键盘没法脚本打字：`-debugSearch 关键词 [bangumi|film|live]` 直接填进去。
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-debugSearch"), args.indices.contains(i + 1) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, let search else { return }
-                if let scope = args.contains("bangumi") ? Scope.bangumi : args.contains("live") ? .live : nil {
+                if let scope = args.contains("bangumi") ? Scope.bangumi : args.contains("film") ? .film : args.contains("live") ? .live : nil {
                     search.searchBar.selectedScopeButtonIndex = scope.rawValue
                     searchBar(search.searchBar, selectedScopeButtonIndexDidChange: scope.rawValue)
                 }
@@ -89,6 +101,12 @@ final class SearchResultsViewController: UIViewController, UICollectionViewDeleg
             }
         }
         #endif
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        // 焦点在结果里时撤掉，否则往上回分类条会又被引回来。
+        resultsGuide.isEnabled = context.nextFocusedView?.isDescendant(of: collection) != true
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -149,7 +167,7 @@ final class SearchResultsViewController: UIViewController, UICollectionViewDeleg
     func searchBar(_ searchBar: UISearchBar, selectedScopeButtonIndexDidChange selectedScope: Int) {
         guard let next = Scope(rawValue: selectedScope), next != scope else { return }
         scope = next
-        collection.setCollectionViewLayout(next == .bangumi ? PosterGrid.layout() : Self.videoLayout(), animated: false)
+        collection.setCollectionViewLayout(next == .bangumi || next == .film ? PosterGrid.layout() : Self.videoLayout(), animated: false)
         if query.isEmpty { showHint() } else { restart() }
     }
 
@@ -189,9 +207,10 @@ final class SearchResultsViewController: UIViewController, UICollectionViewDeleg
                 for video in data.videos.map(Video.init) where videos[video.id] == nil {
                     videos[video.id] = video; order.append(video.id); fresh += 1
                 }
-            case .bangumi:
+            case .bangumi, .film:
+                // 影视（电影、电视剧、纪录片等）和番剧是同一套条目，只是搜索类型不同。
                 let signed = try await WBISigner.shared.sign([
-                    "search_type": "media_bangumi", "keyword": keyword, "page": String(page + 1),
+                    "search_type": scope == .film ? "media_ft" : "media_bangumi", "keyword": keyword, "page": String(page + 1),
                     "platform": "pc", "highlight": "1", "web_location": "1430654",
                 ])
                 let response = try await APIClient.shared.send(BangumiSearchEndpoint(signedItems: signed))

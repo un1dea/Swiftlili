@@ -85,7 +85,7 @@ final class PlaybackController: NSObject, ObservableObject {
         if list.count > 3000 { list.removeFirst(list.count - 1500) }
         for text in texts {
             liveDanmakuSeq += 1
-            list.append(DanmakuMessage(id: liveDanmakuSeq, time: now, text: text, color: 0xFFFFFF,
+            list.append(DanmakuMessage(id: DanmakuMarks.localID(liveDanmakuSeq), time: now, text: text, color: 0xFFFFFF,
                                        mode: 1, pool: 0, weight: 10, attr: 0))
         }
         danmakuMessages = list
@@ -195,6 +195,12 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 播放器的画布贴在同一个人尺寸上。
     let videoSurface: VideoSurface
     private weak var activeVideoHost: VideoHostView?
+    private var activeVideoRole: VideoHostRole?
+    /// 进出小窗时画面的飞行动画。
+    let flight = VideoFlight()
+    /// 当前（或刚离开的）视频页 / 直播间是哪一条，格式同 `bvid`。
+    /// 和播放器里的不是同一条时，画面不该飞过去。
+    var pageMediaID: String?
     private var videoHostGeneration = 0
     private weak var fullscreenWindow: NSWindow?
     private var videoFullscreenChangedWindowMode = false
@@ -583,7 +589,7 @@ final class PlaybackController: NSObject, ObservableObject {
         }
 
         let own = DanmakuMessage(
-            id: response.dmid ?? UInt64(Date().timeIntervalSince1970 * 1_000_000),
+            id: response.dmid ?? DanmakuMarks.localID(UInt64(Date().timeIntervalSince1970 * 1_000_000)),
             time: playbackTime,
             text: message,
             color: 0xFFFFFF,
@@ -710,6 +716,7 @@ final class PlaybackController: NSObject, ObservableObject {
     func releaseVideoHost(_ host: VideoHostView) {
         liveVideoHosts.removeObject(forKey: host)
         guard activeVideoHost === host || videoSurface.superview === host else { return }
+        if flight.target === host { flight.cancel() }
         let candidates = (liveVideoHosts.keyEnumerator().allObjects as? [VideoHostView]) ?? []
         for other in candidates where other.window != nil && other.superview != nil {
             let raw = liveVideoHosts.object(forKey: other)?.intValue ?? 0
@@ -724,20 +731,44 @@ final class PlaybackController: NSObject, ObservableObject {
     @discardableResult
     func mountVideoSurface(in host: VideoHostView, role: VideoHostRole) -> Int {
         liveVideoHosts.setObject(NSNumber(value: role.rawValue), forKey: host)
-        if activeVideoHost === host, videoSurface.superview === host {
+        if activeVideoHost === host, videoSurface.superview === host || flight.target === host {
             return videoHostGeneration
         }
+        let flies = willFly(to: role)
         videoHostGeneration += 1
         let generation = videoHostGeneration
         activeVideoHost = host
         PlayerLog.write("[画布] 挂载到新宿主 gen=\(generation) role=\(role) 宿主frame=\(Int(host.frame.width))x\(Int(host.frame.height)) 之前挂在窗口=\(videoSurface.window != nil)")
+        activeVideoRole = role
+        if flies, flight.begin(videoSurface, to: host, aspect: videoPictureAspect, completion: { [weak self, weak host] in
+            guard let self, let host, self.activeVideoHost === host else { return }
+            self.videoSurface.removeFromSuperview()
+            host.install(self.videoSurface)
+        }) { return generation }
+        flight.cancel()
         videoSurface.removeFromSuperview()
         host.install(videoSurface)
+        // 已经按「会飞」藏起来的控件要放出来。
+        flight.phase.send(.idle)
         return generation
     }
 
+    private var videoPictureAspect: CGFloat {
+        let size = Self.core.videoSize
+        return size.width > 0 && size.height > 0 ? size.width / size.height : 0
+    }
+
+    /// 画面挂到这个角色时要不要飞过去：只在视频页 / 直播间和小窗之间，而且播的就是这一页的内容。
+    func willFly(to role: VideoHostRole) -> Bool {
+        guard let from = activeVideoRole, (from == .detail && role == .mini) || (from == .mini && role == .detail) else { return false }
+        return hasStartedPlayback && !isVideoFullscreen && !isPiPActive && videoPictureAspect > 0
+            && bvid != nil && bvid == pageMediaID && videoSurface.window?.isVisible == true
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     func ownsVideoHost(_ host: VideoHostView, generation: Int) -> Bool {
-        videoHostGeneration == generation && activeVideoHost === host && videoSurface.superview === host
+        videoHostGeneration == generation && activeVideoHost === host
+            && (videoSurface.superview === host || flight.target === host)
     }
 
     func shouldActivateVideoHost(role: VideoHostRole) -> Bool {

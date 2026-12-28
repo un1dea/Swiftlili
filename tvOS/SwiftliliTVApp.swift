@@ -27,9 +27,9 @@ private struct RootTabs: UIViewControllerRepresentable {
         ]
         let tabs = UITabBarController()
         tabs.viewControllers = pages.map { title, page in
-            // 搜索按系统惯例用放大镜图标。
+            // 搜索按系统惯例用放大镜图标。系统给的默认尺寸比旁边的文字小一圈，按标签文字的大小给。
             page.tabBarItem = title == "搜索"
-                ? UITabBarItem(title: nil, image: UIImage(systemName: "magnifyingglass"), selectedImage: nil)
+                ? UITabBarItem(title: nil, image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .semibold)), selectedImage: nil)
                 : UITabBarItem(title: title, image: nil, selectedImage: nil)
             if title == "搜索" { page.tabBarItem.accessibilityLabel = title }
             return page

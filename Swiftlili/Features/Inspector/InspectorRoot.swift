@@ -10,16 +10,14 @@ struct InspectorRoot: View {
 
     var body: some View {
         Group {
-            switch appState.selection {
-            case .video:
-                if let model = center.model {
-                    VideoInspector(model: model)
-                } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            case .liveRoom:
+            if appState.selection == .liveRoom {
                 LiveInspector()
-            default:
+            } else if let model = center.model {
+                // 视频在小窗里播时也留着（此时右侧栏是收起的）：回来不用重建评论，滚动位置也还在。
+                VideoInspector(model: model)
+            } else if appState.selection == .video {
+                CommentsSkeleton().padding(.top, 44)
+            } else {
                 Color.clear
             }
         }
@@ -110,9 +108,8 @@ private struct VideoInspector: View {
 
     @ViewBuilder private var comments: some View {
         if let detail = model.detail {
-            GeometryReader { proxy in
-                CommentsView(subject: .video(aid: detail.aid), paneWidth: proxy.size.width, embeddedInCard: false)
-            }
+            CommentsView(subject: .video(aid: detail.aid), model: model.comments, ownerMID: detail.owner.mid)
+                .id(detail.aid)
         } else if model.errorMessage != nil {
             // 视频没打开，不会再有评论，别一直停在骨架屏。
             Text("视频无法打开，暂无评论").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -131,6 +128,7 @@ private struct VideoInspector: View {
                 errorMessage: model.relatedVideosFailed ? "相关推荐加载失败" : nil,
                 emptySymbol: "rectangle.stack",
                 emptyText: "暂无相关推荐",
+                skeleton: .rows,
                 retry: { Task { await model.loadRelatedVideos() } }
             )
         }

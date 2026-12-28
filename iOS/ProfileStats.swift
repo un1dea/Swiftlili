@@ -5,6 +5,7 @@ import SwiftliliKit
 struct ProfileStatsRow: View {
     let stat: NavStatPayload?
     let nav: CurrentUserPayload?
+    var isLoading = false
     let following: () -> Void
     let fans: () -> Void
     let dynamics: () -> Void
@@ -24,7 +25,8 @@ struct ProfileStatsRow: View {
 
     @ViewBuilder private func cell(_ value: String, _ title: String, action: (() -> Void)?) -> some View {
         let label = VStack(spacing: 2) {
-            Text(value).font(.headline.monospacedDigit()).foregroundStyle(Color.primary)
+            if isLoading, value == "—" { SkeletonLine(.headline, width: 30).skeleton() }
+            else { Text(value).font(.headline.monospacedDigit()).foregroundStyle(Color.primary) }
             Text(title).font(.caption2).foregroundStyle(.secondary)
         }
         .lineLimit(1).minimumScaleFactor(0.7)

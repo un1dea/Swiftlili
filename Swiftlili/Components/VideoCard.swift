@@ -3,6 +3,7 @@ import SwiftUI
 
 enum VideoCardLibraryContext: Equatable {
     case standard
+    case history
     case watchLater
     case favorites(folderID: Int64)
 }

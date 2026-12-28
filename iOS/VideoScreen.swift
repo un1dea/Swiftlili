@@ -415,7 +415,7 @@ final class VideoPageModel: ObservableObject {
             withTransaction(t) { isFullscreen = fullscreen }
         }
         FullscreenCoordinator.shared.isFullscreen = fullscreen
-        StatusBarStyleCenter.shared.setHidden(fullscreen)
+        StatusBarStyleCenter.shared.setFullscreen(fullscreen)
         // 竖屏视频手动全屏：只放大画面、不转屏。
         if fullscreen { if !isPortraitVideo { OrientationRequest.landscape() } } else { OrientationRequest.portrait() }
     }
@@ -633,8 +633,11 @@ struct VideoScreen: View {
 
     /// iPad 横屏：像 Mac 一样，推荐 / 评论放在右侧栏；其余（iPhone、iPad 竖屏）放在播放器下方。
     /// 按**可用尺寸**决定（layout.md：依据可用空间，而不是设备或方向）：够宽够高才放右栏，
-    /// 否则右栏会把画面挤得很窄。iPad 横屏时视频页会收起侧栏，腾出整块窗口宽度。
+    /// 否则右栏会把画面挤得很窄。iPad 右侧的标签栏不算在内。
     private static let sidePaneMinWidth: CGFloat = 900
+    private static let columnMaxWidth: CGFloat = 820
+    /// iPad：列表铺到屏幕右边缘（滚动条贴边），只有内容让开标签栏。Duo 由外层整体让开。
+    private var listTrailing: CGFloat { UIDevice.current.userInterfaceIdiom == .pad ? safeRight : 0 }
 
     @State private var safeTop: CGFloat = 0
     /// 竖排时切换器已滚到画面下方：向下的微光会染在它和列表上，收掉。
@@ -658,19 +661,21 @@ struct VideoScreen: View {
         GeometryReader { geo in
             let full = model.isFullscreen
             let W = geo.size.width, H = geo.size.height
-            let side = min(W, H) >= 600 && W >= Self.sidePaneMinWidth
             // iPhone Duo 展开：左右对半分，分界正好落在折痕上。
             let duo = UIDevice.current.userInterfaceIdiom == .phone
-            let paneW = side ? (duo ? W / 2 : min(420, max(340, W * 0.32))) : 0
+            let usable = duo ? W : W - safeRight
+            let side = min(W, H) >= 600 && usable >= Self.sidePaneMinWidth
+            let paneW = side ? (duo ? W / 2 : min(420, max(340, usable * 0.32)) + safeRight) : 0
             // Duo：视频画面直接顶到上沿和右沿（听视频除外）。
             let bleed = SafeInsets.hasSideStatusBar && !model.isAudioOnly
             let top = full || bleed ? 0 : safeTop
             let right = full ? 0 : safeRight
-            let pw = full ? W : (side ? W - paneW : (bleed ? W : W - right))
+            // iPad 竖着：画面在右侧竖栏上方就铺满宽度，会碰到才让开。
+            let clearsBar = !duo && safeTop + (model.isAudioOnly ? min(600, H * 0.6) : W / max(model.aspectRatio, 0.1)) <= H - PadTabBar.columnHeight
+            let pw = full ? W : (side ? W - paneW : (bleed || clearsBar ? W : W - right))
             // 听视频：唱机要放下机身和按键，手机上比方形略高（iPad 限制一个上限，免得把下面的内容挤没）。
             let audioSide = !DeviceLayout.isSmallPhone ? min(pw, min(600, H * 0.6)) : min(pw * 1.14, H * 0.56)
             let ph = full ? H : (model.isAudioOnly ? audioSide : pw / max(model.aspectRatio, 0.1))
-            let phoneTabBar: CGFloat = UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0
             let belowH = max(0, H - top - ph)
 
             ZStack(alignment: .topLeading) {
@@ -694,7 +699,7 @@ struct VideoScreen: View {
                         // Duo 的状态栏在右侧，右栏顶部不留安全区；iPad 只让切换器让开状态栏，毛玻璃一直顶到屏幕顶。
                         (model.seasonID != nil ? AnyView(commentsOnly(bottomInset: safeBottom).padding(.top, duo ? 0 : safeTop))
                                                : AnyView(pagedTabs(topInset: duo ? 0 : safeTop)))
-                        .padding(.trailing, right)
+                        .padding(.trailing, duo ? right : 0)
                         // 内容（番剧的评论列表）自身高度可能超过 H：不钉住顶部的话会被居中、上下各溢出一截，标题和首条评论就顶出屏幕。
                         .frame(width: paneW, height: H, alignment: .top)
                         .clipped()
@@ -703,7 +708,7 @@ struct VideoScreen: View {
                     } else {
                         Group {
                             if model.seasonID != nil {
-                                commentsOnly(bottomInset: (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom,
+                                commentsOnly(bottomInset: SafeInsets.bottomBar + safeBottom,
                                              header: AnyView(infoBlock
                                                  .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
                                                  .frame(maxWidth: .infinity, alignment: .leading)))
@@ -711,8 +716,7 @@ struct VideoScreen: View {
                                 stickyPagedTabs
                             }
                         }
-                            .frame(maxWidth: 820)
-                            .frame(width: W - right, height: belowH)
+                            .frame(width: duo ? W - right : W, height: belowH)
                             .offset(y: top + ph)
                     }
                 }
@@ -753,7 +757,8 @@ struct VideoScreen: View {
             .onChange(of: geo.size) { _ in refreshInsets(); model.matchInterfaceShape() }
             .onChange(of: min(geo.size.width, geo.size.height) >= 600) { _ in model.screenSizeChanged() }
             // 右栏是浅色底：Duo 的状态栏落在它上面，不能再用浅色状态栏文字。
-            .background { if !side || full { LightStatusBar() } }
+            // 一直放着、只改颜色：按条件插入的话要等布局动画结束才移除，状态栏淡入时会是白字落在白底上。
+            .background(LightStatusBar(light: !side || full))
             // 旋转时尺寸先变、安全区后变：安全区一变就重读，否则沿用旧值会错位。
             .background(SafeAreaObserver { refreshInsets() })
         }
@@ -788,21 +793,8 @@ struct VideoScreen: View {
                     .background { LightStatusBar() }
             }
         }
-        .duoSystemBack($sideBar, enabled: !model.isFullscreen && laptopFold == nil) { model.stop(); dismiss() }
-        // Duo 右侧竖栏：播放 / 暂停和全屏也放一份，画面里的控件照常保留。
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if sideBar, !model.isFullscreen, laptopFold == nil, let playback = model.playback {
-                    SideBarPlayButton(playback: playback)
-                    if !model.isAudioOnly {
-                        Button { playback.isFullscreen = true } label: {
-                            Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
-                        }
-                        .tint(.primary)
-                    }
-                }
-            }
-        }
+        .sideControls($sideBar, isFullscreen: model.isFullscreen, isFolded: laptopFold != nil, playback: model.playback,
+                      canFullscreen: !model.isAudioOnly) { model.stop(); dismiss() }
         .task { await model.load() }
         #if DEBUG
         .onAppear {
@@ -813,13 +805,14 @@ struct VideoScreen: View {
         }
         #endif
         .sheet(isPresented: $showsAllEpisodes) {
-            BangumiEpisodeSheet(episodes: model.episodes, currentBVID: model.bvid) { ep in
+            EpisodeSheet(items: episodeItems, currentID: currentEpisodeID) { item in
                 showsAllEpisodes = false
-                Task { await model.switchEpisode(ep) }
+                selectEpisode(item)
             }
         }
         .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
+        .onSectionChange { if $0 { model.resume() } else { model.pause() } }
     }
 
     private var infoBlock: some View {
@@ -833,8 +826,12 @@ struct VideoScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             authorBlock
             if !failedToOpen { actionBar }
-            if !model.episodes.isEmpty { bangumiEpisodes }
-            else if let detail = model.detail, detail.pages.count > 1 { pages(detail) }
+            let items = episodeItems
+            if !items.isEmpty {
+                EpisodeStrip(items: items, currentID: currentEpisodeID, onShowAll: { showsAllEpisodes = true }, onSelect: selectEpisode)
+            } else if model.seasonID != nil, isPending {
+                EpisodeStripSkeleton()
+            }
         }
     }
 
@@ -865,7 +862,6 @@ struct VideoScreen: View {
             .frame(maxWidth: .infinity)
 
             actionItem(
-                icon: "",
                 asset: model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
                 ring: tripleProgress,
                 ringDone: tripleDone,
@@ -880,7 +876,7 @@ struct VideoScreen: View {
             }
 
             actionItem(
-                icon: model.isFavorited ? "star.fill" : "star",
+                asset: model.isFavorited ? "IconActionFavoriteFill" : "IconActionFavorite",
                 ring: tripleProgress,
                 ringDone: tripleDone,
                 label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
@@ -898,9 +894,7 @@ struct VideoScreen: View {
                 message: Text(model.bangumiTitle ?? model.detail?.title ?? video.title)
             ) {
                 VStack(spacing: 2) {
-                    Image(systemName: "arrowshape.turn.up.right")
-                        .font(.system(size: 19, weight: .medium))
-                        .frame(height: TripleRing.size)
+                    ActionIcon(name: "IconActionShare")
                     Text(model.shareCount > 0 ? Formatters.count(model.shareCount) : "转发")
                         .font(.caption2.monospacedDigit())
                         .lineLimit(1)
@@ -925,13 +919,13 @@ struct VideoScreen: View {
         .disabled(model.detail == nil)
     }
 
-    private func actionItem(icon: String, asset: String? = nil, ring: CGFloat = 0, ringDone: Bool = false, label: String, active: Bool,
+    private func actionItem(icon: String = "", asset: String? = nil, ring: CGFloat = 0, ringDone: Bool = false, label: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Group {
                     if let asset {
-                        Image(asset).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
+                        ActionIcon(name: asset)
                     } else {
                         Image(systemName: icon).font(.system(size: 19, weight: .medium))
                     }
@@ -1004,7 +998,8 @@ struct VideoScreen: View {
 
     private func commentsList(contentTop: CGFloat = 0, bottomInset: CGFloat, header: AnyView? = nil) -> some View {
         CommentsList(model: model.comments, subject: model.detail.map { .video(aid: $0.aid) }, currentUserID: session.user?.id,
-                     isUnavailable: failedToOpen, header: header, contentTop: contentTop, bottomInset: bottomInset)
+                     isUnavailable: failedToOpen, header: header, contentTop: contentTop, bottomInset: bottomInset,
+                     trailingInset: listTrailing, maxWidth: Self.columnMaxWidth)
             // 换集会换一个评论模型，列表跟着重建。
             .id(ObjectIdentifier(model.comments))
             .tint(Color("AccentColor"))
@@ -1013,13 +1008,14 @@ struct VideoScreen: View {
     private func relatedList(contentTop: CGFloat, bottomInset: CGFloat) -> some View {
         RelatedList(videos: model.related, isLoading: model.isLoadingRelated || model.detail == nil && !failedToOpen,
                     failed: model.relatedFailed, retry: { Task { await model.loadRelated() } },
-                    open: openVideo, contentTop: contentTop, bottomInset: bottomInset)
+                    open: openVideo, contentTop: contentTop, bottomInset: bottomInset,
+                    trailingInset: listTrailing, maxWidth: Self.columnMaxWidth)
             .tint(Color("AccentColor"))
     }
 
     /// iPad 横屏右栏：相关推荐 / 评论，可跟手左右拖动，顶部液态玻璃切换器悬浮在内容上方。
     private func pagedTabs(topInset: CGFloat) -> some View {
-        PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, topInset: topInset) {
+        PagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, topInset: topInset, trailingInset: listTrailing) {
             relatedList(contentTop: 50 + topInset, bottomInset: safeBottom)
         } second: {
             commentsList(contentTop: 50 + topInset, bottomInset: safeBottom)
@@ -1028,8 +1024,9 @@ struct VideoScreen: View {
 
     /// iPhone / iPad 竖屏：标题、UP主、选集、简介与下方两页整体滚动，液态玻璃标签切换器吸附在视频画面底部。
     private var stickyPagedTabs: some View {
-        let bottomInset: CGFloat = (UIDevice.current.userInterfaceIdiom == .phone ? 76 : 0) + safeBottom
-        return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex, onRaisedChange: { tabsRaised = $0 }) {
+        let bottomInset: CGFloat = SafeInsets.bottomBar + safeBottom
+        return StickyPagedTabs(titles: ["相关推荐", commentsTitle], selection: tabIndex,
+                               trailingInset: listTrailing, maxWidth: Self.columnMaxWidth, onRaisedChange: { tabsRaised = $0 }) {
             titleBlock
                 .environment(\.revealsByClipping, true)
                 .padding(.horizontal, 16)
@@ -1054,7 +1051,7 @@ struct VideoScreen: View {
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow else { return }
         safeTop = SafeInsets.top
         safeBottom = window.safeAreaInsets.bottom
-        safeRight = window.safeAreaInsets.right
+        safeRight = SafeInsets.right
     }
 
     private static func shortQualityName(_ name: String) -> String {
@@ -1122,8 +1119,8 @@ struct VideoScreen: View {
             if let message = model.errorMessage {
                 failureView(message)
             }
-            // 控制层要等播放器建好才有：加载中 / 失败时也得能返回。Duo 侧边状态栏时用系统返回键。
-            if model.playback == nil, laptopFold == nil, !SafeInsets.hasSideStatusBar {
+            // 控制层要等播放器建好才有：加载中 / 失败时也得能返回。右侧竖栏里有返回时不用。
+            if model.playback == nil, laptopFold == nil, !SafeInsets.hasSideBack {
                 loadingBackButton
             }
         }
@@ -1147,15 +1144,21 @@ struct VideoScreen: View {
     /// 标题和简介。单独成段：吸顶页头里简介展开时，下面的内容由 UIKit 整块推开（见 `StickyPagedTabs`）。
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: Self.infoSpacing) {
-            Text(model.bangumiTitle ?? model.detail?.title ?? video.title).font(.title3.weight(.semibold))
+            let title = model.bangumiTitle ?? model.detail?.title ?? video.title
+            if title.isEmpty, isPending { SkeletonLine(.title3, width: 260).skeleton() }
+            else { Text(title).font(.title3.weight(.semibold)) }
             // 简介：标题下面只占一行，放不下才出现折叠箭头；没有简介就不显示。
             if let desc = model.detail?.desc.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty, desc != "-" {
                 ExpandableText(text: desc)
+            } else if isPending {
+                SkeletonLine(ExpandableText.font, width: 230).skeleton()
             }
         }
     }
 
     private static let infoSpacing: CGFloat = 10
+    /// 详情还没到（也没失败）：标题、简介、UP 主没有现成文字的地方用骨架占位。
+    private var isPending: Bool { model.detail == nil && !failedToOpen }
 
     private var authorBlock: some View {
         VStack(alignment: .leading, spacing: Self.infoSpacing) {
@@ -1163,80 +1166,44 @@ struct VideoScreen: View {
                 if let face = model.detail.flatMap({ URL(string: $0.owner.face.replacingOccurrences(of: "http://", with: "https://")) }) {
                     CachedImage(url: face, placeholder: Color.secondary.opacity(0.2))
                         .frame(width: 28, height: 28).clipShape(Circle())
+                } else if isPending {
+                    SkeletonCircle(size: 28).skeleton()
                 }
-                Text(model.detail?.owner.name ?? video.creator).font(.subheadline)
+                let name = model.detail?.owner.name ?? video.creator
+                if name.isEmpty, isPending { SkeletonLine(.subheadline, width: 90).skeleton() }
+                else { Text(name).font(.subheadline) }
             }
             .opensUserPage(model.detail?.owner.mid ?? video.ownerID)
             if let stat = model.detail?.stat {
                 Text("\(Formatters.count(stat.view))播放 · \(Formatters.count(stat.danmaku))弹幕 · \(Formatters.count(stat.reply))评论")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if isPending {
+                SkeletonLine(.caption, width: 190).skeleton()
             } else {
                 Text(video.statsLine).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
-    /// 番剧选集：一排「第 N 话」小胶囊（滚动到当前集），当前集高亮。
-    private var bangumiEpisodes: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("选集").font(.headline)
-                Text("共 \(model.episodes.count) 集").font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Button { showsAllEpisodes = true } label: {
-                    HStack(spacing: 2) { Text("全部"); Image(systemName: "chevron.right").font(.caption2.weight(.bold)) }
-                        .font(.subheadline)
-                }
-            }
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(model.episodes) { ep in
-                            let current = ep.bvid == model.bvid
-                            Button { Task { await model.switchEpisode(ep) } } label: {
-                                Text(ep.number.isEmpty ? ep.showTitle : ep.number)
-                                    .font(.footnote.weight(.medium).monospacedDigit()).lineLimit(1)
-                                    .frame(minWidth: 40)
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(current ? Color("AccentColor") : Color.secondary.opacity(0.15), in: Capsule())
-                                    .foregroundStyle(current ? Color.white : Color.primary)
-                            }
-                            .buttonStyle(.plain).id(ep.id)
-                        }
-                    }
-                    .padding(.horizontal, 16)        // 列表通屏：首尾留出与页面一致的边距，中间滑动时直达屏幕边缘
-                }
-                .padding(.horizontal, -16)           // 抵消 infoBlock 的水平内边距
-                .onAppear { if let ep = model.episodes.first(where: { $0.bvid == model.bvid }) { proxy.scrollTo(ep.id, anchor: .center) } }
-                .onChange(of: model.bvid) { bvid in
-                    if let ep = model.episodes.first(where: { $0.bvid == bvid }) { withAnimation { proxy.scrollTo(ep.id, anchor: .center) } }
-                }
-            }
-            if let i = model.currentEpisodeIndex {
-                let ep = model.episodes[i]
-                Text(ep.showTitle.isEmpty ? ep.longTitle : ep.showTitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
+    /// 选集：番剧的分集，或普通视频的分 P。只有一集时是空的。
+    private var episodeItems: [EpisodeItem] {
+        if !model.episodes.isEmpty { return model.episodes.map(EpisodeItem.init) }
+        guard let detail = model.detail, detail.pages.count > 1 else { return [] }
+        return detail.pages.map { EpisodeItem(page: $0, videoCover: detail.pic) }
     }
 
-    private func pages(_ detail: VideoDetailPayload) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("选集").font(.headline)
-            ScrollView(.horizontal, showsIndicators: false) {
-                // 分 P 可能有几百个：只建屏幕上的。
-                LazyHStack(spacing: 8) {
-                    ForEach(detail.pages.indices, id: \.self) { index in
-                        Button { Task { await model.play(pageIndex: index) } } label: {
-                            Text("P\(detail.pages[index].page) \(detail.pages[index].part)")
-                                .font(.footnote).lineLimit(1)
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(index == model.pageIndex ? Color("AccentColor") : Color.secondary.opacity(0.15), in: Capsule())
-                                .foregroundStyle(index == model.pageIndex ? Color.white : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+    private var currentEpisodeID: Int64? {
+        if !model.episodes.isEmpty { return model.currentEpisodeIndex.map { model.episodes[$0].id } }
+        guard let pages = model.detail?.pages, pages.indices.contains(model.pageIndex) else { return nil }
+        return Int64(pages[model.pageIndex].page)
+    }
+
+    private func selectEpisode(_ item: EpisodeItem) {
+        guard item.id != currentEpisodeID else { return }
+        if let episode = model.episodes.first(where: { $0.id == item.id }) {
+            Task { await model.switchEpisode(episode) }
+        } else if let index = model.detail?.pages.firstIndex(where: { Int64($0.page) == item.id }) {
+            Task { await model.play(pageIndex: index) }
         }
     }
 }
@@ -1286,8 +1253,8 @@ struct DanmakuControls: View {
 
             if let onCompose {
                 Button(action: onCompose) {
-                    Image(systemName: "square.and.pencil").font(.system(size: 20, weight: .semibold))
-                        .offset(y: -1)
+                    Image("IconDanmakuSend").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 26, height: 26)
                         .frame(width: 40, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("发弹幕")
@@ -1315,7 +1282,7 @@ struct PlayerHost: View {
         ZStack {
             if isAudioOnly {
                 // 听视频：方形舞台 + 黑胶唱片；没有画面手势、清晰度 / 弹幕 / 倍速（见 `AudioPlayerView.swift`）。
-                AudioStage(playback: playback, coverURL: coverURL, isFullscreen: playback.isFullscreen, topInset: audioTopInset, hidesLeading: !playback.isFullscreen && SafeInsets.hasSideStatusBar, onLeading: {
+                AudioStage(playback: playback, coverURL: coverURL, isFullscreen: playback.isFullscreen, topInset: audioTopInset, hidesLeading: !playback.isFullscreen && SafeInsets.hasSideBack, onLeading: {
                     if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
                 }, onToggleAudio: { onToggleAudio?() })
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
@@ -1326,7 +1293,7 @@ struct PlayerHost: View {
                         if playback.isFullscreen { playback.isFullscreen = false } else { onBack() }
                     }, qualityMenu: qualityMenu, isAudioOnly: false, onToggleAudio: onToggleAudio)
                         .withSideStatusInsets(fullscreen: playback.isFullscreen)
-                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideStatusBar)
+                        .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideBack)
                     CommandDanmakuOverlay(playback: playback)
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
@@ -1372,32 +1339,45 @@ struct PlayerHost: View {
 }
 
 /// 状态栏压在黑色画面上时要浅色文字，但页面本身仍跟随设备外观，所以不能用 `preferredColorScheme`。
-/// 做法见 `StatusBarStyleCenter`：进入页面时要求浅色状态栏，离开时还原。
+/// 做法见 `StatusBarStyleCenter`：出现时登记，消失或被移除时撤销。用 UIKit 的出现 / 消失时机，推入、返回时先后顺序才可靠。
 struct LightStatusBar: UIViewControllerRepresentable {
+    var light = true
+
     final class Controller: UIViewController {
-        private var holdingImmersive = false
+        var light = true { didSet { if isShown, light != oldValue { StatusBarStyleCenter.shared.request(style, by: self) } } }
+        private var isShown = false
+        private var style: UIStatusBarStyle { light ? .lightContent : .default }
 
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            StatusBarStyleCenter.shared.set(.lightContent)
-            if !holdingImmersive {
-                holdingImmersive = true
-                FullscreenCoordinator.shared.retainImmersive()
-            }
+            isShown = true
+            StatusBarStyleCenter.shared.request(style, by: self)
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            StatusBarStyleCenter.shared.set(.default)
-            if holdingImmersive {
-                holdingImmersive = false
-                FullscreenCoordinator.shared.releaseImmersive()
-            }
+            withdraw()
+        }
+
+        /// 推入动画期间版面从单栏变成双栏，这个视图会直接被移除，系统不调用 `viewWillDisappear`。
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if parent == nil { withdraw() }
+        }
+
+        private func withdraw() {
+            isShown = false
+            StatusBarStyleCenter.shared.withdraw(self)
         }
     }
 
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.light = light
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.light = light }
 }
 
 /// SwiftUI 没有"这一页的状态栏用浅色文字、页面外观不变"的接口。
@@ -1406,44 +1386,122 @@ struct LightStatusBar: UIViewControllerRepresentable {
 final class StatusBarStyleCenter {
     static let shared = StatusBarStyleCenter()
     private weak var container: StatusBarContainer?
-    private var style: UIStatusBarStyle = .default
-    private var hidden = false
+    /// 正在显示的页面各自要的颜色，最后登记的生效；没人登记就跟随外观。
+    private var requests: [(owner: ObjectIdentifier, style: UIStatusBarStyle)] = []
+    private var style: UIStatusBarStyle { requests.last?.style ?? .default }
+    private var isFullscreen = false
+    private var controlsShown = true
+    private var isHidden = false
+    /// iPad 全屏播放时给状态栏留的高度，不管它此刻显示没有；不在全屏时是 0。
+    private(set) var reservedTop: CGFloat = 0
 
     func orientationPolicyChanged() {
         container?.setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
-    func setHidden(_ value: Bool) {
-        hidden = value
-        container?.isStatusBarHidden = value
+    /// 全屏播放：iPhone 一直隐藏；iPad 和控制按钮同时显示、同时隐藏。
+    func setFullscreen(_ value: Bool) {
+        if value, !isFullscreen, UIDevice.current.userInterfaceIdiom == .pad {
+            reservedTop = DeviceLayout.window?.safeAreaInsets.top ?? 0
+        }
+        if !value { reservedTop = 0 }
+        if !value, isFullscreen { DuoSideBars.fadeIn() }
+        isFullscreen = value
+        if UIDevice.current.userInterfaceIdiom == .pad, #unavailable(iOS 18) { showOverlay(value) }
+        updateHidden()
     }
 
-    func set(_ newStyle: UIStatusBarStyle) {
-        style = newStyle
-        container?.style = newStyle
+    /// iPadOS 17 及以下没有 `container`：全屏时盖一层透明、不接触摸的窗口，由它决定状态栏的颜色和显隐。
+    private var overlay: UIWindow?
+    private func showOverlay(_ show: Bool) {
+        guard show else { overlay?.isHidden = true; overlay = nil; return }
+        guard overlay == nil, let scene = DeviceLayout.window?.windowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = .normal + 1
+        window.backgroundColor = .clear
+        window.isUserInteractionEnabled = false
+        let controller = StatusBarContainer(child: nil)
+        controller.style = .lightContent
+        controller.setStatusBarHidden(isHidden)
+        window.rootViewController = controller
+        window.isHidden = false
+        overlay = window
+    }
+
+    /// 只对 iPad 生效：iPhone（含 Duo）全屏时状态栏一直隐藏，和控制按钮无关。
+    func setControlsShown(_ value: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        controlsShown = value
+        updateHidden()
+    }
+
+    private func updateHidden() {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let value = isFullscreen && !(isPad && controlsShown)
+        guard value != isHidden else { return }
+        isHidden = value
+        container?.setStatusBarHidden(value)
+        (overlay?.rootViewController as? StatusBarContainer)?.setStatusBarHidden(value)
+    }
+
+    func request(_ style: UIStatusBarStyle, by owner: UIViewController) {
+        let id = ObjectIdentifier(owner)
+        if let index = requests.firstIndex(where: { $0.owner == id }) { requests[index].style = style } else { requests.append((id, style)) }
+        container?.style = self.style
+    }
+
+    func withdraw(_ owner: UIViewController) {
+        requests.removeAll { $0.owner == ObjectIdentifier(owner) }
+        container?.style = style
     }
 
     /// 把窗口当前的根控制器（SwiftUI 的 hosting controller）装进容器；只做一次。
     func install(in window: UIWindow?) {
-        // iPadOS 17 及以下：把根控制器挪进容器后，根上的 NavigationStack 就不再展示推入的页面
-        // （点封面 / 程序化 `path.append` 都没反应，模拟器 iPadOS 17.4 复现）。iPad 本来就能自由旋转，
-        // 用不上这个容器的"放行横屏"，所以这些系统上不装。
+        // iPadOS 17 及以下：把根控制器挪进容器后，NavigationStack 就不再展示推入的页面（模拟器 iPadOS 17.4 复现）。
+        // iPad 本来就能自由旋转，用不上这个容器的"放行横屏"，所以这些系统上不装，全屏时改用 `overlay`。
         if UIDevice.current.userInterfaceIdiom == .pad, #unavailable(iOS 18) { return }
         guard let window, container == nil, let hosting = window.rootViewController,
               !(hosting is StatusBarContainer) else { return }
         let box = StatusBarContainer(child: hosting)
         box.style = style
-        box.isStatusBarHidden = hidden
+        box.setStatusBarHidden(isHidden)
         container = box
         window.rootViewController = box
     }
 }
 
+/// iPhone Duo 展开、退出全屏：右侧竖栏（返回、播放、标签栏）和状态栏随画面缩小一起淡入。
+/// 系统切换侧边竖栏时没有过渡（`setTabBarHidden(_:animated:)` 也不起作用），会整块突然出现在还没缩小的画面上。
+@MainActor
+enum DuoSideBars {
+    static var isActive: Bool { UIDevice.current.userInterfaceIdiom == .phone && !DeviceLayout.isSmallPhone }
+
+    /// 比画面缩小（0.35 秒）晚一点开始，等右边露出页面底色。
+    static func animate(_ changes: @escaping () -> Void) {
+        UIView.animate(withDuration: 0.3, delay: 0.12, options: [.curveEaseInOut, .allowUserInteraction], animations: changes)
+    }
+
+    static func fadeIn() {
+        guard isActive, let tabs = tabController(DeviceLayout.window?.rootViewController), let page = tabs.selectedViewController?.view else { return }
+        // 竖栏都放在标签控制器自己的视图里，和页面内容平级。
+        let bars = tabs.view.subviews.filter { !page.isDescendant(of: $0) }
+        UIView.performWithoutAnimation { bars.forEach { $0.alpha = 0 } }
+        animate { bars.forEach { $0.alpha = 1 } }
+    }
+
+    private static func tabController(_ controller: UIViewController?) -> UITabBarController? {
+        guard let controller else { return nil }
+        if let tabs = controller as? UITabBarController { return tabs }
+        for child in controller.children { if let found = tabController(child) { return found } }
+        return nil
+    }
+}
+
 final class StatusBarContainer: UIViewController {
     var style: UIStatusBarStyle = .default { didSet { setNeedsStatusBarAppearanceUpdate() } }
-    private let child: UIViewController
+    private let child: UIViewController?
 
-    init(child: UIViewController) {
+    init(child: UIViewController?) {
         self.child = child
         super.init(nibName: nil, bundle: nil)
     }
@@ -1452,6 +1510,7 @@ final class StatusBarContainer: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        guard let child else { return }
         addChild(child)
         child.view.frame = view.bounds
         child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1460,8 +1519,20 @@ final class StatusBarContainer: UIViewController {
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { style }
-    var isStatusBarHidden = false { didSet { setNeedsStatusBarAppearanceUpdate() } }
+    private var isStatusBarHidden = false
+    func setStatusBarHidden(_ hidden: Bool) {
+        isStatusBarHidden = hidden
+        // iPad 和控制层同一段淡入淡出；Duo 展开退出全屏时和右侧竖栏一起淡入；其余 iPhone 随转屏直接切换。
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            UIView.animate(withDuration: 0.2) { self.setNeedsStatusBarAppearanceUpdate() }
+        } else if !hidden, DuoSideBars.isActive {
+            DuoSideBars.animate { self.setNeedsStatusBarAppearanceUpdate() }
+        } else {
+            setNeedsStatusBarAppearanceUpdate()
+        }
+    }
     override var prefersStatusBarHidden: Bool { isStatusBarHidden }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
     // 根控制器必须明确放行横屏，否则全屏播放时请求横屏会被它拒绝。
     // 开合 iPhone Duo 会改变窗口尺寸：方向限制按当前屏幕重新评估。
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -1501,16 +1572,11 @@ extension UINavigationController: UIGestureRecognizerDelegate {
     }
 }
 
-/// 全屏状态的全局旗标：iPad 的分栏在全屏时要把侧栏收起。
+/// 全屏状态的全局旗标：全屏时不响应左滑返回。
 @MainActor
 final class FullscreenCoordinator: ObservableObject {
     static let shared = FullscreenCoordinator()
     @Published var isFullscreen = false
-    /// 视频页是否在前台（可叠着推入多个）：iPad 据此在横屏时收起侧栏，把整块宽度让给播放器。
-    @Published private(set) var videoPageActive = false
-    private var immersiveHolders = 0
-    func retainImmersive() { immersiveHolders += 1; videoPageActive = true }
-    func releaseImmersive() { immersiveHolders = max(0, immersiveHolders - 1); videoPageActive = immersiveHolders > 0 }
 }
 
 /// 高度逐帧变化的裁切框：每一帧都是真实布局，外层（番剧评论列表的页头格子、iPad 的滚动视图）跟着一起推开下面的内容。
@@ -1561,6 +1627,7 @@ struct ExpandableText: View {
     @State private var oneLineHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let font: Font = .footnote
     /// 与 `StickyPagedTabsController` 的推开动画同时长、同曲线。
     static let duration = 0.28
 
@@ -1613,15 +1680,15 @@ struct ExpandableText: View {
     }
 
     private var line: some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+        Text(text).font(Self.font).foregroundStyle(.secondary).multilineTextAlignment(.leading)
     }
 
     /// 测量用（不可见）：整段高度 vs 一行高度，宽度和正文一致（扣掉箭头位置）。
     private var measure: some View {
         ZStack {
-            Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(Self.font).fixedSize(horizontal: false, vertical: true)
                 .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [0: $0.size.height]) })
-            Text(text).font(.footnote).lineLimit(1)
+            Text(text).font(Self.font).lineLimit(1)
                 .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [1: $0.size.height]) })
         }
         .padding(.trailing, 28)
@@ -1664,6 +1731,17 @@ private struct TripleRing: View {
         .opacity(done ? 0 : 1)
         .animation(.easeOut(duration: 0.4), value: done)
         .allowsHitTesting(false)
+    }
+}
+
+/// 互动栏图标，与 Mac 端同一套（24 格、2 线宽）；占的高度和圆环一样，圆环不会压到下面的数字。
+private struct ActionIcon: View {
+    let name: String
+
+    var body: some View {
+        Image(name).renderingMode(.template).resizable().scaledToFit()
+            .frame(width: 23, height: 23)
+            .frame(height: TripleRing.size)
     }
 }
 
@@ -1721,9 +1799,7 @@ private struct LikeTripleButton: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                .font(.system(size: 19, weight: .medium))
-                .frame(height: TripleRing.size)
+            ActionIcon(name: isLiked ? "IconActionLikeFill" : "IconActionLike")
                 .overlay { TripleRing(progress: progress, done: done) }
                 .overlay {
                     if burst > 0 { ConfettiBurst().id(burst) }

@@ -29,7 +29,8 @@ struct FollowingsView: View {
             } else {
                 HStack(spacing: 0) {
                     userColumn.frame(width: 232)
-                    Divider()
+                    // 分隔线通到窗口顶：停在工具栏下沿的话，两栏滚动后中间那 1pt 会露出一条白线。
+                    Divider().ignoresSafeArea(.container, edges: .top)
                     Group {
                         if model.showsAll {
                             DynamicView().id("all")
@@ -64,15 +65,20 @@ struct FollowingsView: View {
 
     private var userColumn: some View {
         VStack(spacing: 0) {
-            filterField.padding(.horizontal, 10).padding(.vertical, 8)
-            FollowingUserList(
-                users: filtered,
-                showsAll: !isSearching,
-                selected: model.selected,
-                onSelect: { model.select($0) },
-                onOpen: { appState.openUser($0) },
-                onReachEnd: { user in Task { await model.loadMoreIfNeeded(current: user) } }
-            )
+            PinnedHeaderPage(topPadding: 8, bottomPadding: 8) {
+                filterField.padding(.horizontal, 10)
+            } content: { headerHeight, _, onScrolled in
+                FollowingUserList(
+                    users: filtered,
+                    showsAll: !isSearching,
+                    selected: model.selected,
+                    onSelect: { model.select($0) },
+                    onOpen: { appState.openUser($0) },
+                    onReachEnd: { user in Task { await model.loadMoreIfNeeded(current: user) } },
+                    pinnedHeader: headerHeight,
+                    onScrolled: onScrolled
+                )
+            }
             if let error = model.errorMessage {
                 Button { Task {
                     await model.loadMoreIfNeeded()
@@ -84,7 +90,7 @@ struct FollowingsView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 12).padding(.vertical, 8)
             } else if model.isLoading, !isSearching {
-                ProgressView().controlSize(.small).padding(.vertical, 8)
+                FollowingRowSkeleton().skeletonShimmer()
             }
             if isSearching {
                 if model.isLoading || (model.hasMore && model.errorMessage == nil) {
@@ -111,7 +117,7 @@ struct FollowingsView: View {
 
     @ViewBuilder private var emptyOrLoading: some View {
         if model.isLoading {
-            UserRowsSkeleton()
+            FollowingsSkeleton()
         } else if let error = model.errorMessage {
             VStack(spacing: 10) {
                 Image(systemName: "wifi.exclamationmark").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
@@ -138,7 +144,7 @@ private struct FollowingVideos: View {
     @State private var repostTarget: DynamicItem?
 
     var body: some View {
-        VStack(spacing: 0) {
+        PinnedHeaderPage(topPadding: 8, bottomPadding: 8) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(user.uname).font(.system(size: 15, weight: .semibold)).lineLimit(1)
@@ -155,12 +161,10 @@ private struct FollowingVideos: View {
                 Button("打开主页") { appState.openUser(user.mid) }.buttonStyle(.pill)
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 8)
-            ZStack {
-                switch model.tab {
-                case .videos: videosPage
-                case .dynamics: dynamicsPage
-                }
+        } content: { headerHeight, toolbarHeight, onScrolled in
+            switch model.tab {
+            case .videos: videosPage(headerHeight, toolbarHeight, onScrolled)
+            case .dynamics: dynamicsPage(headerHeight, toolbarHeight, onScrolled)
             }
         }
         // 结果留在共用的模型里：页面重建时不取消请求，否则会显示成「加载失败：已取消」。
@@ -176,13 +180,15 @@ private struct FollowingVideos: View {
         } message: { Text(model.dynamicActionMessage ?? "") }
     }
 
-    private var videosPage: some View {
+    private func videosPage(_ headerHeight: CGFloat, _ toolbarHeight: CGFloat, _ onScrolled: @escaping (Bool) -> Void) -> some View {
         ZStack {
             VideoGrid(
                 videos: model.videos,
                 onNearEnd: { Task { if let last = model.videos.last { await model.loadMoreVideosIfNeeded(current: last) } } },
                 restoreKey: "following-\(user.mid)",
-                isLoadingMore: !model.videos.isEmpty && (model.isLoadingVideos || model.hasMoreVideos)
+                isLoadingMore: !model.videos.isEmpty && (model.isLoadingVideos || model.hasMoreVideos),
+                pinnedHeader: headerHeight,
+                onScrolled: onScrolled
             )
             GridStatus(
                 isEmpty: model.videos.isEmpty,
@@ -192,10 +198,11 @@ private struct FollowingVideos: View {
                 emptyText: "TA 还没有投稿",
                 retry: { Task { await model.loadVideos(reset: true) } }
             )
+            .padding(.top, toolbarHeight + headerHeight)
         }
     }
 
-    private var dynamicsPage: some View {
+    private func dynamicsPage(_ headerHeight: CGFloat, _ toolbarHeight: CGFloat, _ onScrolled: @escaping (Bool) -> Void) -> some View {
         ZStack {
             TimelineList(
                 items: model.dynamics,
@@ -220,7 +227,9 @@ private struct FollowingVideos: View {
                 },
                 onNearEnd: { Task { if let last = model.dynamics.last { await model.loadMoreDynamicsIfNeeded(current: last) } } },
                 restoreKey: "following-\(user.mid)-dynamics",
-                isLoadingMore: !model.dynamics.isEmpty && (model.isLoadingDynamics || model.hasMoreDynamics)
+                isLoadingMore: !model.dynamics.isEmpty && (model.isLoadingDynamics || model.hasMoreDynamics),
+                pinnedHeader: headerHeight,
+                onScrolled: onScrolled
             )
             GridStatus(
                 isEmpty: model.dynamics.isEmpty,
@@ -231,6 +240,7 @@ private struct FollowingVideos: View {
                 skeleton: .timeline,
                 retry: { Task { await model.loadDynamics(reset: true) } }
             )
+            .padding(.top, toolbarHeight + headerHeight)
         }
     }
 }

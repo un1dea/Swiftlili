@@ -2,18 +2,25 @@ import AppKit
 import SwiftUI
 import SwiftliliKit
 
+/// 要滚到露出来的评论：点了「回复」的那条，或刚发出去的那条。`root` 是它所在的行。
+struct CommentReveal: Equatable {
+    let root: Int64
+    let id: Int64
+}
+
 /// 评论列表：`NSCollectionView` + 原生绘制的评论行（`CommentRowView`）。
 ///
-/// 每行的排版（文字换行、配图、回复块）在行进入数据时算一次并缓存，滚动时只是把已经画好的位图搬运一下；
-/// 行宽变了（拖右侧栏、改窗口）才重排。顶部的"发表评论"输入框是页头（一个 SwiftUI 视图），随列表一起滚动。
+/// 每行的排版（文字换行、配图、回复）在行进入数据时算一次并缓存，滚动时只是把已经画好的位图搬运一下；
+/// 行宽变了（拖右侧栏、改窗口）才重排。快滚到末尾时通过 `onNearEnd` 要下一页，新的一页接在后面。
 struct CommentList: NSViewRepresentable {
     var rows: [CommentRowInput]
-    var header: AnyView
+    /// 列表末尾的内容（加载骨架、重试、登录提示），跟着列表一起滚动。
+    var footer: AnyView?
     var actions: CommentRowActions
-    /// 行内回复框（只有"正在回复"的那一行会用到）。
-    var composer: (Comment) -> AnyView
-    /// 要滚动到可见位置的那一行（点"回复"后）。
-    var revealID: Int64?
+    var reveal: CommentReveal?
+    /// 已加载内容的版本：每多一页变一次，同一版本只要一次下一页。
+    var pageRevision: Int
+    var onNearEnd: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -39,9 +46,11 @@ struct CommentList: NSViewRepresentable {
         private var rowsByID: [Int64: CommentRowInput] = [:]
         private var ids: [Int64] = []
         private var layouts: [Int64: (signature: Int, width: CGFloat, layout: CommentRowLayout)] = [:]
-        private var headerHost: NSHostingView<AnyView>?
-        private var headerHeight: CGFloat = 0
-        private var revealed: Int64?
+        private var footerHost: NSHostingView<AnyView>?
+        private var revealed: CommentReveal?
+        private var requestedRevision: Int?
+        private var laidOutWidth: CGFloat = 0
+        private var lastTrimY: CGFloat = 0
         private var resizeWork: DispatchWorkItem?
         private let itemID = NSUserInterfaceItemIdentifier("CommentRow")
 
@@ -51,6 +60,7 @@ struct CommentList: NSViewRepresentable {
             layout.horizontalPadding = 0
             layout.rowPadding = 0
             layout.showsSeparator = false
+            layout.bottomPadding = 12
             layout.heightProvider = { [weak self] index in
                 guard let self, index < self.ids.count, let entry = self.layouts[self.ids[index]] else { return 120 }
                 return entry.layout.height
@@ -59,6 +69,11 @@ struct CommentList: NSViewRepresentable {
             collectionView.isSelectable = false
             collectionView.backgroundColors = [.clear]
             collectionView.register(CommentRowItem.self, forItemWithIdentifier: itemID)
+            collectionView.onLayout = { [weak self] in
+                guard let self else { return }
+                self.footerHost?.setFrameOrigin(NSPoint(x: 0, y: self.layout.footerY))
+                self.requestMoreIfNeeded()
+            }
             dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
                 let item = view.makeItem(withIdentifier: self?.itemID ?? NSUserInterfaceItemIdentifier("CommentRow"), for: indexPath) as! CommentRowItem
                 self?.configure(item.row, id: id)
@@ -69,9 +84,12 @@ struct CommentList: NSViewRepresentable {
             scrollView.hasVerticalScroller = true
             scrollView.autohidesScrollers = true
             if #unavailable(macOS 26.0) { scrollView.automaticallyAdjustsContentInsets = false }
-            scrollView.contentView.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(frameChanged),
-                name: NSView.frameDidChangeNotification, object: scrollView.contentView)
+            let clip = scrollView.contentView
+            clip.postsFrameChangedNotifications = true
+            clip.postsBoundsChangedNotifications = true
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(frameChanged), name: NSView.frameDidChangeNotification, object: clip)
+            center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
         }
 
         private var width: CGFloat { max(scrollView.contentView.bounds.width, 100) }
@@ -86,26 +104,27 @@ struct CommentList: NSViewRepresentable {
         }
 
         private func configure(_ row: CommentRowView, id: Int64) {
-            guard let l = layoutFor(id), let input = rowsByID[id] else { return }
+            guard let l = layoutFor(id) else { return }
             row.actions = parent.actions
-            row.configure(l, composer: input.composerFor.map { parent.composer($0) })
+            row.configure(l)
         }
 
         func update(_ new: CommentList) {
             parent = new
-            updateHeader(new.header)
+            updateFooter(new.footer)
             let newIDs = new.rows.map(\.root.rpid)
             var changed: [Int64] = []
             for row in new.rows {
-                let old = rowsByID[row.root.rpid]
-                if let old, old.signature != row.signature { changed.append(row.root.rpid) }
+                if let old = rowsByID[row.root.rpid], old.signature != row.signature { changed.append(row.root.rpid) }
             }
             rowsByID = Dictionary(new.rows.map { ($0.root.rpid, $0) }, uniquingKeysWith: { a, _ in a })
             layouts = layouts.filter { rowsByID[$0.key] != nil }
+            laidOutWidth = width
             for id in newIDs where layouts[id] == nil || layouts[id]!.width != width { _ = layoutFor(id) }
 
             if newIDs != ids {
-                let replaced = Set(newIDs).isDisjoint(with: Set(ids)) || !ids.isEmpty && newIDs.first != ids.first
+                // 换了一批（首次加载、换排序）才回到顶部；接着加载、发表、删除都停在原处。
+                let replaced = Set(newIDs).isDisjoint(with: Set(ids))
                 ids = newIDs
                 var snapshot = NSDiffableDataSourceSnapshot<Int, Int64>()
                 snapshot.appendSections([0])
@@ -120,62 +139,121 @@ struct CommentList: NSViewRepresentable {
                 guard let l = layoutFor(id) else { continue }
                 if l.height != before { heightChanged = true }
                 if let index = ids.firstIndex(of: id),
-                   let item = collectionView.item(at: IndexPath(item: index, section: 0)) as? CommentRowItem,
-                   let input = rowsByID[id] {
-                    item.row.actions = parent.actions
-                    item.row.configure(l, composer: input.composerFor.map { parent.composer($0) })
+                   let item = collectionView.item(at: IndexPath(item: index, section: 0)) as? CommentRowItem {
+                    configure(item.row, id: id)
                 }
             }
             if heightChanged { layout.invalidateLayout() }
-            if new.revealID != revealed {
-                revealed = new.revealID
-                if let id = new.revealID, let index = ids.firstIndex(of: id) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                        self?.collectionView.animator().scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .centeredVertically)
-                    }
+            if new.reveal != revealed {
+                revealed = new.reveal
+                // 输入框变高、列表变矮之后再量位置。
+                if let target = new.reveal {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.scroll(to: target) }
                 }
             }
         }
 
-        // MARK: 页头
-
-        private func updateHeader(_ header: AnyView) {
-            let wrapped = AnyView(header.environmentObject(AppState.shared).environmentObject(SettingsStore.shared))
-            if let host = headerHost { host.rootView = wrapped } else {
-                let host = NSHostingView(rootView: wrapped)
-                collectionView.addSubview(host)
-                headerHost = host
+        /// 只滚到刚好整条露出来，本来就看得见时不动。
+        private func scroll(to target: CommentReveal) {
+            guard let index = ids.firstIndex(of: target.root), let block = layouts[target.root]?.layout.blocks[target.id],
+                  let row = layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame else { return }
+            let rect = block.offsetBy(dx: 0, dy: row.minY).insetBy(dx: 0, dy: -12)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
+                context.allowsImplicitAnimation = true
+                collectionView.scrollToVisible(rect)
             }
-            measureHeader()
         }
 
-        private func measureHeader() {
-            guard let host = headerHost else { return }
-            let w = width
-            host.frame = NSRect(x: 0, y: 0, width: w, height: max(headerHeight, 1))
-            let h = ceil(host.fittingSize.height)
-            host.frame = NSRect(x: 0, y: 0, width: w, height: h)
-            if h != headerHeight { headerHeight = h; layout.headerHeight = h }
+        // MARK: 页脚
+
+        private func updateFooter(_ footer: AnyView?) {
+            guard let footer else {
+                footerHost?.removeFromSuperview()
+                footerHost = nil
+                layout.footerHeight = 0
+                return
+            }
+            let wrapped = AnyView(footer.environmentObject(AppState.shared).environmentObject(SettingsStore.shared))
+            if let host = footerHost { host.rootView = wrapped } else {
+                let host = NSHostingView(rootView: wrapped)
+                collectionView.addSubview(host)
+                footerHost = host
+            }
+            measureFooter()
+        }
+
+        private func measureFooter() {
+            guard let host = footerHost else { return }
+            host.setFrameSize(NSSize(width: width, height: max(host.frame.height, 1)))
+            let height = ceil(host.fittingSize.height)
+            host.frame = NSRect(x: 0, y: layout.footerY, width: width, height: height)
+            layout.footerHeight = height
+        }
+
+        // MARK: 滚动与尺寸
+
+        @objc private func scrolled() {
+            requestMoreIfNeeded()
+            let y = scrollView.contentView.bounds.minY
+            if abs(y - lastTrimY) > 4000 { lastTrimY = y; releaseFarRows() }
+        }
+
+        private func requestMoreIfNeeded() {
+            let visible = scrollView.contentView.bounds
+            guard parent != nil, !ids.isEmpty, visible.height > 0, requestedRevision != parent.pageRevision,
+                  visible.maxY > layout.collectionViewContentSize.height - 600 else { return }
+            requestedRevision = parent.pageRevision
+            // 可能正在排版途中，晚一拍再改数据。
+            DispatchQueue.main.async { [weak self] in self?.parent.onNearEnd() }
+        }
+
+        /// 评论会越滚越多：离屏幕很远的行只留排版，放掉位图和图片。
+        private func releaseFarRows() {
+            let keep = scrollView.contentView.bounds.insetBy(dx: 0, dy: -4000)
+            for (index, id) in ids.enumerated() {
+                guard let frame = layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame,
+                      frame.maxY < keep.minY || frame.minY > keep.maxY else { continue }
+                layouts[id]?.layout.releaseImages()
+            }
         }
 
         @objc private func frameChanged() {
+            // 只有高度变（输入框变高变矮）不用重排。
+            // 右侧栏收起时宽度接近 0，不为它重排，展开后宽度没变就能直接用。
+            guard scrollView.contentView.bounds.width > 100 else { return }
+            guard width != laidOutWidth else { requestMoreIfNeeded(); return }
             layout.invalidateLayout()
             resizeWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.parent != nil else { return }
-                    self.measureHeader()
-                    self.layouts.removeAll()       // 宽度变了：全部重排
-                    for id in self.ids { _ = self.layoutFor(id) }
-                    self.layout.invalidateLayout()
-                    for item in self.collectionView.visibleItems() {
-                        if let row = item as? CommentRowItem, let path = self.collectionView.indexPath(for: item),
-                           path.item < self.ids.count { self.configure(row.row, id: self.ids[path.item]) }
-                    }
-                }
+                MainActor.assumeIsolated { self?.relayout() }
             }
             resizeWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+        }
+
+        /// 宽度变了：全部重排，屏幕最上面那条评论留在原来的位置。
+        private func relayout() {
+            guard parent != nil else { return }
+            let clip = scrollView.contentView
+            let top = clip.bounds.minY
+            let anchor = top <= 0 ? nil : layout.layoutAttributesForElements(in: clip.bounds).first?.indexPath
+            let offset = anchor.flatMap { layout.layoutAttributesForItem(at: $0)?.frame.minY }.map { top - $0 } ?? 0
+
+            laidOutWidth = width
+            measureFooter()
+            layouts.removeAll()
+            for id in ids { _ = layoutFor(id) }
+            layout.invalidateLayout()
+            for item in collectionView.visibleItems() {
+                if let row = item as? CommentRowItem, let path = collectionView.indexPath(for: item),
+                   path.item < ids.count { configure(row.row, id: ids[path.item]) }
+            }
+            collectionView.layoutSubtreeIfNeeded()
+            if let anchor, let frame = layout.layoutAttributesForItem(at: anchor)?.frame {
+                clip.scroll(to: NSPoint(x: 0, y: frame.minY + min(offset, frame.height)))
+                scrollView.reflectScrolledClipView(clip)
+            }
         }
     }
 }

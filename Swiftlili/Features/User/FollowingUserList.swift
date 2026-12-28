@@ -14,6 +14,9 @@ struct FollowingUserList: NSViewRepresentable {
     var onOpen: (Int64) -> Void
     /// 最后一行出现，该加载下一页了。
     var onReachEnd: (FollowingUser) -> Void
+    /// 固定在上面的筛选框（`PinnedHeaderPage`）的高度，列表从它后面滚过。
+    var pinnedHeader: CGFloat = 0
+    var onScrolled: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -37,12 +40,19 @@ struct FollowingUserList: NSViewRepresentable {
         scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.revealSelectionIfNeeded() }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        if #unavailable(macOS 26.0) { scroll.automaticallyAdjustsContentInsets = false }
         scroll.documentView = table
         context.coordinator.attach(table)
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) { context.coordinator.update(self) }
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if let scroll = scroll as? FollowingScrollView {
+            scroll.pinnedHeader = pinnedHeader
+            scroll.onScrolled = onScrolled
+        }
+        context.coordinator.update(self)
+    }
 
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
@@ -147,7 +157,8 @@ struct FollowingUserList: NSViewRepresentable {
     }
 }
 
-private final class FollowingScrollView: NSScrollView {
+private final class FollowingScrollView: VideoGridScrollView {
+    override var showsBackToTop: Bool { false }
     var onLayout: () -> Void = {}
     override func layout() { super.layout(); onLayout() }
 }
@@ -155,6 +166,16 @@ private final class FollowingScrollView: NSScrollView {
 private final class FollowingTableView: NSTableView {
     /// 分隔线由每一行自己画；默认实现还会在末行以下的空白处接着画。
     override func drawGrid(inClipRect clipRect: NSRect) {}
+
+    /// 上下键选到的行不能停在筛选框和工具栏后面。
+    override func scrollRowToVisible(_ row: Int) {
+        super.scrollRowToVisible(row)
+        guard let scroll = enclosingScrollView, row >= 0, row < numberOfRows else { return }
+        let clip = scroll.contentView, y = rect(ofRow: row).minY - scroll.contentInsets.top
+        guard clip.bounds.minY > y else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
 }
 
 /// 分隔线从文字左侧开始，挨着选中行时不画。

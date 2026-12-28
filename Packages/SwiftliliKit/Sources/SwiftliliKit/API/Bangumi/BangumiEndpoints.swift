@@ -147,9 +147,9 @@ public struct BangumiRankEndpoint: BiliEndpoint {
     public typealias Response = PGCEnvelope<BangumiRankPayload>
     public let host = "api.bilibili.com"
     public let path = "/pgc/web/rank/list"
-    public let day: Int
-    public var queryItems: [URLQueryItem] { [.init(name: "day", value: String(day)), .init(name: "season_type", value: "1")] }
-    public init(day: Int = 3) { self.day = day }
+    /// 番剧（`season_type=1`）的三日榜和周榜服务器给的是同一份，所以只有一个榜。
+    public var queryItems: [URLQueryItem] { [.init(name: "day", value: "3"), .init(name: "season_type", value: "1")] }
+    public init() {}
 }
 
 public struct BangumiRankPayload: Decodable, Sendable {
@@ -402,6 +402,7 @@ public struct BangumiSearchEndpoint: BiliEndpoint {
 
 public struct BangumiSearchPayload: Decodable, Sendable {
     public let cards: [BangumiCard]
+    public let numPages: Int?
     private struct Score: Decodable { let score: Double? }
     private struct Badge: Decodable { let text: String? }
     private struct Item: Decodable {
@@ -412,10 +413,11 @@ public struct BangumiSearchPayload: Decodable, Sendable {
             case mediaScore = "media_score", badges
         }
     }
-    private enum CodingKeys: String, CodingKey { case result }
+    private enum CodingKeys: String, CodingKey { case result, numPages }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let items = (try? c.decode([Lossy<Item>].self, forKey: .result).compactMap(\.value)) ?? []
+        numPages = try? c.decode(Int.self, forKey: .numPages)
         cards = items.map { i in
             let sub = [i.areas, i.indexShow].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             return BangumiCard(seasonID: i.seasonID, title: bangumiPlainTitle(i.title), cover: secureURL(i.cover), horizontalCover: nil,

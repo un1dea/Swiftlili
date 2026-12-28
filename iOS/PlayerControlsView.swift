@@ -104,6 +104,10 @@ struct PlayerControlsView: View {
                 .opacity(shown ? 1 : 0)
                 .allowsHitTesting(shown)
         }
+        .onAppear { StatusBarStyleCenter.shared.setControlsShown(shown) }
+        .onChange(of: shown) { StatusBarStyleCenter.shared.setControlsShown($0) }
+        // 换成听视频后控件常驻，状态栏也一直在。
+        .onDisappear { StatusBarStyleCenter.shared.setControlsShown(true) }
         .animation(.easeInOut(duration: 0.2), value: playback.controlsVisible)
         .animation(.easeOut(duration: 0.2), value: playback.isBuffering)
     }

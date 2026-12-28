@@ -46,7 +46,16 @@ struct DynamicView: View {
 
     // MARK: 时间线
 
+    /// 没有页头，但工具栏的底和选中某位 UP 主时一样只铺在右栏，不盖到左边的列表上面。
     private var timeline: some View {
+        PinnedHeaderPage(topPadding: 0, bottomPadding: 0) {
+            Color.clear.frame(height: 0)
+        } content: { _, toolbarHeight, onScrolled in
+            timelineContent(toolbarHeight, onScrolled)
+        }
+    }
+
+    private func timelineContent(_ toolbarHeight: CGFloat, _ onScrolled: @escaping (Bool) -> Void) -> some View {
         ZStack {
             TimelineList(
                 items: model.items,
@@ -71,10 +80,10 @@ struct DynamicView: View {
                 },
                 onNearEnd: { Task { await model.loadMore() } },
                 restoreKey: "dynamic",
-                isLoadingMore: !model.items.isEmpty && (model.isLoading || model.hasMore)
+                isLoadingMore: !model.items.isEmpty && (model.isLoading || model.hasMore),
+                onScrolled: onScrolled
             )
-            .ignoresSafeArea(.container, edges: .top)
-            emptyOrLoading
+            emptyOrLoading.padding(.top, toolbarHeight)
             VStack { Spacer(); footer }.allowsHitTesting(model.errorMessage != nil && !model.items.isEmpty)
         }
     }

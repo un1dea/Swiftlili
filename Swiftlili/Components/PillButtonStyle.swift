@@ -8,24 +8,30 @@ import SwiftUI
 struct PillButtonStyle: ButtonStyle {
     enum Kind { case normal, prominent, destructive, tile }
     var kind: Kind = .normal
+    /// 与别的控件排在一起时指定高度，不跟随 `.controlSize`。
+    var fixedHeight: CGFloat?
+    var fill: Color = .glassFill
 
-    func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration, kind: kind) }
+    func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration, kind: kind, fixedHeight: fixedHeight, fill: fill) }
 
     private struct Pill: View {
         let configuration: Configuration
         let kind: Kind
+        let fixedHeight: CGFloat?
+        let fill: Color
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.controlSize) private var controlSize
         @State private var hovering = false
 
         private var height: CGFloat {
+            if let fixedHeight { return fixedHeight }
             switch controlSize {
             case .mini, .small: return 24
             case .regular: return 28
             default: return 36
             }
         }
-        private var padding: CGFloat { height == 24 ? 11 : height == 28 ? 14 : 18 }
+        private var padding: CGFloat { height == 24 ? 11 : height == 28 ? 14 : height == 32 ? 16 : 18 }
         private var shape: RoundedRectangle {
             RoundedRectangle(cornerRadius: kind == .tile ? 12 : height / 2, style: .continuous)
         }
@@ -51,7 +57,7 @@ struct PillButtonStyle: ButtonStyle {
                 .padding(.horizontal, kind == .tile ? 0 : padding)
                 .frame(height: kind == .tile ? nil : height)
                 .background(feedback, in: shape)
-                .background(kind == .prominent ? Color.glassHighlight : Color.glassFill, in: shape)
+                .background(kind == .prominent ? Color.glassHighlight : fill, in: shape)
                 .contentShape(shape)
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovering = $0 }
