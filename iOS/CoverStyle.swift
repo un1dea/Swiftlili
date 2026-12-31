@@ -37,12 +37,16 @@ extension UIImage {
 /// 综合热门推荐理由的分类：不透明的亮底和图标，和 macOS 版同一套。
 enum CoverTagKind {
     case views, likes, shares, rising
+    /// UP 主主页的合集 / 系列卡片。
+    case season, series
 
     init?(_ text: String) {
         if text.hasSuffix("播放") { self = .views }
         else if text.hasSuffix("点赞") { self = .likes }
         else if text.hasSuffix("分享") { self = .shares }
         else if text.hasSuffix("飙升") { self = .rising }
+        else if text == "合集" { self = .season }
+        else if text == "系列" { self = .series }
         else { return nil }
     }
 
@@ -52,6 +56,8 @@ enum CoverTagKind {
         case .likes: CoverStyle.accentTag
         case .shares: UIColor(red: 0.204, green: 0.78, blue: 0.349, alpha: 1)
         case .rising: UIColor(red: 1, green: 0.584, blue: 0, alpha: 1)
+        case .season: CoverStyle.accentTag
+        case .series: UIColor(red: 0, green: 0.682, blue: 0.925, alpha: 1)
         }
     }
 
@@ -61,6 +67,8 @@ enum CoverTagKind {
         case .likes: "IconTagLikes"
         case .shares: "IconTagShares"
         case .rising: "IconTagRising"
+        case .season: "IconTagSeason"
+        case .series: "IconTagSeries"
         }
     }
 }

@@ -48,13 +48,7 @@ struct AccountPopoverView: View {
                             .background(Capsule().fill(Color.glassHighlight))
                     }
                     if let level = nav?.levelInfo?.currentLevel {
-                        Text("LV\(level)")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(Color.glassOnHighlight)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(red: 0.95, green: 0.25, blue: 0.2)))
-                            .accessibilityLabel("等级 \(level)")
+                        LevelBadge(level: level, isSeniorMember: nav?.isSeniorMember == true, height: 14)
                     }
                 }
                 .frame(height: 17)

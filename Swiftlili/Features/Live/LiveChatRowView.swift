@@ -5,6 +5,7 @@ import SwiftliliKit
 struct LiveChatRow: Identifiable, Equatable {
     let item: LiveChatModel.Item
     let giftIcon: URL?
+    let wealthIcon: URL?
     var id: Int { item.id }
 }
 
@@ -113,7 +114,7 @@ final class LiveChatLayout {
     init(_ row: LiveChatRow, width: CGFloat) {
         self.width = width
         switch row.item.kind {
-        case .danmaku(let m): danmaku(m)
+        case .danmaku(let m): danmaku(m, wealthIcon: row.wealthIcon)
         case .gift(let g): gift(g, icon: row.giftIcon)
         case .superChat(let s): superChat(s)
         // 进场 / 关注是背景噪音：单行、更小、更淡。
@@ -131,20 +132,22 @@ final class LiveChatLayout {
     // MARK: 各类消息
 
     /// 第一行徽章 + 昵称，第二行内容。
-    private func danmaku(_ m: LiveDanmakuMessage) {
+    private func danmaku(_ m: LiveDanmakuMessage, wealthIcon: URL?) {
         var x: CGFloat = 4
         var y: CGFloat = 5
-        let level = m.userLevel > 0 ? string("UL\(m.userLevel)", 9.5, .bold, .secondaryLabelColor) : nil
-        let levelWidth = level.map { ceil($0.size().width) + 10 } ?? 0
+        // 大航海、荣耀等级、粉丝牌；图没到时先空着位置。
+        if let url = m.guardIconURL {
+            image(url, 60, NSRect(x: x, y: y, width: 15, height: 15))
+            x += 19
+        }
+        if m.wealthLevel > 0 {
+            if let wealthIcon { image(wealthIcon, 108, NSRect(x: x, y: y - 0.5, width: 36, height: 16)) }
+            x += 40
+        }
         if let medal = m.medal { x += self.medal(medal, x: x, y: y) + 5 }
         let name = string(m.userName, 11.5, .medium, .secondaryLabelColor, truncates: true)
-        let nameWidth = min(ceil(name.size().width) + 1, max(width - 4 - x - (level == nil ? 0 : levelWidth + 5), 20))
+        let nameWidth = min(ceil(name.size().width) + 1, max(width - 4 - x, 20))
         text(name, NSRect(x: x, y: y, width: nameWidth, height: 15))
-        x += nameWidth + 5
-        if let level {
-            fill(NSRect(x: x, y: y, width: levelWidth, height: 15), radius: 4, [NSColor.labelColor.withAlphaComponent(0.055)])
-            text(level, NSRect(x: x + 5, y: y + 1.5, width: levelWidth - 5, height: 12))
-        }
         y += 18
         if m.stickerURL == nil || !m.text.isEmpty {
             y += flow(inline(m), x: 4, y: y, width: width - 8)

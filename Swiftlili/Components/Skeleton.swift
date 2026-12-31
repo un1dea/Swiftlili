@@ -125,40 +125,43 @@ struct VideoGridSkeleton: View {
     }
 }
 
-/// 动态时间线（680pt 阅读列）的骨架屏：头像 + 名字 + 几行正文 + 配图。
+/// 动态时间线（640pt 阅读列）的骨架屏：头像 + 名字 + 几行正文 + 配图。
 struct TimelineSkeleton: View {
-    var columnWidth: CGFloat = 680
+    var columnWidth: CGFloat = 640
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                ForEach(0..<3, id: \.self) { _ in card.padding(.vertical, 14) }
+                ForEach(0..<3, id: \.self) { _ in
+                    TimelineSkeletonCard().padding(.vertical, 18)
+                    Divider()
+                }
             }
-            .frame(width: min(columnWidth, proxy.size.width - 32), alignment: .leading)
+            .frame(width: min(columnWidth, proxy.size.width - 48), alignment: .leading)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-            .padding(.top, 12)
             .clipped()
         }
         .skeletonShimmer()
         .allowsHitTesting(false)
     }
-
-    private var card: some View { TimelineSkeletonCard() }
 }
 
-/// 一条动态的骨架卡片（翻页时追加在时间线末尾）。
+/// 一条动态的骨架（翻页时追加在时间线末尾）。和 `DynamicCard` 同一套位置。
 struct TimelineSkeletonCard: View {
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 14) {
             SkeletonCircle(size: 44)
-            VStack(alignment: .leading, spacing: 9) {
-                SkeletonBar(width: 120, height: 13)
-                SkeletonBar(width: 70, height: 10)
+            VStack(alignment: .leading, spacing: 11) {
+                SkeletonBar(width: 160, height: 13).padding(.top, 4)
                 SkeletonBar(height: 12)
-                SkeletonBar(width: 360, height: 12)
-                SkeletonBar(width: 240, height: 12)
-                SkeletonBar(height: 150, radius: 10).padding(.top, 4)
+                Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.09)))
+                SkeletonBar(width: 260, height: 14)
+                HStack(spacing: 36) { ForEach(0..<3, id: \.self) { _ in SkeletonBar(width: 40, height: 14) } }
+                    .padding(.vertical, 7)
             }
         }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -246,7 +249,7 @@ struct ProfileHeaderSkeleton: View {
                 SkeletonBar(width: 180, height: 11).frame(height: 16)
             }
             Spacer(minLength: 12)
-            if showsFollow { SkeletonBar(width: 112, height: 36, radius: 18) }
+            if showsFollow { SkeletonBar(width: 112, height: 36, radius: ControlCorner.radius(36)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .skeletonShimmer()
@@ -376,7 +379,7 @@ struct FollowingsSkeleton: View {
                         SkeletonBar(width: 220, height: 10)
                     }
                     Spacer(minLength: 12)
-                    SkeletonBar(width: 180, height: 28, radius: 14)
+                    SkeletonBar(width: 180, height: 28, radius: ControlCorner.radius(28))
                     SkeletonBar(width: 76, height: 28, radius: 14)
                 }
                 .frame(height: 36)
@@ -447,7 +450,7 @@ struct UserPageSkeleton: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 ProfileHeaderSkeleton()
-                SkeletonBar(width: 180, height: 28, radius: 14).skeletonShimmer()
+                SkeletonBar(width: 180, height: 28, radius: ControlCorner.radius(28)).skeletonShimmer()
             }
             .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
             Divider().opacity(0.6)

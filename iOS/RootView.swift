@@ -110,6 +110,9 @@ struct SectionScreen: View {
             .environment(\.openBangumiList) { path.append($0) }
             .environment(\.openUser) { path.append(UserRoute(mid: $0)) }
             .environment(\.openSearch) { path.append(SearchRoute(query: $0)) }
+            .environment(\.openCollection) { path.append($0) }
+            .environment(\.openArticle) { path.append(ArticleRoute(ref: $0)) }
+            .environment(\.openMessages) { path.append(MessagesRoute()) }
     }
 
     var body: some View {
@@ -122,7 +125,13 @@ struct SectionScreen: View {
                 .navigationDestination(for: BangumiListRoute.self) { routed(BangumiListScreen(route: $0)) }
                 .navigationDestination(for: BangumiRoute.self) { routed(BangumiDetailScreen(seasonID: $0.seasonID)) }
                 .navigationDestination(for: UserRoute.self) { routed(UserScreen(mid: $0.mid)) }
+                .navigationDestination(for: CollectionRoute.self) { routed(UserCollectionScreen(route: $0)) }
                 .navigationDestination(for: SearchRoute.self) { routed(SearchScreen(initialQuery: $0.query)) }
+                .navigationDestination(for: ArticleRoute.self) { routed(ArticleScreen(ref: $0.ref)) }
+                .navigationDestination(for: MessagesRoute.self) { _ in routed(MessagesScreen()) }
+                #if DEBUG
+                .navigationDestination(for: BlockListRoute.self) { _ in routed(DanmakuBlockScreen()) }
+                #endif
         }
         #if DEBUG
         .onAppear {
@@ -155,6 +164,19 @@ struct SectionScreen: View {
             }
             if section == .home, args.contains("-debugSearch"), path.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { path.append(SearchRoute(query: "x")) }
+            }
+            // 调试：`-debugMessages` 消息中心；`-debugArticle opus:动态ID|cv:专栏号` 专栏页；`-debugBlockList` 屏蔽词页。
+            if section == .home, args.contains("-debugMessages"), path.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { path.append(MessagesRoute()) }
+            }
+            if section == .home, let i = args.firstIndex(of: "-debugArticle"), args.indices.contains(i + 1), path.isEmpty {
+                let parts = args[i + 1].split(separator: ":").map(String.init)
+                if parts.count == 2, let ref: ArticleRef = parts[0] == "cv" ? Int64(parts[1]).map(ArticleRef.cv) : .opus(parts[1]) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { path.append(ArticleRoute(ref: ref)) }
+                }
+            }
+            if section == .home, args.contains("-debugBlockList"), path.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { path.append(BlockListRoute()) }
             }
             guard section == .home, let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1),
                   path.isEmpty else { return }

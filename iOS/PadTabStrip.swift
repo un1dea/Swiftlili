@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SwiftliliKit
 
 /// iPad 标签栏的本体（`PadTabBar` 里那条胶囊）：点按切换，也可以按住高亮块滑到别的栏目，松手切换；滑出标签栏再松手则取消。
 ///
@@ -66,6 +67,14 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
     private var isTracking = false
     private var isDragging = false
     private var start: CGPoint = .zero
+
+    // 果冻形变。跟手时由 `ticker` 逐帧推进；松手、点击时整段预先算好。
+    private var jelly = Jelly()
+    private var ticker: CADisplayLink?
+    private var speed: CGFloat = 0
+    private var movedAt: CFTimeInterval = 0
+    /// 上一次手指移动到的栏目位置。
+    private var fingerPosition: CGFloat = 0
 
     init(selection: AppSection, isSide: Bool) {
         self.isSide = isSide
@@ -145,9 +154,50 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
 
     private func placePill(_ position: CGFloat) {
         let target = frame(at: position)
-        pill.bounds = CGRect(origin: .zero, size: target.size)
         pill.center = CGPoint(x: target.midX, y: target.midY)
-        pill.layer.cornerRadius = min(target.width, target.height) / 2
+        shapePill(target)
+    }
+
+    /// 只改大小和圆角，不碰位置：正在追手指的动画照常走。
+    private func shapePill(_ target: CGRect) {
+        let shape = jelly.shape(target, vertical: isSide)
+        pill.bounds = CGRect(origin: .zero, size: shape.size)
+        pill.layer.cornerRadius = min(shape.width, shape.height) / 2
+    }
+
+    // MARK: 果冻形变
+
+    private func finger(movedTo position: CGFloat) {
+        let now = CACurrentMediaTime()
+        speed = (position - fingerPosition) * step / CGFloat(max(now - movedAt, 1.0 / 120))
+        fingerPosition = position
+        movedAt = now
+        guard ticker == nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        ticker = link
+    }
+
+    private func stopTicking() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    /// 手指停住后没有回调了，回弹靠这里走完；停稳就撤掉。
+    @objc private func tick(_ link: CADisplayLink) {
+        let current = CACurrentMediaTime() - movedAt < 0.05 ? speed : 0
+        let elapsed = CGFloat(min(max(link.targetTimestamp - link.timestamp, 0), 1.0 / 30))
+        for _ in 0..<2 { jelly.advance(speed: current, by: elapsed / 2) }
+        if current == 0, !jelly.isMoving {
+            jelly = Jelly()
+            stopTicking()
+        }
+        shapePill(frame(at: fingerPosition))
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopTicking(); jelly = Jelly() }
     }
 
     // MARK: 选中
@@ -168,7 +218,19 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
 
     private func settle(on index: Int) {
         highlight(index)
+        let from = pill.layer.presentation()?.position ?? pill.center
+        let state = jelly
+        jelly = Jelly()
+        stopTicking()
+        pill.layer.removeWobble()
         animate(duration: 0.4, damping: 0.8) { self.placePill(CGFloat(index)) }
+        // 弹簧参数和上面的 `UIView.animate` 大致对应。
+        let rest = frame(at: CGFloat(index))
+        let distance = isSide ? rest.midY - from.y : rest.midX - from.x
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled,
+              let shapes = state.shapes(sliding: rest, distance: distance, velocity: 0,
+                                        stiffness: 210, damping: 23, vertical: isSide) else { return }
+        pill.layer.addWobble(shapes, rest: rest)
     }
 
     private func animate(duration: TimeInterval, damping: CGFloat, _ changes: @escaping () -> Void) {
@@ -200,6 +262,8 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
             isTracking = true
             isDragging = false
             start = point
+            fingerPosition = CGFloat(highlighted)
+            movedAt = CACurrentMediaTime()
         case .changed:
             if !isDragging {
                 guard hypot(point.x - start.x, point.y - start.y) > 8 else { return }
@@ -207,6 +271,7 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
             }
             // 每次移动都用很短的动画追过去：起手时高亮块滑到手指下面，之后贴着手指走。
             highlight(Int(position.rounded()))
+            finger(movedTo: position)
             animate(duration: 0.18, damping: 1) { self.placePill(position) }
         case .ended:
             isTracking = false

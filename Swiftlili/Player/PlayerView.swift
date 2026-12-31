@@ -473,7 +473,7 @@ struct VolumeControl: View {
                 slider
                     .frame(width: 28, height: trackHeight)
                     .padding(.vertical, 10)
-                    .playerChip(.capsule)
+                    .playerChip(.capsule, floating: true)
                     .onHover { setHover($0) }
                     .background(bridge)
                     .fixedSize()
@@ -880,6 +880,7 @@ struct PlayerStage: View, Equatable {
     private func revealControls() {
         guard !isMini, !speedBoostArmed else { return }
         hideControlsTask?.cancel()
+        keepsControlsMounted = false
         if !controlsVisible {
             withAnimation(.easeOut(duration: 0.15)) { controlsVisible = true }
         }

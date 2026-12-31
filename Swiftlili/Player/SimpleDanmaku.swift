@@ -136,7 +136,8 @@ final class SimpleDanmakuView: NSView {
             recentTimes.append(m.time)
         }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        guard let image = Self.render(m.text, color: m.color, fontSize: max(13, fontSize * 0.72), maxWidth: floor(bounds.width * 0.3), scale: scale, own: own) else { return }
+        let textSize = max(13, fontSize * 0.72), maxWidth = floor(bounds.width * 0.3)
+        guard let image = Self.render(m.text, emotes: m.emotes, color: m.color, fontSize: textSize, maxWidth: maxWidth, scale: scale, own: own) else { return }
         let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let layer = CALayer()
         layer.contents = image
@@ -149,6 +150,15 @@ final class SimpleDanmakuView: NSView {
         layer.position = CGPoint(x: bounds.width - 12, y: baseline + Self.spacing)
         self.layer?.addSublayer(layer)
         CATransaction.commit()
+        // 表情图还没下载到：位置先空着，到了换一张同样大小的图。
+        let missing = m.emotes.values.filter { DanmakuEmotes.image($0) == nil }
+        if !missing.isEmpty, m.text.contains("[") {
+            Task { [weak layer] in
+                await DanmakuEmotes.load(Array(missing))
+                guard let layer, layer.superlayer != nil else { return }
+                layer.contents = Self.render(m.text, emotes: m.emotes, color: m.color, fontSize: textSize, maxWidth: maxWidth, scale: scale, own: own)
+            }
+        }
         items.insert(Live(layer: layer, endTime: (own ? now : min(now, m.time)) + Self.lifetime, isOwn: own), at: 0)
         layoutRows(animated: animated)
         if animated {
@@ -206,13 +216,32 @@ final class SimpleDanmakuView: NSView {
 
     // MARK: 渲染（胶囊底的位图，按 文字+颜色+字号+限宽 缓存；超长的文字末尾用省略号）
 
-    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, maxWidth: CGFloat, scale: CGFloat, own: Bool = false) -> CGImage? {
-        let key = "\(own)|\(text)|\(color)|\(Int(fontSize * 10))|\(Int(maxWidth))|\(Int(scale))" as NSString
+    private static func render(_ text: String, emotes: [String: URL], color: UInt32, fontSize: CGFloat, maxWidth: CGFloat, scale: CGFloat, own: Bool = false) -> CGImage? {
+        let runs = DanmakuRun.split(text, emotes: emotes)
+        let urls = runs.compactMap { if case .emote(let url) = $0 { return url } else { return nil } }
+        let loaded = urls.filter { DanmakuEmotes.image($0) != nil }.count
+        let key = "\(own)|\(text)|\(color)|\(Int(fontSize * 10))|\(Int(maxWidth))|\(Int(scale))|\(urls.count).\(loaded)" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let fill = NSColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                            blue: CGFloat(color & 255) / 255, alpha: 1)
-        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        var textSize = (text as NSString).size(withAttributes: [.font: font])
+        // 表情作为附件排进文字里，超长时和文字一起截断。
+        let side = floor(textSize.height)
+        let styled = NSMutableAttributedString()
+        for run in runs {
+            switch run {
+            case .text(let piece): styled.append(NSAttributedString(string: piece))
+            case .emote(let url):
+                let attachment = NSTextAttachment()
+                attachment.image = DanmakuEmotes.image(url).map { NSImage(cgImage: $0, size: NSSize(width: side, height: side)) }
+                    ?? NSImage(size: NSSize(width: side, height: side))
+                attachment.bounds = NSRect(x: 0, y: font.descender, width: side, height: side)
+                styled.append(NSAttributedString(attachment: attachment))
+            }
+        }
+        styled.addAttributes([.font: font, .foregroundColor: fill], range: NSRange(location: 0, length: styled.length))
+        if !urls.isEmpty { textSize.width = styled.size().width }
         let padX: CGFloat = 10, padY: CGFloat = 5
         let w = min(ceil(textSize.width) + padX * 2, maxWidth), h = ceil(textSize.height) + padY * 2
         let pw = Int(ceil(w * scale)), ph = Int(ceil(h * scale))
@@ -234,8 +263,8 @@ final class SimpleDanmakuView: NSView {
         }
         let truncating = NSMutableParagraphStyle()
         truncating.lineBreakMode = .byTruncatingTail
-        (text as NSString).draw(in: CGRect(x: padX, y: padY, width: w - padX * 2, height: ceil(textSize.height)),
-                                withAttributes: [.font: font, .foregroundColor: fill, .paragraphStyle: truncating])
+        styled.addAttribute(.paragraphStyle, value: truncating, range: NSRange(location: 0, length: styled.length))
+        styled.draw(in: CGRect(x: padX, y: padY, width: w - padX * 2, height: ceil(textSize.height)))
         guard let image = ctx.makeImage() else { return nil }
         imageCache.setObject(image, forKey: key)
         return image

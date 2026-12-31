@@ -45,6 +45,11 @@ final class VideoCardView: NSView {
     private var isLiveOffline = false
     private static let liveFont = NSFont.systemFont(ofSize: 11, weight: .bold)
 
+    /// 「不感兴趣」的遮盖层，用到时才建。
+    private var dislikeOverlay: DislikeOverlayLayer?
+    private(set) var disliked: DislikeReason?
+    /// 悬停预览，第一次悬停时才建。
+    private var preview: CoverPreview?
     private(set) var videoID: String?
     private var imageTask: Task<Void, Never>?
     private var configuredAt: CFTimeInterval = 0
@@ -164,8 +169,10 @@ final class VideoCardView: NSView {
     /// 翻页占位：灰色封面 + 三条灰条，轻轻呼吸（开了"减少动态效果"就不动）。
     func configureSkeleton() {
         imageTask?.cancel(); imageTask = nil
+        preview?.stop()
         videoID = nil
         isSkeleton = true
+        setDisliked(nil, animated: false)
         title = ""; creator = ""; stats = ""; duration = ""; tagString = ""
         setImage(nil, animated: false)
         CATransaction.begin()
@@ -235,7 +242,12 @@ final class VideoCardView: NSView {
 
     func configure(with video: Video) {
         endSkeleton()
-        creatorName = video.ownerID == nil ? "" : video.creator
+        // 悬停着的卡片换了视频（静默刷新把别的挪到了指针下面）：预览跟着换；还是同一个就接着放。
+        let replaced = videoID != video.id
+        defer { if replaced { updatePreview() } }
+        // 同一张卡片刚点了「不感兴趣」/ 撤销：淡入淡出过去。
+        setDisliked(video.disliked, animated: !replaced)
+        creatorName = video.ownerID == nil || video.disliked != nil ? "" : video.creator
         setCreatorHovered(false)
         videoID = video.id
         title = video.title; creator = video.creator
@@ -310,7 +322,48 @@ final class VideoCardView: NSView {
         videoID = nil
         setHovered(false, animated: false)
         setCreatorHovered(false)
+        setDisliked(nil, animated: false)
         setImage(nil, animated: false)
+    }
+
+    // MARK: 不感兴趣
+
+    private func setDisliked(_ reason: DislikeReason?, animated: Bool) {
+        guard reason != disliked else { return }
+        disliked = reason
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.25
+            layer?.add(fade, forKey: "dislike")
+        }
+        if let reason {
+            setHovered(false, animated: false)
+            let overlay = dislikeOverlay ?? DislikeOverlayLayer(radius: VideoGridMetrics.thumbnailRadius)
+            if dislikeOverlay == nil { coverGroup.addSublayer(overlay); dislikeOverlay = overlay }
+            overlay.reason = reason
+            overlay.isHidden = false
+            updateDislikeImage()
+        } else {
+            dislikeOverlay?.isHidden = true
+        }
+        for l in [titleLayer, creatorLayer, statsLayer, upMark] { l.opacity = reason == nil ? 1 : 0.35 }
+        CATransaction.commit()
+        needsLayout = true
+    }
+
+    private func updateDislikeImage() {
+        guard disliked != nil, let videoID else { return }
+        // 切换视频时 `videoID` 还没换过来的那一下由 `setImage` 补上。
+        let cover = imageLayer.contents.map { $0 as! CGImage }
+        dislikeOverlay?.setCover(cover, key: videoID)
+    }
+
+    /// 点（卡片自己的坐标）落在「撤销」按钮上。
+    func isOverUndo(_ point: NSPoint) -> Bool {
+        disliked != nil && (dislikeOverlay?.buttonFrame.insetBy(dx: -6, dy: -6).contains(point) ?? false)
     }
 
     private func setImage(_ image: NSImage?, animated: Bool) {
@@ -326,6 +379,7 @@ final class VideoCardView: NSView {
         imageLayer.contents = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         CATransaction.commit()
         coverScrim.tint(image?.luma)
+        updateDislikeImage()
         updateRestShadow()
         if image != nil { stopCoverPulse() }
         // 悬停时封面才加载好：这时再补上投影；换成没有图的状态则收掉。
@@ -336,10 +390,35 @@ final class VideoCardView: NSView {
     /// 整张卡片（封面 + 文字）一起放大并浮起，像 tvOS 的焦点效果：只是图层变换，不参与布局，所以不会挤到旁边的卡片；
     /// 悬停的那张抬到同级图层之上，放大后压在邻居上面。
     func setHovered(_ hovered: Bool, animated: Bool = true) {
+        let hovered = hovered && disliked == nil
         guard hovered != isHovered else { return }
         isHovered = hovered
         coverGroup.setCoverZoomed(hovered, animated: animated)
         updateTitleColor()
+        updatePreview()
+    }
+
+    private func updatePreview() {
+        guard isHovered, window != nil, !isLiveCard, !isSkeleton, let videoID, !videoID.hasPrefix(Video.collectionPrefix), SettingsStore.shared.coverPreview,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { preview?.stop(); return }
+        let preview = self.preview ?? makePreview()
+        preview.start(bvid: videoID)
+    }
+
+    private func makePreview() -> CoverPreview {
+        let preview = CoverPreview(cornerRadius: VideoGridMetrics.thumbnailRadius)
+        // 盖住封面图，仍垫在渐变、数据和进度条下面。
+        imageContainer.insertSublayer(preview.layer, above: imageLayer)
+        coverGroup.addSublayer(preview.progress)
+        preview.layout(in: imageContainer.bounds)
+        self.preview = preview
+        return preview
+    }
+
+    /// 离开窗口（换页）时系统不一定补发鼠标离开。
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { preview?.stop() }
     }
 
     // MARK: Layout
@@ -374,6 +453,8 @@ final class VideoCardView: NSView {
         edge.frame = imageContainer.bounds
         imageLayer.bounds = CGRect(x: 0, y: 0, width: width, height: thumbHeight)
         imageLayer.position = CGPoint(x: width / 2, y: thumbHeight / 2)
+        preview?.layout(in: imageContainer.bounds)
+        dislikeOverlay?.layout(in: imageContainer.bounds, scale: scale)
 
         // 历史记录卡片（有观看进度）：内缩的圆头细条，数据行在它上面，和进度条左对齐。
         let hasBar = watchedFraction != nil && !isLiveCard
@@ -469,7 +550,76 @@ final class VideoCardView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
-        isLiveCard ? "\(isLiveOffline ? "未开播" : "直播")，\(title)，\(creator)，\(stats)" : "\(title)，\(creator)，\(stats)，时长 \(duration)"
+        if let disliked { return "\(title)，\(disliked.notice)" }
+        return isLiveCard ? "\(isLiveOffline ? "未开播" : "直播")，\(title)，\(creator)，\(stats)" : "\(title)，\(creator)，\(stats)，时长 \(duration)"
+    }
+}
+
+/// 「不感兴趣」生效后盖在封面上：模糊的封面 + 难过脸 + 说明 + 撤销。全是图层。
+private final class DislikeOverlayLayer: CALayer {
+    private let picture = CALayer(), shade = CALayer(), face = CALayer()
+    private let message = CATextLayer(), button = CALayer(), buttonText = CATextLayer()
+    var reason = DislikeReason.content { didSet { message.string = reason.notice } }
+    var buttonFrame: CGRect { button.frame }
+
+    nonisolated(unsafe) private static let messageFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    nonisolated(unsafe) private static let buttonFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let faceImage: CGImage? = {
+        guard let image = NSImage(named: "IconFaceSad") else { return nil }
+        return NSImage(size: NSSize(width: 72, height: 72), flipped: false) { rect in
+            image.draw(in: rect)
+            NSColor.white.set(); rect.fill(using: .sourceAtop)
+            return true
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }()
+    nonisolated(unsafe) private static let blurCache: NSCache<NSString, CGImage> = {
+        let c = NSCache<NSString, CGImage>(); c.countLimit = 60; return c
+    }()
+
+    init(radius: CGFloat) {
+        super.init()
+        cornerRadius = radius; cornerCurve = .continuous
+        masksToBounds = true
+        backgroundColor = NSColor(white: 0.25, alpha: 1).cgColor
+        picture.contentsGravity = .resizeAspectFill
+        shade.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        face.contents = Self.faceImage
+        face.contentsGravity = .resizeAspect
+        button.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        button.cornerRadius = 14
+        for (text, font) in [(message, Self.messageFont), (buttonText, Self.buttonFont)] {
+            text.font = font; text.fontSize = font.pointSize
+            text.alignmentMode = .center; text.truncationMode = .end
+            text.foregroundColor = NSColor.white.cgColor
+        }
+        buttonText.string = "撤销"
+        for l in [picture, shade, face, message, button, buttonText] { l.actions = noImplicitActions; addSublayer(l) }
+        actions = noImplicitActions
+    }
+    override init(layer: Any) { super.init(layer: layer) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setCover(_ cover: CGImage?, key: String) {
+        guard let cover else { picture.contents = nil; return }
+        let cacheKey = "\(key)|\(cover.width)" as NSString
+        if let hit = Self.blurCache.object(forKey: cacheKey) { picture.contents = hit; return }
+        let blurred = CoverBlur.blurred(cover)
+        if let blurred { Self.blurCache.setObject(blurred, forKey: cacheKey) }
+        picture.contents = blurred
+    }
+
+    func layout(in rect: CGRect, scale: CGFloat) {
+        frame = rect
+        picture.frame = bounds; shade.frame = bounds
+        for l in [message, buttonText, face] { l.contentsScale = scale }
+        // 图标、说明、按钮作为一组竖直居中。
+        var y = floor((bounds.height - (34 + 8 + 17 + 12 + 28)) / 2)
+        face.frame = CGRect(x: floor((bounds.width - 34) / 2), y: y, width: 34, height: 34)
+        y += 34 + 8
+        message.frame = CGRect(x: 8, y: y, width: max(0, bounds.width - 16), height: 17)
+        y += 17 + 12
+        button.frame = CGRect(x: floor((bounds.width - 72) / 2), y: y, width: 72, height: 28)
+        buttonText.frame = CGRect(x: button.frame.minX, y: y + 6, width: 72, height: 16)
     }
 }
 

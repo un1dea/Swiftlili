@@ -28,6 +28,11 @@ public struct DanmakuMessage: Identifiable, Sendable, Equatable {
     /// 字段 4：字号（像素），常用 18 / 25 / 36，高级弹幕可以任意大。
     public let fontSize: Int
 
+    /// 直播间弹幕里的小表情：`[doge]` → 图片地址。
+    public var emotes: [String: URL] = [:]
+    /// 自己在直播间发的（服务器原样推回来的那条），画面上加框并优先显示。
+    public var isOwn = false
+
     public var isProtected: Bool { attr & 1 != 0 }
     public var isHighLiked: Bool { attr & 4 != 0 }
     public var isAdvanced: Bool { mode == 7 || mode == 8 || mode == 9 }
@@ -52,6 +57,8 @@ public enum DanmakuPool: Int {
 /// 本地弹幕过滤设置。做成值类型，便于快照比较（覆层靠它判断要不要重建画面）。
 public struct DanmakuFilterSettings: Equatable, Sendable {
     public var blockedKeywords: [String] = []
+    /// B 站账号的弹幕屏蔽列表（`DanmakuBlockList`），和本机屏蔽词叠加生效。
+    public var account = DanmakuBlockRules()
     public var blockedColors: Set<UInt32> = []
     public var allowsScroll = true
     public var allowsTop = true
@@ -71,18 +78,24 @@ public struct DanmakuFilterSettings: Equatable, Sendable {
     /// 实测数据里 weight 集中在 8~11，所以有效档位基本只有 9 和 10。
     public var smartLevel = 0
 
+    /// 只看屏蔽词和账号屏蔽列表。直播弹幕没有权重、类型可筛，只过这一层。
+    public func isBlocked(_ message: DanmakuMessage) -> Bool {
+        // 大小写不敏感的子串匹配，与网页端一致。
+        for keyword in blockedKeywords where !keyword.isEmpty {
+            if message.text.localizedCaseInsensitiveContains(keyword) { return true }
+        }
+        return account.blocks(message)
+    }
+
     /// 过滤一条弹幕。顺序对齐 B 站播放器的管线：
     /// 保护位 → 关键词 → 智能等级 → 类型 → 池 → 颜色。
     public func allows(_ message: DanmakuMessage) -> Bool {
         // 1) 保护弹幕永不屏蔽
         if protectsShielded, message.isProtected { return true }
+        if message.isOwn { return true }
 
-        // 2) 关键词（大小写不敏感的子串匹配，与网页端一致）
-        if !blockedKeywords.isEmpty {
-            for keyword in blockedKeywords where !keyword.isEmpty {
-                if message.text.localizedCaseInsensitiveContains(keyword) { return false }
-            }
-        }
+        // 2) 屏蔽词、账号屏蔽列表
+        if isBlocked(message) { return false }
 
         // 3) 高赞优先
         if highLikedOnly, !message.isHighLiked { return false }
@@ -108,7 +121,7 @@ public struct DanmakuFilterSettings: Equatable, Sendable {
 
         return true
     }
-    public init(blockedKeywords: [String] = [], blockedColors: Set<UInt32> = [], allowsScroll: Bool = true, allowsTop: Bool = true, allowsBottom: Bool = true, allowsAdvanced: Bool = true, allowsSubtitle: Bool = true, allowsSpecial: Bool = true, highLikedOnly: Bool = false, protectsShielded: Bool = true, smartLevel: Int = 0) { self.blockedKeywords = blockedKeywords; self.blockedColors = blockedColors; self.allowsScroll = allowsScroll; self.allowsTop = allowsTop; self.allowsBottom = allowsBottom; self.allowsAdvanced = allowsAdvanced; self.allowsSubtitle = allowsSubtitle; self.allowsSpecial = allowsSpecial; self.highLikedOnly = highLikedOnly; self.protectsShielded = protectsShielded; self.smartLevel = smartLevel }
+    public init(blockedKeywords: [String] = [], blockedColors: Set<UInt32> = [], allowsScroll: Bool = true, allowsTop: Bool = true, allowsBottom: Bool = true, allowsAdvanced: Bool = true, allowsSubtitle: Bool = true, allowsSpecial: Bool = true, highLikedOnly: Bool = false, protectsShielded: Bool = true, smartLevel: Int = 0, account: DanmakuBlockRules = DanmakuBlockRules()) { self.account = account; self.blockedKeywords = blockedKeywords; self.blockedColors = blockedColors; self.allowsScroll = allowsScroll; self.allowsTop = allowsTop; self.allowsBottom = allowsBottom; self.allowsAdvanced = allowsAdvanced; self.allowsSubtitle = allowsSubtitle; self.allowsSpecial = allowsSpecial; self.highLikedOnly = highLikedOnly; self.protectsShielded = protectsShielded; self.smartLevel = smartLevel }
 }
 
 public enum DanmakuFilter {

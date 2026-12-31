@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import SwiftliliKit
 
@@ -19,6 +20,8 @@ final class DanmakuSession: ObservableObject {
     }
 
     private var all: [DanmakuMessage] = []
+    /// 直播间里发弹幕走这条消息连接；点播时为 nil。
+    private(set) var liveChat: LiveChatModel?
     private var loadedSegments = Set<Int>()
     private var loadingSegments = Set<Int>()
     private var cid: Int64?
@@ -37,11 +40,19 @@ final class DanmakuSession: ObservableObject {
         canvas.displayOpacity = opacity
         canvas.fontScale = fontScale
         canvas.areaFraction = MobileSettings.shared.danmakuArea
+        // 账号屏蔽列表同步到了、改了、开关动了：按新规则重筛（直播只影响之后到的弹幕）。
+        let list = DanmakuBlockList.shared
+        blockSubscription = list.$rules.combineLatest(list.$isSyncEnabled)
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.refilter() } }
     }
+    private var blockSubscription: AnyCancellable?
 
     /// 换了视频 / 分P：清空旧弹幕，挂到新的播放器上。
     func start(bvid: String, cid: Int64, duration: TimeInterval, player: AVPlayer) {
         stop()
+        DanmakuBlockList.shared.refreshIfStale()
         // 每次开始新的播放都按当前设置取显示区域、默认开关。
         canvas.areaFraction = MobileSettings.shared.danmakuArea
         self.bvid = bvid
@@ -73,8 +84,10 @@ final class DanmakuSession: ObservableObject {
     private var liveCounter: UInt64 = 0
 
     /// 直播间：弹幕时间轴就是播放器当前时间；聊天文字到达时按"此刻"发射。
-    func startLive(player: AVPlayer) {
+    func startLive(player: AVPlayer, chat: LiveChatModel? = nil) {
         stop()
+        DanmakuBlockList.shared.refreshIfStale()
+        liveChat = chat
         self.player = player
         all = []
         canvas.cid = nil
@@ -85,13 +98,19 @@ final class DanmakuSession: ObservableObject {
         canvas.playbackRate = { [weak player] in Double(player?.rate ?? 1) }
     }
 
-    func appendLive(_ texts: [String]) {
-        guard !texts.isEmpty else { return }
+    func appendLive(_ messages: [LiveDanmakuMessage]) {
+        guard !messages.isEmpty else { return }
         let now = (player?.currentTime().seconds ?? 0).finiteOrZero
-        for text in texts {
+        let filter = MobileSettings.shared.danmakuFilter
+        for message in messages {
             liveCounter += 1
-            all.append(DanmakuMessage(id: DanmakuMarks.localID(liveCounter), time: now + 0.05, text: text, color: 0xFFFFFF,
-                                      mode: 1, pool: 0, weight: 0, attr: 0))
+            var item = DanmakuMessage(id: DanmakuMarks.localID(liveCounter), time: now + 0.05, text: message.text, color: 0xFFFFFF,
+                                      mode: 1, pool: 0, weight: 0, attr: 0)
+            item.emotes = message.emotes
+            item.isOwn = message.isOwn
+            if !item.isOwn, filter.isBlocked(DanmakuMessage(id: item.id, time: 0, text: item.text, color: 0, mode: 1, pool: 0, weight: 0, attr: 0,
+                                                           midHash: DanmakuMarks.senderHash(String(message.userID)))) { continue }
+            all.append(item)
         }
         // 只在很长时才裁剪（裁剪会让画布重置一次）。
         if all.count > 3000 { all.removeFirst(all.count - 1500) }
@@ -105,6 +124,7 @@ final class DanmakuSession: ObservableObject {
         canvas.messages = []
         all = []
         cid = nil
+        liveChat = nil
     }
 
     /// 当前所在分段必须加载；离下一段不到 30 秒时顺便预取下一段。
@@ -132,6 +152,12 @@ final class DanmakuSession: ObservableObject {
 
     /// 发送弹幕：成功后立刻在画面上显示自己发的这一条。
     func send(_ text: String, color: UInt32, mode: Int, at time: TimeInterval) async throws {
+        // 直播间：只发滚动白字，发出后由消息连接推回来。
+        if let liveChat {
+            try await liveChat.send(text)
+            isEnabled = true
+            return
+        }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { throw APIError.server(code: -1, message: "弹幕内容不能为空") }
         guard message.count <= 100 else { throw APIError.server(code: -1, message: "弹幕不能超过 100 个字符") }
@@ -156,6 +182,11 @@ final class DanmakuSession: ObservableObject {
         let known = Set(all.map(\.id))
         all.append(contentsOf: new.filter { !known.contains($0.id) })
         all.sort { $0.time < $1.time }
+        refilter()
+    }
+
+    private func refilter() {
+        guard cid != nil else { return }
         // 滚动 / 顶部 / 底部走画布；高级弹幕（mode 7）单独一层；代码 / BAS 弹幕（8、9）不支持。
         let settings = MobileSettings.shared.danmakuFilter
         let filtered = DanmakuFilter.apply(settings, to: all)

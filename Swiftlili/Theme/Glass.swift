@@ -145,6 +145,11 @@ enum GlassShape: Equatable {
     case rectangle, circle, capsule
     case rounded(CGFloat)
 
+    /// 切换器和下拉框的玻璃底，见 `ControlCorner`。
+    static func control(height: CGFloat) -> GlassShape {
+        GlassAdaptation.isSupported ? .capsule : .rounded(ControlCorner.radius(height))
+    }
+
     /// nil = 完全圆角。
     var cornerRadius: CGFloat? {
         switch self {
@@ -152,6 +157,33 @@ enum GlassShape: Equatable {
         case .circle, .capsule: return nil
         case .rounded(let r): return r
         }
+    }
+}
+
+// MARK: - 切换器和下拉框的外形
+
+/// 胶囊形是 macOS 26 随液态玻璃引入的样式，更早的系统上分段切换器、下拉框和输入框用小圆角矩形，和系统控件一致。
+/// 只用于这几类（含下拉弹层里的选项、它们在工具栏里的底和骨架）、UP 主主页的关注按钮、关注页的「打开主页」，其它按钮仍是胶囊。
+enum ControlCorner {
+    /// - height: 控件短边。
+    static func radius(_ height: CGFloat) -> CGFloat {
+        if GlassAdaptation.isSupported { return height / 2 }
+        return min(max((height * 0.22).rounded(), 5), 12)
+    }
+}
+
+/// SwiftUI 里代替 `Capsule()`。玻璃表面传 `GlassShape.control(height:)`。
+struct ControlShape: InsettableShape {
+    var inset: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> ControlShape { ControlShape(inset: inset + amount) }
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: inset, dy: inset)
+        if GlassAdaptation.isSupported { return Capsule().path(in: box) }
+        // 和毛玻璃的轮廓用同一种画法：macOS 12 上系统形状的填充和描边对不齐。
+        let radius = ControlCorner.radius(min(rect.width, rect.height))
+        return GlassOutline(cornerRadius: max(radius - inset, 0)).path(in: box)
     }
 }
 

@@ -104,6 +104,11 @@ struct PadPageInsets: UIViewControllerRepresentable {
         if let i = entries.firstIndex(where: { $0.id == entry.id }) { entries[i] = entry } else { entries.append(entry) }
     }
     func remove(_ id: UUID) { entries.removeAll { $0.id == id } }
+
+    /// 栏目首页的「发动态」，在搜索按钮上面。用 `composeControl` 登记。
+    @Published private(set) var compose: (id: UUID, action: () -> Void)?
+    func setCompose(_ id: UUID, _ action: @escaping () -> Void) { compose = (id, action) }
+    func removeCompose(_ id: UUID) { if compose?.id == id { compose = nil } }
 }
 
 /// 各栏目的容器：第一次用到才创建，切走时只是隐藏，留在视图树里。移出再放回会让整页重算外观、安全区和列表布局，
@@ -309,8 +314,12 @@ struct PadTabBar: View {
     }
 
     private func circle(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        circle(title, Image(systemName: symbol), action: action)
+    }
+
+    private func circle(_ title: String, _ icon: Image, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            icon
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.primary)
                 .frame(width: Self.size, height: Self.size)
@@ -353,6 +362,10 @@ struct PadTabBar: View {
     private var side: some View {
         VStack(spacing: Self.gap) {
             // 搜索只在栏目首页有（「首页」自带搜索框，收起后停在这一列的顶上）；进了二级页面，这个位置换成返回。
+            // 关注页「全部动态」时多一个发动态，摞在搜索上面。
+            if !hasPages, selection == .following, let compose = controls.compose {
+                circle("发动态", Image("IconCompose"), action: compose.action)
+            }
             if hasPages {
                 pageButtons.offset(y: -keyboardLift)
             } else if selection != .home {

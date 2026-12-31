@@ -17,7 +17,7 @@ struct UserView: View {
     @State private var videoKeywordInput = ""
     @EnvironmentObject private var appState: AppState
 
-    private let columnWidth: CGFloat = 680
+    private let columnWidth: CGFloat = 640
     private let mid: Int64
 
     init(mid: Int64) { self.mid = mid
@@ -33,6 +33,16 @@ struct UserView: View {
             switch model.tab {
             case .videos: videosPage(headerHeight, toolbarHeight, onScrolled)
             case .dynamics: dynamicsPage(headerHeight, toolbarHeight, onScrolled)
+            case .collections:
+                if let opened = model.openCollection {
+                    UserCollectionVideosPage(model: opened, headerHeight: headerHeight, toolbarHeight: toolbarHeight, onScrolled: onScrolled)
+                        .id(opened.collection.id)
+                } else {
+                    UserCollectionsPage(model: model.collections, headerHeight: headerHeight, toolbarHeight: toolbarHeight,
+                                        onScrolled: onScrolled) { collection in
+                        model.openCollection = UserCollectionVideosModel(collection: collection, ownerName: model.profile?.name ?? "")
+                    }
+                }
             }
         }
         .background(AppTheme.background)
@@ -72,7 +82,12 @@ struct UserView: View {
                 tabPicker
                 Spacer(minLength: 12)
                 if model.tab == .videos { videoControls }
+                if model.tab == .collections, let opened = model.openCollection {
+                    UserCollectionBar(model: opened) { model.openCollection = nil }
+                }
             }
+            // 三个标签右侧的控件高度不同，行高固定住，切换和进出合集时下面不跳。
+            .frame(height: 30)
         }
         .padding(.horizontal, 24)
     }
@@ -175,7 +190,7 @@ struct UserView: View {
         FullWidthSegmented(
             options: UserViewModel.Tab.allCases.map { ($0.title, $0) },
             selection: $model.tab)
-            .frame(width: 180, height: 28)
+            .frame(width: 250, height: 28)
     }
 
     @ViewBuilder private var profileBlock: some View {
@@ -186,8 +201,8 @@ struct UserView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(profile.name).font(.system(size: 20, weight: .semibold)).lineLimit(1)
-                        if profile.level > 0 { tag("LV\(profile.level)", tinted: true) }
-                        if let role = profile.officialRoleTitle { tag(role, tinted: false) }
+                        if profile.level > 0 { LevelBadge(level: profile.level, isSeniorMember: profile.isSeniorMember, height: 15) }
+                        if let role = profile.officialRoleTitle { tag(role) }
                     }
                     Text(profile.sign.isEmpty ? "这个人很神秘，什么都没有写" : profile.sign)
                         .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
@@ -251,13 +266,13 @@ struct UserView: View {
         }
     }
 
-    private func tag(_ text: String, tinted: Bool) -> some View {
+    private func tag(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(tinted ? Color.accentColor : Color.secondary)
+            .foregroundStyle(Color.secondary)
             .padding(.horizontal, 7)
             .frame(height: 18)
-            .background((tinted ? Color.accentColor : Color.primary).opacity(0.10), in: Capsule())
+            .background(Color.primary.opacity(0.10), in: Capsule())
     }
 
     /// 数字加粗、说明淡一档：「447.6万 粉丝」。
@@ -278,12 +293,12 @@ struct UserView: View {
                     Button { Task { await model.toggleFollow() } } label: {
                         Label("已关注", systemImage: "checkmark").frame(width: 76)
                     }
-                    .buttonStyle(.pill)
+                    .buttonStyle(.pillSelector)
                 } else {
                     Button { Task { await model.toggleFollow() } } label: {
                         Label("关注", systemImage: "plus").frame(width: 76)
                     }
-                    .buttonStyle(.pillProminent)
+                    .buttonStyle(PillButtonStyle(kind: .prominent, isSelector: true))
                 }
             }
             .controlSize(.large)

@@ -149,13 +149,13 @@ struct VideoCollection: UIViewRepresentable {
             if ProcessInfo.processInfo.arguments.contains("-debugScrollBench") { ScrollBench.start(on: view) }
             #endif
             let videoCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
-                if let video = self?.byID[id] { cell.configure(video) }
+                if let video = self?.byID[id] { cell.configure(video); cell.onUndo = { self?.setDislike(nil, for: video) } }
             }
             let shelfCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
                 if let video = self?.shelfByID[id] { cell.configure(video) }
             }
             let heroCell = UICollectionView.CellRegistration<VideoCardCell, String> { [weak self] cell, _, id in
-                if let video = self?.byID[id] { cell.configure(video, large: true) }
+                if let video = self?.byID[id] { cell.configure(video, large: true); cell.onUndo = { self?.setDislike(nil, for: video) } }
             }
             let titleView = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] cell, _, indexPath in
                 let isShelf = self?.dataSource.sectionIdentifier(for: indexPath.section) == .shelf
@@ -458,7 +458,7 @@ struct VideoCollection: UIViewRepresentable {
         // MARK: 代理
 
         func collectionView(_ view: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-            guard let video = video(at: indexPath) else { return }
+            guard let video = video(at: indexPath), video.disliked == nil else { return }
             parent.onSelect(video)
         }
 
@@ -473,9 +473,14 @@ struct VideoCollection: UIViewRepresentable {
         // MARK: 长按菜单（与 macOS 右键菜单一致）
 
         func collectionView(_ view: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-            guard let video = video(at: indexPath) else { return nil }
+            guard let video = video(at: indexPath), !video.isCollection else { return nil }
             return UIContextMenuConfiguration(identifier: indexPath as NSIndexPath, previewProvider: nil) { [weak self] _ in
                 guard let self else { return nil }
+                if video.disliked != nil {
+                    return UIMenu(children: [UIAction(title: "撤销不感兴趣", image: UIImage(systemName: "arrow.uturn.backward")) { _ in
+                        self.setDislike(nil, for: video)
+                    }])
+                }
                 var actions: [UIMenuElement] = [
                     UIAction(title: "打开", image: UIImage(systemName: "play.rectangle")) { _ in self.parent.onSelect(video) }
                 ]
@@ -498,20 +503,53 @@ struct VideoCollection: UIViewRepresentable {
                         self.run { try await VideoActions.addToWatchLater(bvid: video.bvid) }
                     })
                 }
+                let pick = UIAction(title: "收藏到…", image: UIImage(systemName: "star")) { _ in
+                    FavoriteSheets.pick(bvid: video.bvid)
+                }
                 if case let .favorites(folderID) = self.parent.context {
+                    if let resource = video.favoriteResource { actions.append(self.moveMenu(video, resource: resource, from: folderID)) }
+                    actions.append(pick)
                     actions.append(UIAction(title: "取消收藏", image: UIImage(systemName: "star.slash")) { _ in
-                        self.run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, folderID: folderID) }
+                        self.run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, resource: video.favoriteResource, folderID: folderID) }
                     })
                 } else {
-                    actions.append(UIAction(title: "收藏", image: UIImage(systemName: "star")) { _ in
-                        self.run { try await VideoActions.addToFavorites(bvid: video.bvid) }
-                    })
+                    actions.append(pick)
                 }
                 let copy = UIAction(title: "复制视频链接", image: UIImage(systemName: "link")) { _ in
                     Toast.show(VideoActions.copyLink(bvid: video.bvid))
                 }
-                return UIMenu(children: actions + [UIMenu(options: .displayInline, children: [copy])] + delete)
+                var dislike: [UIMenuElement] = []
+                if video.feedback != nil {
+                    let reasons = DislikeReason.allCases.map { reason in
+                        UIAction(title: reason.title) { _ in self.setDislike(reason, for: video) }
+                    }
+                    dislike = [UIMenu(options: .displayInline, children: [
+                        UIMenu(title: "不感兴趣", image: UIImage(systemName: "hand.thumbsdown"), children: reasons)
+                    ])]
+                }
+                return UIMenu(children: actions + [UIMenu(options: .displayInline, children: [copy])] + delete + dislike)
             }
+        }
+
+        /// 「移动到」：收藏夹列表在子菜单打开时现取。
+        private func moveMenu(_ video: Video, resource: String, from: Int64) -> UIMenu {
+            func move(to folder: FavoriteFolder) {
+                run(removing: video) { try await VideoActions.moveFavorite(resource: resource, from: from, to: folder) }
+            }
+            let folders = UIDeferredMenuElement.uncached { completion in
+                Task { @MainActor in
+                    guard let user = SessionModel.current?.user,
+                          let list = try? await FavoriteService.folders(mid: user.id) else { completion([]); return }
+                    completion(list.filter { $0.id != from }.map { folder in
+                        UIAction(title: folder.title, image: UIImage(systemName: folder.isPrivate ? "lock" : "folder")) { _ in move(to: folder) }
+                    })
+                }
+            }
+            let new = UIAction(title: "新建收藏夹…", image: UIImage(systemName: "folder.badge.plus")) { _ in
+                FavoriteSheets.edit(nil, created: move(to:))
+            }
+            return UIMenu(title: "移动到", image: UIImage(systemName: "folder"),
+                          children: [folders, UIMenu(options: .displayInline, children: [new])])
         }
 
         /// 长按时被「托起」的预览：只托起封面（和封面同一圆角，透明底），文字留在原处。
@@ -528,6 +566,18 @@ struct VideoCollection: UIViewRepresentable {
 
         func collectionView(_ view: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
             self.collectionView(view, previewForHighlightingContextMenuWithConfiguration: configuration)
+        }
+
+        private func setDislike(_ reason: DislikeReason?, for video: Video) {
+            Task { @MainActor in
+                do { try await DiscoveryViewModel.recommendedStore.setDislike(reason, for: video.id) }
+                catch { Toast.show(error.localizedDescription) }
+            }
+        }
+
+        /// 不感兴趣的卡片按下时不缩放（格子里的「撤销」按钮照常可点）。
+        func collectionView(_ view: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+            video(at: indexPath)?.disliked == nil
         }
 
         private func run(removing video: Video? = nil, _ action: @escaping () async throws -> String) {
@@ -672,6 +722,11 @@ final class VideoCardCell: UICollectionViewCell {
     private let tagIcon = UIImageView()
     private let tagLabel = UILabel()
     private var liveIsOffline = false
+    /// 「不感兴趣」的遮盖层，用到时才建。
+    private var dislikeView: DislikeCoverView?
+    private var disliked: DislikeReason?
+    private var videoID = ""
+    var onUndo: () -> Void = {}
     private let progressTrack = UIView()
     private let progressFill = UIView()
     private var watchedFraction: CGFloat = 0
@@ -780,6 +835,7 @@ final class VideoCardCell: UICollectionViewCell {
         let w = contentView.bounds.width
         let coverH = w * MobileCoverAspect.current.heightRatio
         cover.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
+        dislikeView?.frame = cover.frame
         var y = cover.frame.maxY + Self.coverToTitle
         // 这一排留几行由版面按整排决定，格子从自己拿到的高度得知：同一排的 UP 主行因此水平。
         let twoLines = contentView.bounds.height >= Self.height(forWidth: w) - 0.5
@@ -843,6 +899,10 @@ final class VideoCardCell: UICollectionViewCell {
 
     func configure(_ video: Video, large: Bool = false) {
         applyFonts()
+        // 同一张卡片刚点了「不感兴趣」/ 撤销才做过渡动画；复用过来的直接到位。
+        let same = videoID == video.id
+        videoID = video.id
+        setDisliked(video.disliked, animated: same)
         titleLabel.text = video.title
         let isLive = video.liveRoomID != nil
 
@@ -879,6 +939,12 @@ final class VideoCardCell: UICollectionViewCell {
         accessibilityLabel = [isLive ? "直播" : nil, video.tag, video.title, video.creator, video.views, video.danmaku]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         accessibilityTraits = .button
+        if let disliked = video.disliked {
+            accessibilityLabel = "\(video.title)，\(disliked.notice)"
+            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "撤销不感兴趣") { [weak self] _ in self?.onUndo(); return true }]
+        } else {
+            accessibilityCustomActions = nil
+        }
         setNeedsLayout()
 
         let url = Self.thumbnailURL(video.thumbnailURL, large: large)
@@ -886,6 +952,7 @@ final class VideoCardCell: UICollectionViewCell {
         loadTask?.cancel()
         cover.layer.removeAllAnimations()
         if let hit = ImageCache.shared.cachedImage(for: url) {
+            defer { updateDislikeImage() }
             cover.image = hit
             cover.alpha = 1
             return
@@ -896,6 +963,7 @@ final class VideoCardCell: UICollectionViewCell {
             let image = await ImageCache.shared.load(url)
             guard !Task.isCancelled, let self, self.imageURL == url else { return }
             self.cover.image = image
+            self.updateDislikeImage()
             self.cover.alpha = 0
             UIView.animate(withDuration: 0.22) { self.cover.alpha = 1 }   // 网络图淡入，不"啪"地跳出来
         }
@@ -958,6 +1026,35 @@ final class VideoCardCell: UICollectionViewCell {
         cover.image = nil
         cover.alpha = 1
         transform = .identity
+        videoID = ""
+        setDisliked(nil, animated: false)
+    }
+
+    private func setDisliked(_ reason: DislikeReason?, animated: Bool) {
+        guard reason != disliked else { return }
+        disliked = reason
+        let apply = { [self] in
+            if let reason {
+                let view = dislikeView ?? DislikeCoverView(radius: Self.coverRadius) { [weak self] in self?.onUndo() }
+                if dislikeView == nil { contentView.addSubview(view); dislikeView = view }
+                view.reason = reason
+                view.isHidden = false
+                updateDislikeImage()
+            } else {
+                dislikeView?.isHidden = true
+            }
+            titleLabel.alpha = reason == nil ? 1 : 0.35
+            bylineLabel.alpha = reason == nil ? 1 : 0.35
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+        guard animated, !UIAccessibility.isReduceMotionEnabled else { UIView.performWithoutAnimation(apply); return }
+        UIView.transition(with: contentView, duration: 0.25, options: .transitionCrossDissolve, animations: apply)
+    }
+
+    private func updateDislikeImage() {
+        guard disliked != nil else { return }
+        dislikeView?.setCover(cover.image, key: videoID)
     }
 
     override var isHighlighted: Bool {
@@ -978,6 +1075,69 @@ final class VideoCardCell: UICollectionViewCell {
         guard !s.contains("@") else { return url }
         let suffix = MobileCoverAspect.current.thumbnailSuffix
         return URL(string: s + (large ? suffix.replacingOccurrences(of: "480w_270h", with: "960w_540h").replacingOccurrences(of: "480w_360h", with: "960w_720h") : suffix)) ?? url
+    }
+}
+
+/// 「不感兴趣」生效后盖在封面上：模糊的封面 + 难过脸 + 说明 + 撤销。
+private final class DislikeCoverView: UIView {
+    private let picture = UIImageView()
+    private let face = UIImageView(image: UIImage(named: "IconFaceSad")?.withRenderingMode(.alwaysTemplate))
+    private let message = UILabel()
+    private let button = UIButton(type: .system)
+    var reason = DislikeReason.content { didSet { message.text = reason.notice } }
+    private static let blurCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>(); c.countLimit = 40; return c
+    }()
+
+    init(radius: CGFloat, undo: @escaping () -> Void) {
+        super.init(frame: .zero)
+        layer.cornerRadius = radius
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        backgroundColor = UIColor(white: 0.25, alpha: 1)
+        picture.contentMode = .scaleAspectFill
+        let shade = UIView()
+        shade.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        face.tintColor = .white
+        face.contentMode = .scaleAspectFit
+        message.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        message.textColor = .white
+        message.textAlignment = .center
+        var style = UIButton.Configuration.filled()
+        style.title = "撤销"
+        style.baseBackgroundColor = UIColor.white.withAlphaComponent(0.22)
+        style.baseForegroundColor = .white
+        style.cornerStyle = .capsule
+        style.contentInsets = .init(top: 0, leading: 0, bottom: 0, trailing: 0)
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var next = attributes; next.font = .systemFont(ofSize: 12.5, weight: .semibold); return next
+        }
+        button.configuration = style
+        button.addAction(UIAction { _ in undo() }, for: .touchUpInside)
+        for view in [picture, shade, face, message, button] { addSubview(view) }
+        picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setCover(_ cover: UIImage?, key: String) {
+        guard let source = cover?.cgImage else { picture.image = nil; return }
+        let cacheKey = "\(key)|\(source.width)" as NSString
+        if let hit = Self.blurCache.object(forKey: cacheKey) { picture.image = hit; return }
+        let blurred = CoverBlur.blurred(source).map { UIImage(cgImage: $0) }
+        if let blurred { Self.blurCache.setObject(blurred, forKey: cacheKey) }
+        picture.image = blurred
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // 图标、说明、按钮作为一组竖直居中；窄卡片的封面高度只有 100pt 左右。
+        var y = floor((bounds.height - (28 + 5 + 16 + 8 + 28)) / 2)
+        face.frame = CGRect(x: floor((bounds.width - 28) / 2), y: y, width: 28, height: 28)
+        y += 28 + 5
+        message.frame = CGRect(x: 6, y: y, width: max(0, bounds.width - 12), height: 16)
+        y += 16 + 8
+        button.frame = CGRect(x: floor((bounds.width - 68) / 2), y: y, width: 68, height: 28)
     }
 }
 
@@ -1096,8 +1256,17 @@ final class ScrollBench: NSObject {
 /// 页头文字就跟着手指移位、压到下面的卡片上。
 final class UnshiftedHostingCell: UICollectionViewCell {
     override var safeAreaInsets: UIEdgeInsets { .zero }
+    /// 这个时间点之前的高度变化带动画（输入栏展开、收起是人点出来的）。
+    static var animatesResizeUntil: CFTimeInterval = 0
     /// 内容自己变高（图片、表情、展开）时直接到位，不让下面的行跟着滑动。
     override func invalidateIntrinsicContentSize() {
-        UIView.performWithoutAnimation { super.invalidateIntrinsicContentSize() }
+        if CACurrentMediaTime() < Self.animatesResizeUntil, let list = superview as? UICollectionView {
+            super.invalidateIntrinsicContentSize()
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                list.layoutIfNeeded()
+            }
+        } else {
+            UIView.performWithoutAnimation { super.invalidateIntrinsicContentSize() }
+        }
     }
 }

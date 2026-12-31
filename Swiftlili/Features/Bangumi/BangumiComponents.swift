@@ -37,19 +37,7 @@ struct BangumiFilterChip: View {
         }
         .foregroundStyle(active ? Color.glassOnHighlight : Color.glassPrimary)
         .padding(.horizontal, 12).frame(height: 28)
-        .background(active ? Color.glassHighlight : Color.glassFill, in: Capsule())
-        .contentShape(Capsule())
-    }
-}
-
-
-extension View {
-    /// 下拉胶囊用的菜单样式：macOS 13+ 用「按钮样式」菜单（保留自绘的胶囊底色），12 上退回无边框样式。
-    @ViewBuilder func bangumiChipMenu() -> some View {
-        if #available(macOS 13.0, *) {
-            self.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        } else {
-            self.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        }
+        .background(active ? Color.glassHighlight : Color.glassFill, in: ControlShape())
+        .contentShape(ControlShape())
     }
 }

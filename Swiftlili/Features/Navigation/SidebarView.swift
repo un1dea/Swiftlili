@@ -8,6 +8,7 @@ import SwiftliliKit
 struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var follows = SidebarFollows.shared
+    @ObservedObject private var messages = MessageCenterModel.shared
     @AppStorage("sidebarFollowsExpanded") private var followsExpanded = true
     /// 「关注」里放得下几位 UP 主，随窗口高度变。
     @State private var capacity = 6
@@ -58,13 +59,23 @@ struct SidebarView: View {
             list
             SidebarSettingsButton()
         }
-        .task(id: appState.user?.id) { await follows.setUser(appState.user?.id) }
+        .task(id: appState.user?.id) {
+            messages.setUser(appState.user?.id)
+            await follows.setUser(appState.user?.id)
+        }
         .task { await follows.keepBadgesFresh() }
-        .onChange(of: appState.refreshTick) { _ in Task { await follows.reload() } }
+        // 未读消息数：和关注名单一样，前台每 3 分钟看一次。
+        .task(id: appState.user?.id) {
+            while !Task.isCancelled {
+                if NSApp.isActive { await messages.refreshUnread() }
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+            }
+        }
+        .onChange(of: appState.refreshTick) { _ in Task { await follows.reload(); await messages.refreshUnread() } }
     }
 
     private var discoverPages: [AppDestination] { [.home, .popular] + (showsFollows ? [] : [.following]) + [.live, .bangumi] }
-    private static let myPages: [AppDestination] = [.profile, .watchLater, .favorites, .history]
+    private static let myPages: [AppDestination] = [.profile, .messages, .watchLater, .favorites, .follows, .history]
 
     private var list: some View {
         List(selection: selection) {
@@ -94,7 +105,9 @@ struct SidebarView: View {
 
     private func pages(_ items: [AppDestination]) -> some View {
         ForEach(items) { item in
-            label(item.title, icon: item.sidebarIcon ?? "").tag(Row.page(item))
+            label(item.title, icon: item.sidebarIcon ?? "")
+                .badge(item == .messages ? messages.unreadTotal : 0)
+                .tag(Row.page(item))
         }
     }
 

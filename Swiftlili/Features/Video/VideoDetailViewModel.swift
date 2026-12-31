@@ -72,6 +72,8 @@ final class VideoDetailViewModel: ObservableObject {
 
     /// 番剧分集：非 nil 时，播放队列取番剧的全部分集（普通稿件的 `ugc_season` / 分P 不适用）。
     private(set) var seasonID: Int64?
+    /// 番剧类型（决定按钮叫「追番」还是「追剧」），剧集信息回来后才有。
+    @Published private(set) var seasonType: Int?
     private var bangumiPlaylist: PlaybackPlaylist?
     /// 番剧分集的显示标题；普通稿件为 nil。
     private(set) var bangumiTitle: String?
@@ -241,7 +243,7 @@ final class VideoDetailViewModel: ObservableObject {
         }
     }
 
-    /// 最后 10 秒弹出提示；用户取消后本集不再弹，也不再续播。
+    /// 最后 30 秒弹出提示；用户取消后本集不再弹，也不再续播。
     private func updateUpNext(at time: Double) {
         // 页面已离开的旧 view model 不能碰共享的播放器状态：它的时钟订阅可能还活着，会把新页面的提示清掉。
         guard isPageVisible else { return }
@@ -253,14 +255,14 @@ final class VideoDetailViewModel: ObservableObject {
         }
         let duration = vlcController.durationSeconds
         let remaining = duration - time
-        // 退出最后 10 秒的区间（拖回去、重新播放）就重新武装：取消过的、已经换过集的，下次进入区间都应再提示 / 再续播。
-        if duration > 20, remaining > 11 {
+        // 退出最后 30 秒的区间（拖回去、重新播放）就重新武装：取消过的、已经换过集的，下次进入区间都应再提示 / 再续播。
+        if duration > 60, remaining > 31 {
             upNextCancelled = false
             hasAdvancedForCurrentEpisode = false
         }
-        guard duration > 20, !upNextCancelled, !pauseAfterEnd, !vlcController.hasReachedEnd,
+        guard duration > 60, !upNextCancelled, !pauseAfterEnd, !vlcController.hasReachedEnd,
               vlcController.hasStartedPlayback, let target = upNextTarget,
-              remaining > 0, remaining <= 10 else {
+              remaining > 0, remaining <= 30 else {
             if vlcController.upNext != nil { vlcController.upNext = nil }
             return
         }
@@ -371,6 +373,7 @@ final class VideoDetailViewModel: ObservableObject {
             }
             // 队列必须在换播放项之前建好：`nextEpisode` 是"这一集播完要不要
             // 往下走"的唯一依据，晚一拍就等于第一集播完时还不知道有下一集。
+            seasonType = loadedSeason?.type
             if let season = loadedSeason, !season.episodes.isEmpty {
                 bangumiPlaylist = Self.makePlaylist(from: season)
                 AppState.shared.rememberBangumiEpisodes(season.episodes.map(\.bvid), seasonID: season.seasonID)
@@ -763,7 +766,8 @@ final class VideoDetailViewModel: ObservableObject {
             result.favorited = isFavorited
         } else {
             do {
-                _ = try await toggleFavorite(user: user)
+                try await FavoriteService.addToDefaultFolder(aid: aid, mid: user.id)
+                favoritesChanged(was: false, now: true)
                 result.favorited = true
             } catch {
                 result.errors.append("收藏失败：\(error.localizedDescription)")
@@ -792,38 +796,10 @@ final class VideoDetailViewModel: ObservableObject {
         likeCount += 1
     }
 
-    func toggleFavorite(user: AuthenticatedUser) async throws -> Bool {
-        guard let aid = detail?.aid else { throw APIError.invalidResponse }
-        let csrf = try requireCSRFToken()
-        let foldersResponse = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id, rid: aid))
-        guard foldersResponse.code == 0, let folders = foldersResponse.data?.list else {
-            throw APIError.server(code: foldersResponse.code, message: foldersResponse.message)
-        }
-        let selectedFolderIDs = folders.filter { $0.favState == 1 }.map(\.id)
-
-        if !selectedFolderIDs.isEmpty {
-            let response = try await APIClient.shared.send(RemoveFromFavoriteFoldersEndpoint(
-                aid: aid,
-                folderIDs: selectedFolderIDs,
-                csrf: csrf
-            ))
-            try validate(response)
-            isFavorited = false
-            favoriteCount = max(0, favoriteCount - 1)
-        } else {
-            guard let folder = folders.first else {
-                throw APIError.server(code: -1, message: "没有可用的收藏夹")
-            }
-            let response = try await APIClient.shared.send(AddToFavoriteEndpoint(
-                aid: aid,
-                folderID: folder.id,
-                csrf: csrf
-            ))
-            try validate(response)
-            isFavorited = true
-            favoriteCount += 1
-        }
-        return isFavorited
+    /// 「收藏到」面板提交后。
+    func favoritesChanged(was: Bool, now: Bool) {
+        isFavorited = now
+        if was != now { favoriteCount = max(0, favoriteCount + (now ? 1 : -1)) }
     }
 
     private func fetchRelation(aid: Int64) async throws -> VideoRelationPayload {

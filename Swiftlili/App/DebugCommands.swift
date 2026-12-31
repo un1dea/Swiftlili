@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 import SwiftliliKit
 
 /// 仅 Debug 构建：自动化测试用的命令通道。
@@ -54,7 +55,11 @@ enum DebugCommands {
 
     private static func run(_ cmd: String, _ arg: String) {
         guard let controller = MainWindowController.shared else { return }
-        let window = controller.window
+        // 有表单弹出时，点击 / 按键都作用在表单上，坐标也按表单算。
+        var sheet = controller.window.attachedSheet
+        while let above = sheet?.attachedSheet { sheet = above }
+        let popover = (sheet ?? controller.window).childWindows?.last { String(describing: type(of: $0)).contains("Popover") }
+        let window = popover ?? sheet ?? controller.window
         let state = AppState.shared
         switch cmd {
         case "popular":     // arg: 榜单栏目（all weekly precious rank music game），排行榜可带分区序号 "rank,1"，音乐榜 "music,3"
@@ -67,6 +72,30 @@ enum DebugCommands {
             }
         case "goto":        // arg: AppDestination.rawValue（home popular dynamic live watchLater favorites history following search）
             if let d = AppDestination(rawValue: arg) { state.selection = d }
+        case "articlecomments": // 打开当前专栏页的评论弹层
+            NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugArticleComments"), object: nil)
+        case "note":        // arg: 笔记 cvid。视频页评论栏在时打开笔记弹层
+            NotificationCenter.default.post(name: Notification.Name("SwiftliliDebugNote"), object: arg)
+        case "article":     // arg: opus:<动态 id> | cv:<专栏号>
+            let parts = arg.split(separator: ":").map(String.init)
+            if parts.count == 2 {
+                if parts[0] == "cv", let id = Int64(parts[1]) { state.openArticle(.cv(id)) }
+                else if parts[0] == "opus" { state.openArticle(.opus(parts[1])) }
+            }
+        case "messages":    // arg: reply | at | like（消息页分类）
+            if let kind = MessageKind(rawValue: arg) { MessageCenterModel.shared.kind = kind }
+            state.selection = .messages
+        case "alert":       // arg: 空 = 把所有窗口里的按钮和文字写到 /tmp/swiftlili-alert.txt；否则按下标题是它的按钮
+            var views = NSApp.windows.compactMap(\.contentView), texts: [String] = []
+            while let view = views.popLast() {
+                if let button = view as? NSButton { if !arg.isEmpty, button.title == arg { button.performClick(nil); return }; texts.append("[\(button.title)]") }
+                else if let field = view as? NSTextField { texts.append(field.stringValue) }
+                views += view.subviews
+            }
+            try? texts.joined(separator: "\n").write(toFile: "/tmp/swiftlili-alert.txt", atomically: true, encoding: .utf8)
+        case "blocklist":   // 打开账号屏蔽列表管理（作为主窗口的弹窗）
+            let host = NSHostingController(rootView: DanmakuBlockSheet())
+            controller.window.contentViewController?.presentAsSheet(host)
         case "alldynamics": // 关注页选中「全部动态」
             if let mid = state.user?.id { FollowingsViewModel.model(for: mid).select(FollowingsViewModel.allID) }
         case "sidebar":     // arg: toggle | show | hide
@@ -211,6 +240,23 @@ enum DebugCommands {
             } else if let t = BangumiViewModel.Tab(rawValue: arg) { state.selection = .bangumi; BangumiViewModel.shared.tab = t }
         case "user":        // arg: mid
             if let mid = Int64(arg) { state.openUser(mid) }
+        case "followkind":  // arg: bangumi | drama（追番页的分类）
+            BangumiFollowListModel.shared.kind = arg == "drama" ? .drama : .bangumi
+        case "favpick":     // arg: bvid。打开「收藏到」弹窗
+            FavoriteSheets.pick(bvid: arg)
+        case "favfolder":   // arg: 收藏夹名称。收藏页切到这个收藏夹
+            let library = LibraryViewModel.store(for: .favorites)
+            if let folder = library.folders.first(where: { $0.title == arg }) { library.selectedFolderID = folder.id }
+        case "favedit", "favdelete":   // 编辑 / 删除收藏页当前这个收藏夹
+            let library = LibraryViewModel.store(for: .favorites)
+            guard let folder = library.folders.first(where: { $0.id == library.selectedFolderID }), !folder.isDefault else { break }
+            if cmd == "favedit" { FavoriteSheets.edit(folder) } else { FavoriteSheets.confirmDelete(folder) { library.errorMessage = $0 } }
+        case "typetext":    // arg: 文字。写进当前获得焦点的输入框
+            (window.firstResponder as? NSTextView)?.insertText(arg, replacementRange: NSRange(location: NSNotFound, length: 0))
+        case "composedynamic": // 打开「发动态」弹窗（只打开，不发布）
+            controller.showDynamicComposer()
+        case "favnew":      // 打开「新建收藏夹」
+            FavoriteSheets.edit(nil)
         case "video":       // arg: bvid
             state.openVideo(arg)
         case "tab":         // arg: videos | dynamics（UP 主主页）
@@ -237,8 +283,11 @@ enum DebugCommands {
             controller.debugReport()
         case "login":       // 打开登录 sheet
             state.isShowingLogin = true
-        case "settings":
+        case "settings":    // arg: 可带页面序号 0–3
             controller.showSettings()
+            if let index = Int(arg) {
+                for w in NSApp.windows { (w.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = index }
+            }
         case "click":       // arg: "x,y"（窗口左上角起的点）。把真正的鼠标按下 / 抬起交给窗口派发，不动用户的指针
             let p = arg.split(separator: ",").compactMap { Double($0) }
             guard p.count == 2 else { break }
@@ -254,21 +303,23 @@ enum DebugCommands {
             guard p.count == 2, let root = window.contentView?.superview else { break }
             let at = NSPoint(x: p[0], y: window.frame.height - p[1])
             guard let target = root.hitTest(at) else { break }
+            // 系统按钮按下后自己跟踪鼠标，等不到队列里的抬起：直接触发。
+            if let button = target as? NSButton, type(of: button) == NSButton.self || button.className.contains("TextLinkButton") { button.performClick(nil); break }
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 if let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
                     type == .leftMouseDown ? target.mouseDown(with: event) : target.mouseUp(with: event)
                 }
             }
-        case "drag":        // arg: "x1,y1,x2,y2"。直接把按下、拖动（分 20 步）、抬起交给起点命中的视图，不动用户的指针
+        case "drag":        // arg: "x1,y1,x2,y2[,抬起前停几秒]"。直接把按下、拖动（分 20 步）、抬起交给起点命中的视图，不动用户的指针
             let p = arg.split(separator: ",").compactMap { Double($0) }
-            guard p.count == 4, let root = window.contentView?.superview,
+            guard p.count >= 4, let root = window.contentView?.superview,
                   let target = root.hitTest(NSPoint(x: p[0], y: window.frame.height - p[1])) else { break }
             for step in 0...21 {
                 let t = min(Double(step) / 20, 1)
                 let at = NSPoint(x: p[0] + (p[2] - p[0]) * t, y: window.frame.height - p[1] - (p[3] - p[1]) * t)
                 let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 21 ? .leftMouseUp : .leftMouseDragged
-                DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) / 60) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) / 60 + (step == 21 && p.count > 4 ? p[4] : 0)) {
                     guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
                     switch type {
@@ -307,6 +358,19 @@ enum DebugCommands {
             while let current = view, menu == nil { menu = current.menu(for: event); view = current.superview }
             if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
             try? "\(menu?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? [])".write(toFile: "/tmp/contextmenu.txt", atomically: true, encoding: .utf8)
+        case "menupick":    // arg: "x,y|菜单项|子菜单项"。执行该位置右键菜单里的这一项（不弹出菜单）
+            let parts = arg.split(separator: "|").map(String.init)
+            let p = (parts.first ?? "").split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2, parts.count > 1, let root = window.contentView else { break }
+            let at = NSPoint(x: p[0], y: window.frame.height - p[1])
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { break }
+            var view = root.superview?.hitTest(at), menu: NSMenu?
+            while let current = view, menu == nil { menu = current.menu(for: event); view = current.superview }
+            for (index, title) in parts.dropFirst().enumerated() {
+                guard let current = menu, let item = current.items.first(where: { $0.title == title }) else { break }
+                if index == parts.count - 2 { current.performActionForItem(at: current.index(of: item)) } else { menu = item.submenu }
+            }
         case "cmdkey":      // arg: 字母。发一次 ⌘+字母；随后把输入框内容和选中范围写到 /tmp/field.txt
             if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: arg, charactersIgnoringModifiers: arg,
@@ -317,6 +381,21 @@ enum DebugCommands {
                 let editor = window.firstResponder as? NSTextView
                 try? "text=[\(editor?.string ?? "nil")] selected=\(editor?.selectedRange() ?? NSRange()) model=[\(state.searchText)]"
                     .write(toFile: "/tmp/field.txt", atomically: true, encoding: .utf8)
+            }
+        case "key":         // arg: 键码（D=2、F=3）。按一下不带修饰键的键；随后把第一响应者和播放状态写到 /tmp/key.txt
+            guard let code = UInt16(arg) else { break }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                                isARepeat: false, keyCode: code) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                let text = window.firstResponder as? NSTextView
+                let c = PlaybackController.shared
+                try? "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") editable=\(text?.isEditable ?? false) selected=\(text?.selectedRange().length ?? 0) danmaku=\(c.danmakuEnabled) fullscreen=\(c.isVideoFullscreen) speed=\(c.speed)"
+                    .write(toFile: "/tmp/key.txt", atomically: true, encoding: .utf8)
             }
         case "marktext":    // arg: 拼音。模拟输入法选字阶段（未确定的文字）；空 = 取消。先让输入框获得焦点
             if let editor = window.firstResponder as? NSTextView {

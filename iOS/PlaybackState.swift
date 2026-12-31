@@ -91,6 +91,16 @@ final class PlaybackState: ObservableObject {
     @Published var isFullscreen = false { didSet { if isFullscreen != oldValue { onFullscreenChange?(isFullscreen) } } }
     /// 进 / 出全屏的呈现由页面注册（UIKit 呈现，不依赖 SwiftUI 视图刷新——被全屏盖住的视图可能不再更新）。
     var onFullscreenChange: ((Bool) -> Void)?
+    private var watchdog: PlaybackWatchdog?
+    /// 长时间断网后自动恢复（见 `PlaybackWatchdog`）。画中画时不重新装载，否则画中画会被结束掉。
+    func watchStream(live: Bool, recover: @escaping () async -> Void) {
+        watchdog = PlaybackWatchdog(player: player, isLive: { live },
+                                    wantsPlaying: { [weak self] in
+                                        guard let self else { return false }
+                                        return (self.isPlaying || self.isSeeking || self.watchdog?.stoppedByItself == true) && !self.isPiPActive
+                                    },
+                                    recover: recover)
+    }
     #if DEBUG
     static var debugFullscreenDone = false
     static var debugAudioDone = false
@@ -134,6 +144,9 @@ final class PlaybackState: ObservableObject {
         duration = fallbackDuration
         // 退到后台继续播放（音频照常，画中画才有画面）；否则系统会在 App 进后台时直接暂停。
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        NotificationCenter.default.publisher(for: SleepTimer.didFire)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.pause(); self?.showControls() } }
+            .store(in: &cancellables)
 
         // HDR / 杜比视界不挂取帧输出：要求 BGRA 帧会把画面压成 SDR。
         // 只做柔化的背景光，让系统输出缩小的画面（96×54）就够了。画面比例要等首帧才知道；取帧输出按设置开关挂上 / 摘下。
@@ -260,6 +273,7 @@ final class PlaybackState: ObservableObject {
         timeObserver = nil
         hideTask?.cancel()
         onFullscreenChange = nil
+        watchdog?.stop(); watchdog = nil
         cancellables.removeAll()
         pipObservers.removeAll()
         pip = nil
@@ -278,6 +292,7 @@ final class PlaybackState: ObservableObject {
             player.play()
         } else {
             // 缓冲期间用户自己点了暂停：之后即使缓冲好了也保持暂停。
+            watchdog?.userPaused()
             wantsPlaying = false
             seekResuming = false
             cancelPreroll()
@@ -288,7 +303,7 @@ final class PlaybackState: ObservableObject {
     }
 
     func play() { cancelPreroll(); wantsPlaying = true; player.defaultRate = rate; player.play() }
-    func pause() { cancelPreroll(); wantsPlaying = false; seekResuming = false; player.pause() }
+    func pause() { cancelPreroll(); watchdog?.userPaused(); wantsPlaying = false; seekResuming = false; player.pause() }
 
     // MARK: 起播前缓冲
 

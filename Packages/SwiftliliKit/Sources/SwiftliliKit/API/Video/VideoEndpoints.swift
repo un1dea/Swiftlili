@@ -400,6 +400,13 @@ public struct VideoShot: Decodable, Sendable {
         case columns = "img_x_len", rows = "img_y_len", cellWidth = "img_x_size", cellHeight = "img_y_size", images = "image", index
     }
 
+    /// 拼图里一格的像素大小。老稿件的接口会把单格尺寸给成 0，这时按行列数从拼图上分。
+    public func cellPixelSize(sheetWidth: Int, sheetHeight: Int) -> CGSize {
+        let width = CGFloat(sheetWidth) / CGFloat(max(columns, 1))
+        guard cellWidth > 0, cellHeight > 0 else { return CGSize(width: width, height: CGFloat(sheetHeight) / CGFloat(max(rows, 1))) }
+        return CGSize(width: width, height: width * CGFloat(cellHeight) / CGFloat(cellWidth))
+    }
+
     /// `time` 秒处用哪一格（跨拼图连续编号）。`index` 开头多一个占位的 0，所以要减一。
     public func frame(at time: Double) -> Int? {
         guard columns > 0, rows > 0, !images.isEmpty, !index.isEmpty else { return nil }
@@ -418,11 +425,12 @@ public struct VideoShotEndpoint: BiliEndpoint {
         public let data: VideoShot?
     }
     public let bvid: String
-    public let cid: Int64
+    /// nil 时取第一个分 P（列表卡片的悬停预览手里只有 BV 号）。
+    public let cid: Int64?
     public let host = "api.bilibili.com"
     public let path = "/x/player/videoshot"
     public var queryItems: [URLQueryItem] {
-        [.init(name: "bvid", value: bvid), .init(name: "cid", value: String(cid)), .init(name: "index", value: "1")]
+        [.init(name: "bvid", value: bvid)] + (cid.map { [.init(name: "cid", value: String($0))] } ?? []) + [.init(name: "index", value: "1")]
     }
-    public init(bvid: String, cid: Int64) { self.bvid = bvid; self.cid = cid }
+    public init(bvid: String, cid: Int64? = nil) { self.bvid = bvid; self.cid = cid }
 }

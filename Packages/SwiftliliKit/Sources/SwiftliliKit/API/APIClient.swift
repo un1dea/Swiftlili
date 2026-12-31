@@ -45,7 +45,14 @@ public actor APIClient {
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
         request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-        if let jsonBody = endpoint.jsonBody {
+        if let multipart = endpoint.multipart {
+            let boundary = "Swiftlili-\(UUID().uuidString)"
+            request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.httpBody = multipart.body(boundary: boundary)
+            // 传图比普通接口慢得多。
+            request.timeoutInterval = 90
+        } else if let jsonBody = endpoint.jsonBody {
             request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
             request.httpBody = jsonBody.data(using: .utf8)
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -53,7 +60,8 @@ public actor APIClient {
             request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
             var form = URLComponents()
             form.queryItems = endpoint.bodyItems
-            request.httpBody = form.percentEncodedQuery?.data(using: .utf8)
+            // `URLComponents` 不转义加号，表单里的加号会被服务器当成空格。
+            request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
             request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
 

@@ -5,9 +5,15 @@ import SwiftliliKit
 final class UserViewModel: ObservableObject {
     /// 主页的标签页。用户明确说「动态和投稿视频」是主要的，其余次要。
     enum Tab: String, CaseIterable, Identifiable {
-        case videos, dynamics
+        case videos, collections, dynamics
         var id: String { rawValue }
-        var title: String { self == .videos ? "投稿视频" : "动态" }
+        var title: String {
+            switch self {
+            case .videos: "投稿视频"
+            case .collections: "合集"
+            case .dynamics: "动态"
+            }
+        }
     }
 
     @Published private(set) var profile: UserProfile?
@@ -52,7 +58,10 @@ final class UserViewModel: ObservableObject {
     private var dynamicsOffset: String?
 
     let mid: Int64
-    init(mid: Int64) { self.mid = mid }
+    init(mid: Int64) { self.mid = mid; collections = UserCollectionsModel(mid: mid) }
+    let collections: UserCollectionsModel
+    /// 点开的合集 / 系列；nil 是合集列表。
+    @Published var openCollection: UserCollectionVideosModel?
     /// 只拉投稿、不拉资料时（「我的关注」页），卡片上的 UP 主名用它。
     var knownName = ""
 

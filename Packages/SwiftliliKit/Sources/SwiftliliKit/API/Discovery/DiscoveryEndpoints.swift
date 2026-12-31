@@ -245,4 +245,8 @@ public struct APIVideo: Decodable, Sendable {
     public let duration: Int
     public let pubdate: Int?
     public var dimension: VideoDetailPayload.Dimension? = nil
+    /// 以下只有首页推荐流会给（`id` 是 aid）。
+    public var id: Int64? = nil
+    public var goto: String? = nil
+    public var track_id: String? = nil
 }

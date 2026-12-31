@@ -21,21 +21,18 @@ enum VideoActions {
         return "已移出稍后再看"
     }
 
-    @MainActor static func addToFavorites(bvid: String) async throws -> String {
-        let (aid, csrf, user) = try await prepare(bvid)
-        let folders = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id))
-        guard folders.code == 0, let list = folders.data?.list else {
-            throw APIError.server(code: folders.code, message: folders.message)
-        }
-        guard let folder = list.first else { throw Failure("没有可用的收藏夹") }
-        try validate(try await APIClient.shared.send(AddToFavoriteEndpoint(aid: aid, folderID: folder.id, csrf: csrf)))
-        return "已添加到收藏"
+    @MainActor static func removeFromFavorites(bvid: String, resource: String?, folderID: Int64) async throws -> String {
+        let aid: Int64
+        if let id = resource?.split(separator: ":").first.flatMap({ Int64($0) }) { aid = id }
+        else { aid = try await FavoriteService.aid(bvid: bvid) }
+        try await FavoriteService.update(aid: aid, add: [], remove: [folderID])
+        return "已取消收藏"
     }
 
-    @MainActor static func removeFromFavorites(bvid: String, folderID: Int64) async throws -> String {
-        let (aid, csrf, _) = try await prepare(bvid)
-        try validate(try await APIClient.shared.send(RemoveFromFavoriteEndpoint(aid: aid, folderID: folderID, csrf: csrf)))
-        return "已取消收藏"
+    @MainActor static func moveFavorite(resource: String, from: Int64, to: FavoriteFolder) async throws -> String {
+        guard let user = SessionModel.current?.user else { throw Failure("请先登录后再执行此操作") }
+        try await FavoriteService.move(resource, from: from, to: to.id, mid: user.id)
+        return "已移动到「\(to.title)」"
     }
 
     @MainActor static func deleteHistory(key: String) async throws -> String {
@@ -59,7 +56,7 @@ enum VideoActions {
         let csrf: String
         do { csrf = try await AuthService.shared.authenticatedCSRFToken() } catch { throw Failure("未找到安全凭证，请重新登录后再试") }
         let detail = try await APIClient.shared.send(VideoDetailEndpoint(bvid: bvid))
-        guard detail.code == 0, let data = detail.data else { throw APIError.server(code: detail.code, message: detail.message) }
+        guard detail.code == 0, let data = detail.data else { throw APIError.video(code: detail.code, message: detail.message) }
         return (data.aid, csrf, user)
     }
 

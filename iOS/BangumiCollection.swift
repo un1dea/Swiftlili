@@ -20,6 +20,11 @@ struct BangumiCollection: UIViewRepresentable {
     var onNearEnd: (() -> Void)?
     var onSelect: (BangumiCard) -> Void = { _ in }
     var onRefresh: (() async -> Void)?
+    /// 长按海报的菜单。
+    var menu: ((BangumiCard) -> UIMenu?)?
+    /// 海报上面、跟着一起滚的一行（高度固定）。
+    var header: AnyView?
+    var headerHeight: CGFloat = 36
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -50,7 +55,7 @@ struct BangumiCollection: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate {
-        enum Item: Hashable { case poster(Int64), skeleton(Int), footer }
+        enum Item: Hashable { case header, poster(Int64), skeleton(Int), footer }
 
         var parent: BangumiCollection!
         private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
@@ -80,9 +85,14 @@ struct BangumiCollection: UIViewRepresentable {
                 cell.contentConfiguration = UIHostingConfiguration { self?.parent.footer ?? AnyView(EmptyView()) }.margins(.all, 0)
                 cell.backgroundConfiguration = .clear()
             }
+            let headerCell = UICollectionView.CellRegistration<UICollectionViewCell, Int> { [weak self] cell, _, _ in
+                cell.contentConfiguration = UIHostingConfiguration { self?.parent.header ?? AnyView(EmptyView()) }.margins(.all, 0)
+                cell.backgroundConfiguration = .clear()
+            }
             let skeletonCell = UICollectionView.CellRegistration<BangumiSkeletonCell, Int> { _, _, _ in }
             dataSource = UICollectionViewDiffableDataSource<Int, Item>(collectionView: view) { view, indexPath, item in
                 switch item {
+                case .header: return view.dequeueConfiguredReusableCell(using: headerCell, for: indexPath, item: 0)
                 case .poster(let id): return view.dequeueConfiguredReusableCell(using: posterCell, for: indexPath, item: id)
                 case .skeleton(let n): return view.dequeueConfiguredReusableCell(using: skeletonCell, for: indexPath, item: n)
                 case .footer: return view.dequeueConfiguredReusableCell(using: footerCell, for: indexPath, item: 0)
@@ -118,7 +128,8 @@ struct BangumiCollection: UIViewRepresentable {
             if let bottom = new.frostedBottom { (view as? TopAnchoredCollectionView)?.setTopFrost(bottom: bottom) }
 
             var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
-            snapshot.appendSections([0, 1])
+            snapshot.appendSections([2, 0, 1])
+            if new.header != nil { snapshot.appendItems([.header], toSection: 2) }
             snapshot.appendItems(ids.map { .poster($0) }, toSection: 0)
             if new.skeletonCount > 0 { snapshot.appendItems((0..<new.skeletonCount).map { .skeleton($0) }, toSection: 0) }
             if new.footer != nil { snapshot.appendItems([.footer], toSection: 1) }
@@ -128,7 +139,7 @@ struct BangumiCollection: UIViewRepresentable {
             var stale = Set(changed.map { Item.poster($0) })
             if lastShowsRank != new.showsRank { stale.formUnion(ids.map { Item.poster($0) }) }
             lastShowsRank = new.showsRank
-            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || (stale.contains($0) && shown.contains($0)) })
+            snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { $0 == .footer || ($0 == .header && shown.contains($0)) || (stale.contains($0) && shown.contains($0)) })
             order = ids
             dataSource.apply(snapshot, animatingDifferences: false)
             if replaced, !shown.isEmpty { view.setContentOffset(CGPoint(x: 0, y: -view.contentInset.top), animated: false) }
@@ -148,6 +159,8 @@ struct BangumiCollection: UIViewRepresentable {
         }
 
         func layoutSection(_ index: Int, _ env: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+            // 分区按标识认（页头那一区在最前面）。
+            let index = dataSource.sectionIdentifier(for: index) ?? index
             let pager = pagerInsets()
             let own = collection?.safeAreaInsets ?? .zero
             let extraL = pager.map { $0.left - own.left } ?? 0
@@ -155,6 +168,12 @@ struct BangumiCollection: UIViewRepresentable {
             let width = env.container.effectiveContentSize.width - extraL - extraR
             let section: NSCollectionLayoutSection
             switch index {
+            case 2:
+                let height = dataSource.snapshot().numberOfItems(inSection: 2) == 0 ? 0 : parent.headerHeight
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(max(height, 0.1)))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [.init(layoutSize: size)])
+                group.contentInsets = .init(top: 0, leading: extraL, bottom: 0, trailing: extraR)
+                section = NSCollectionLayoutSection(group: group)
             case 0:
                 let columns: Int = UIDevice.current.userInterfaceIdiom == .pad
                     ? (width >= 960 ? 6 : (width >= 640 ? 5 : 3))
@@ -180,6 +199,12 @@ struct BangumiCollection: UIViewRepresentable {
         }
 
         // MARK: 代理
+
+        func collectionView(_ view: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+            guard case .poster(let id) = dataSource.itemIdentifier(for: indexPath), let card = byID[id],
+                  let menu = parent.menu?(card) else { return nil }
+            return UIContextMenuConfiguration(identifier: indexPath as NSIndexPath, previewProvider: nil) { _ in menu }
+        }
 
         func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
             if case .poster = dataSource.itemIdentifier(for: indexPath) { return true }

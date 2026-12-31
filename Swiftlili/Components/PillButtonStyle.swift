@@ -11,14 +11,17 @@ struct PillButtonStyle: ButtonStyle {
     /// 与别的控件排在一起时指定高度，不跟随 `.controlSize`。
     var fixedHeight: CGFloat?
     var fill: Color = .glassFill
+    /// 外形跟下拉框走（`ControlCorner`）：选项、菜单按钮和它两边的翻页按钮，以及 UP 主主页的关注按钮、关注页的「打开主页」。
+    var isSelector = false
 
-    func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration, kind: kind, fixedHeight: fixedHeight, fill: fill) }
+    func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration, kind: kind, fixedHeight: fixedHeight, fill: fill, isSelector: isSelector) }
 
     private struct Pill: View {
         let configuration: Configuration
         let kind: Kind
         let fixedHeight: CGFloat?
         let fill: Color
+        let isSelector: Bool
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.controlSize) private var controlSize
         @State private var hovering = false
@@ -33,7 +36,7 @@ struct PillButtonStyle: ButtonStyle {
         }
         private var padding: CGFloat { height == 24 ? 11 : height == 28 ? 14 : height == 32 ? 16 : 18 }
         private var shape: RoundedRectangle {
-            RoundedRectangle(cornerRadius: kind == .tile ? 12 : height / 2, style: .continuous)
+            RoundedRectangle(cornerRadius: kind == .tile ? 12 : isSelector ? ControlCorner.radius(height) : height / 2, style: .continuous)
         }
         private var foreground: Color {
             switch kind {
@@ -68,6 +71,7 @@ struct PillButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == PillButtonStyle {
     static var pill: PillButtonStyle { .init() }
+    static var pillSelector: PillButtonStyle { .init(isSelector: true) }
     static var pillProminent: PillButtonStyle { .init(kind: .prominent) }
     static var pillDestructive: PillButtonStyle { .init(kind: .destructive) }
     static var pillTile: PillButtonStyle { .init(kind: .tile) }

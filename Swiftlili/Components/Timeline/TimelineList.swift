@@ -13,7 +13,7 @@ import SwiftliliKit
 struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == String {
     var items: [Item]
     /// 阅读列的最大宽度。窗口更宽时列居中。
-    var columnWidth: CGFloat = 680
+    var columnWidth: CGFloat = 640
     var horizontalPadding: CGFloat = 24
     /// 列表上方、跟着一起滚动的页头。
     var header: AnyView?
@@ -88,7 +88,7 @@ struct TimelineList<Item: Identifiable>: NSViewRepresentable where Item.ID == St
             dataSource = NSCollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, indexPath, id in
                 let item = view.makeItem(withIdentifier: self?.itemID ?? NSUserInterfaceItemIdentifier("TimelineItem"), for: indexPath) as! TimelineItemView
                 if id == timelineSkeletonID {
-                    item.host.rootView = AnyView(TimelineSkeletonCard().skeletonShimmer().padding(.vertical, 4))
+                    item.host.rootView = AnyView(TimelineSkeletonCard().skeletonShimmer())
                 } else if let self, let model = self.itemsByID[id] {
                     item.host.rootView = self.wrap(self.parent.content(model))
                 }
@@ -329,7 +329,7 @@ final class TimelineLayout: NSCollectionViewLayout {
     var showsSeparator = true
 
     var heightProvider: (Int) -> CGFloat = { _ in 200 }
-    var columnWidth: CGFloat = 680
+    var columnWidth: CGFloat = 640
     var horizontalPadding: CGFloat = 24
     var headerHeight: CGFloat = 0 { didSet { if headerHeight != oldValue { invalidateLayout() } } }
     var rowSpacing: CGFloat = 0
@@ -396,7 +396,7 @@ final class TimelineLayout: NSCollectionViewLayout {
     }
 }
 
-/// 一条时间线内容：一个装着 SwiftUI 内容的 NSHostingView，上下留白，底部一条分隔线。
+/// 一条时间线内容：一个装着 SwiftUI 内容的 NSHostingView，上下留白；分隔线可选（动态是卡片，不用）。
 final class TimelineItemView: NSCollectionViewItem {
     let host = NSHostingView(rootView: AnyView(EmptyView()))
     private let separator = NSBox()

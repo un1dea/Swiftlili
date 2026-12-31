@@ -67,11 +67,20 @@ struct DetailRoot: View {
             .contentShape(Rectangle())
             .overlay(alignment: .top) {
                 // 番剧页自己固定页头，带自己的底。
-                if appState.selection != .bangumi { ToolbarBackdrop(page: "\(appState.selection)-\(appState.videoPresentationID)") }
+                if appState.selection != .bangumi {
+                    ToolbarBackdrop(page: "\(appState.selection)-\(appState.videoPresentationID)",
+                                    alwaysVisible: needsOpaqueToolbar)
+                }
             }
             .simultaneousGesture(TapGesture().onEnded {
                 resignTextInputIfClickWasOutside()
             })
+    }
+
+    /// 番剧详情的深色头图顶到窗口上沿。macOS 26 以前工具栏按钮没有自己的玻璃，要一直垫着底才看得清。
+    private var needsOpaqueToolbar: Bool {
+        if #available(macOS 26.0, *) { return false }
+        return appState.selection == .bangumiDetail
     }
 
     private func resignTextInputIfClickWasOutside() {
@@ -140,6 +149,11 @@ struct DetailRoot: View {
         case .history: LibraryView(mode: .history, title: "历史记录")
         case .watchLater: LibraryView(mode: .watchLater, title: "稍后再看")
         case .favorites: LibraryView(mode: .favorites, title: "收藏")
+        case .follows: BangumiFollowsView()
+        case .messages: MessagesView()
+        case .article:
+            if let ref = appState.selectedArticle { ArticleView(ref: ref).id(ref) }
+            else { PlaceholderFeatureView(destination: .article) }
         case .following:
             following
         // 「动态」已并入「关注」页：旧入口一律落到关注页。
@@ -207,6 +221,8 @@ private struct PlaceholderFeatureView: View {
 private struct ToolbarBackdrop: View {
     /// 换页标记：页面切换时不一定有滚动事件，靠它重新判断一次。
     let page: String
+    /// 不看滚动位置，一直显示。
+    var alwaysVisible = false
     /// 0 = 页面停在顶部（不显示），1 = 内容已经滚到工具栏下面。
     @State private var strength: Double = 0
 
@@ -215,7 +231,7 @@ private struct ToolbarBackdrop: View {
             Color.clear
                 .frame(height: proxy.safeAreaInsets.top)
                 .glassSurface(.bar, in: .rectangle)
-                .opacity(strength)
+                .opacity(alwaysVisible ? 1 : strength)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .frame(maxHeight: .infinity, alignment: .top)

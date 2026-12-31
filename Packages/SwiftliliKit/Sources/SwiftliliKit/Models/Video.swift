@@ -23,14 +23,23 @@ public struct Video: Identifiable, Hashable {
     public var seasonID: Int64?
     /// 浏览记录条目的删除标识；只有历史记录里的条目有。
     public var historyKey: String?
+    /// 收藏夹里的条目标识 `编号:类型`，移动 / 取消收藏用；只有收藏夹列表里的条目有。
+    public var favoriteResource: String?
     /// 历史记录里的观看进度（0...1，看完为 1）；没有进度就是 nil。
     public var watchedFraction: Double?
     /// 画面宽高比：列表接口带尺寸时才有，视频页据此先把画面区摆成对应比例。
     public var aspect: Double?
     /// 封面左上角的标签（推荐理由）。
     public var tag = ""
+    /// 首页推荐条目才有：上报「不感兴趣」用。
+    public var feedback: FeedFeedback?
+    /// 已经上报过的不感兴趣原因；卡片据此盖住封面。
+    public var disliked: DislikeReason?
     public var isLive: Bool { liveRoomID != nil }
     public var bvid: String { id }
+    /// UP 主主页的合集 / 系列卡片（见 `UserCollection.card`）：不是视频。
+    public static let collectionPrefix = "collection:"
+    public var isCollection: Bool { id.hasPrefix(Self.collectionPrefix) }
 
     public init(_ api: APIVideo) {
         id = api.bvid; title = api.title; creator = api.owner.name

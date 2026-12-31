@@ -114,66 +114,6 @@ public struct RemoveFromWatchLaterEndpoint: BiliEndpoint {
     public init(aid: Int64, csrf: String) { self.aid = aid; self.csrf = csrf }
 }
 
-public struct AddToFavoriteEndpoint: BiliEndpoint {
-    public typealias Response = LibraryActionResponse
-    public let aid: Int64
-    public let folderID: Int64
-    public let csrf: String
-    public let host = "api.bilibili.com"
-    public let path = "/x/v3/fav/resource/deal"
-    public let method: HTTPMethod = .post
-    public var bodyItems: [URLQueryItem] {
-        [
-            .init(name: "rid", value: String(aid)),
-            .init(name: "type", value: "2"),
-            .init(name: "add_media_ids", value: String(folderID)),
-            .init(name: "del_media_ids", value: ""),
-            .init(name: "csrf", value: csrf)
-        ]
-    }
-    public init(aid: Int64, folderID: Int64, csrf: String) { self.aid = aid; self.folderID = folderID; self.csrf = csrf }
-}
-
-public struct RemoveFromFavoriteEndpoint: BiliEndpoint {
-    public typealias Response = LibraryActionResponse
-    public let aid: Int64
-    public let folderID: Int64
-    public let csrf: String
-    public let host = "api.bilibili.com"
-    public let path = "/x/v3/fav/resource/deal"
-    public let method: HTTPMethod = .post
-    public var bodyItems: [URLQueryItem] {
-        [
-            .init(name: "rid", value: String(aid)),
-            .init(name: "type", value: "2"),
-            .init(name: "add_media_ids", value: ""),
-            .init(name: "del_media_ids", value: String(folderID)),
-            .init(name: "csrf", value: csrf)
-        ]
-    }
-    public init(aid: Int64, folderID: Int64, csrf: String) { self.aid = aid; self.folderID = folderID; self.csrf = csrf }
-}
-
-public struct RemoveFromFavoriteFoldersEndpoint: BiliEndpoint {
-    public typealias Response = LibraryActionResponse
-    public let aid: Int64
-    public let folderIDs: [Int64]
-    public let csrf: String
-    public let host = "api.bilibili.com"
-    public let path = "/x/v3/fav/resource/deal"
-    public let method: HTTPMethod = .post
-    public var bodyItems: [URLQueryItem] {
-        [
-            .init(name: "rid", value: String(aid)),
-            .init(name: "type", value: "2"),
-            .init(name: "add_media_ids", value: ""),
-            .init(name: "del_media_ids", value: folderIDs.map(String.init).joined(separator: ",")),
-            .init(name: "csrf", value: csrf)
-        ]
-    }
-    public init(aid: Int64, folderIDs: [Int64], csrf: String) { self.aid = aid; self.folderIDs = folderIDs; self.csrf = csrf }
-}
-
 /// 删除一条浏览记录。`key` 见 `HistoryItem.deleteKey`。
 public struct DeleteHistoryEndpoint: BiliEndpoint {
     public typealias Response = LibraryActionResponse
@@ -239,20 +179,25 @@ public struct WatchLaterItem: Decodable, Sendable {
 public struct FavoriteFoldersPayload: Decodable, Sendable { public let list: [FavoriteFolder]? }
 public struct FavoriteFolder: Decodable, Sendable, Identifiable {
     public let id: Int64
-    public let title: String
-    public let mediaCount: Int
+    public var title: String
+    public var mediaCount: Int
     public let favState: Int?
+    /// 第 1 位：私密；第 2 位为 0 是默认收藏夹。
+    public var attr: Int?
+    public var isPrivate: Bool { (attr ?? 0) & 1 == 1 }
+    public var isDefault: Bool { attr.map { $0 & 2 == 0 } ?? false }
     public enum CodingKeys: String, CodingKey {
-        case id, title
+        case id, title, attr
         case mediaCount = "media_count"
         case favState = "fav_state"
     }
-    public init(id: Int64, title: String, mediaCount: Int, favState: Int?) { self.id = id; self.title = title; self.mediaCount = mediaCount; self.favState = favState }
+    public init(id: Int64, title: String, mediaCount: Int, favState: Int?, attr: Int? = nil) { self.id = id; self.title = title; self.mediaCount = mediaCount; self.favState = favState; self.attr = attr }
 }
 public struct FavoriteResourcesPayload: Decodable, Sendable { public let medias: [FavoriteMedia]?; public let hasMore: Bool; enum CodingKeys: String, CodingKey { case medias; case hasMore = "has_more" } }
 public struct FavoriteMedia: Decodable, Sendable {
     public struct Upper: Decodable, Sendable { public let mid: Int64; public let name: String }
     public struct Count: Decodable, Sendable { public let play: Int; public let danmaku: Int? }
+    public let id: Int64; public let type: Int
     public let bvid: String; public let title: String; public let cover: String; public let upper: Upper; public let duration: Int; public let cntInfo: Count
-    public enum CodingKeys: String, CodingKey { case bvid, title, cover, upper, duration; case cntInfo = "cnt_info" }
+    public enum CodingKeys: String, CodingKey { case id, type, bvid, title, cover, upper, duration; case cntInfo = "cnt_info" }
 }

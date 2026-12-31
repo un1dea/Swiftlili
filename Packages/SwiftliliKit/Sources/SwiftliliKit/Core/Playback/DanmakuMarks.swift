@@ -76,6 +76,11 @@ public enum DanmakuMarks {
         guard let mid = HTTPCookieStorage.shared.cookies?.first(where: {
             $0.name == "DedeUserID" && $0.domain.hasSuffix("bilibili.com")
         })?.value else { return nil }
+        return senderHash(mid)
+    }
+
+    /// B 站标识弹幕发送者的方式：UID 的 CRC32（小写十六进制，不补零）。
+    public static func senderHash(_ mid: String) -> String {
         var crc: UInt32 = 0xFFFF_FFFF
         for byte in mid.utf8 {
             crc ^= UInt32(byte)

@@ -114,6 +114,8 @@ public struct AddCommentEndpoint: BiliEndpoint {
     public let message: String
     public let root: Int64?
     public let parent: Int64?
+    public let atNameToMid: [String: Int64]
+    public let pictures: [UploadedImage]
     public let csrf: String
     public let host = "api.bilibili.com"
     public let path = "/x/v2/reply/add"
@@ -128,9 +130,18 @@ public struct AddCommentEndpoint: BiliEndpoint {
         ]
         if let root { items.append(.init(name: "root", value: String(root))) }
         if let parent { items.append(.init(name: "parent", value: String(parent))) }
+        if !atNameToMid.isEmpty, let json = Self.json(atNameToMid) { items.append(.init(name: "at_name_to_mid", value: json)) }
+        if !pictures.isEmpty, let json = Self.json(pictures.map(\.json)) { items.append(.init(name: "pictures", value: json)) }
         return items
     }
-    public init(subject: CommentSubject, message: String, root: Int64?, parent: Int64?, csrf: String) { self.subject = subject; self.message = message; self.root = root; self.parent = parent; self.csrf = csrf }
+    private static func json(_ value: Any) -> String? {
+        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    public init(subject: CommentSubject, message: String, root: Int64?, parent: Int64?,
+                atNameToMid: [String: Int64] = [:], pictures: [UploadedImage] = [], csrf: String) {
+        self.subject = subject; self.message = message; self.root = root; self.parent = parent
+        self.atNameToMid = atNameToMid; self.pictures = pictures; self.csrf = csrf
+    }
 }
 
 public struct DeleteCommentEndpoint: BiliEndpoint {
@@ -213,7 +224,7 @@ public struct DynamicThumbEndpoint: BiliEndpoint {
 public struct DynamicRepostEndpoint: BiliEndpoint {
     public typealias Response = VideoActionResponse
     public let dynamicID: String
-    public let text: String
+    public let content: ComposedContent
     public let csrf: String
     public let host = "api.bilibili.com"
     public let path = "/x/dynamic/feed/create/dyn"
@@ -224,9 +235,7 @@ public struct DynamicRepostEndpoint: BiliEndpoint {
     }
 
     public var jsonBody: String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var contents: [[String: Any]] = []
-        if !trimmed.isEmpty { contents.append(["raw_text": trimmed, "type": 1, "biz_id": ""]) }
+        let contents = content.nodes.map(\.json)
         let body: [String: Any] = [
             "dyn_req": [
                 "content": ["contents": contents],
@@ -239,8 +248,8 @@ public struct DynamicRepostEndpoint: BiliEndpoint {
         return String(data: data, encoding: .utf8)
     }
 
-    public init(dynamicID: String, text: String, csrf: String) {
-        self.dynamicID = dynamicID; self.text = text; self.csrf = csrf
+    public init(dynamicID: String, content: ComposedContent, csrf: String) {
+        self.dynamicID = dynamicID; self.content = content; self.csrf = csrf
     }
 }
 
@@ -457,13 +466,47 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
                         }
                     }
                 }
+                /// 番剧、专栏、音乐、课程、合集、通用链接：字段大同小异，统一成一张链接卡片。
+                public struct LinkCard: Decodable, Sendable {
+                    public let title: String
+                    public let cover: String
+                    public let summary: String
+                    public let badge: String
+                    public let jumpURL: String
+                    public let seasonID: Int64?
+                    public let bvid: String?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case title, cover, covers, desc, label, badge, bvid
+                        case subTitle = "sub_title", jumpURL = "jump_url", seasonID = "season_id"
+                    }
+                    private struct Badge: Decodable { let text: String? }
+                    public init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        title = try c.decode(String.self, forKey: .title)
+                        cover = (try? c.decode(String.self, forKey: .cover)) ?? (try? c.decode([String].self, forKey: .covers))?.first ?? ""
+                        summary = [CodingKeys.desc, .subTitle, .label]
+                            .compactMap { try? c.decode(String.self, forKey: $0) }.first { !$0.isEmpty } ?? ""
+                        badge = (try? c.decode(Badge.self, forKey: .badge).text) ?? ""
+                        jumpURL = (try? c.decode(String.self, forKey: .jumpURL)) ?? ""
+                        seasonID = (try? c.decode(Int64.self, forKey: .seasonID))
+                        bvid = try? c.decode(String.self, forKey: .bvid)
+                    }
+                }
+                /// 原内容没了（被删、不可见）时接口给的说明。
+                public struct Missing: Decodable, Sendable { public let tips: String }
                 public let type: String
+                public let link: LinkCard?
+                public let missing: Missing?
                 public let archive: Archive?
                 public let draw: Draw?
                 public let opus: Opus?
                 public let live: Live?
                 public let liveRecommendation: LiveRecommendation?
-                private enum CodingKeys: String, CodingKey { case type, archive, draw, opus, live; case liveRecommendation = "live_rcmd" }
+                private enum CodingKeys: String, CodingKey {
+                    case type, archive, draw, opus, live, pgc, article, music, common, courses, medialist, none
+                    case liveRecommendation = "live_rcmd", season = "ugc_season"
+                }
                 public init(from decoder: Decoder) throws {
                     let c = try decoder.container(keyedBy: CodingKeys.self)
                     type = (try? c.decode(String.self, forKey: .type)) ?? ""
@@ -472,6 +515,9 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
                     opus = try? c.decode(Opus.self, forKey: .opus)
                     live = try? c.decode(Live.self, forKey: .live)
                     liveRecommendation = try? c.decode(LiveRecommendation.self, forKey: .liveRecommendation)
+                    link = [CodingKeys.pgc, .article, .music, .common, .courses, .medialist, .season]
+                        .lazy.compactMap { try? c.decode(LinkCard.self, forKey: $0) }.first
+                    missing = try? c.decode(Missing.self, forKey: .none)
                 }
             }
             /// 正文下面的附加卡片。目前只解 UP 主推荐的商品（`ADDITIONAL_TYPE_GOODS`）；
@@ -531,6 +577,8 @@ public struct DynamicItem: Decodable, Sendable, Identifiable {
     public struct Original: Decodable, Sendable {
         public let type: String
         public let modules: Modules
+        public let id: String?
+        private enum CodingKeys: String, CodingKey { case type, modules; case id = "id_str" }
     }
     /// 动态的基础信息。评论区对象（`comment_id_str` + `comment_type`）就在这里，
     /// 服务端明确告诉你该用哪个 id 和哪个 type 去拉评论 —— 比硬编码"动态 id + type 17"可靠得多。
@@ -644,10 +692,13 @@ public struct CommentRepliesPayload: Decodable, Sendable {
     public struct Page: Decodable, Sendable { public let num: Int; public let size: Int; public let count: Int }
     public let page: Page
     public let replies: [Comment]
+    /// 楼主那条评论。
+    public let root: Comment?
 
-    private enum CodingKeys: String, CodingKey { case page, replies }
+    private enum CodingKeys: String, CodingKey { case page, replies, root }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        root = (try? container.decodeIfPresent(Comment.self, forKey: .root)) ?? nil
         page = try container.decode(Page.self, forKey: .page)
         replies = (try? container.decode([Lossy<Comment>].self, forKey: .replies).compactMap(\.value)) ?? []
     }
@@ -682,7 +733,7 @@ public struct Comment: Decodable, Sendable, Identifiable {
         }
         /// 评论里的表情包。正文里写的是 `[doge]` 这样的占位文本，
         /// 图片地址在 `content.emote` 里，键就是那段占位文本（含方括号）。
-        public struct Emote: Decodable, Sendable {
+        public struct Emote: Decodable, Sendable, Equatable {
             public let url: String
             /// `meta.size`：1 = 小表情（跟文字一样高），2 = 大表情。
             public let size: Int
@@ -757,17 +808,30 @@ public struct CommentNotePayload: Decodable, Sendable {
     public let title: String?
     public let summary: String?
     public let content: String?
+    /// 正文里插的图，按出现顺序。接口没有单独的图片列表，只能从 `content` 里取。
     public let imageURLs: [String]
 
-    private enum CodingKeys: String, CodingKey {
-        case title, summary, content
-        case imageURLs = "image_urls"
+    private enum CodingKeys: String, CodingKey { case title, summary, content }
+    /// `content` 是富文本操作序列（JSON 字符串）；图片是 `{"insert":{"imageUpload":{"url":…}}}`。
+    private struct Operation: Decodable {
+        struct Insert: Decodable {
+            struct Image: Decodable { let url: String? }
+            let imageUpload: Image?
+        }
+        /// 文字是字符串，不是对象。
+        let insert: Insert?
+        private enum CodingKeys: String, CodingKey { case insert }
+        init(from decoder: Decoder) throws {
+            insert = try? decoder.container(keyedBy: CodingKeys.self).decode(Insert.self, forKey: .insert)
+        }
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         title = try? container.decode(String.self, forKey: .title)
         summary = try? container.decode(String.self, forKey: .summary)
         content = try? container.decode(String.self, forKey: .content)
-        imageURLs = (try? container.decode([String].self, forKey: .imageURLs)) ?? []
+        let operations = content.flatMap { try? JSONDecoder().decode([Operation].self, from: Data($0.utf8)) } ?? []
+        var seen = Set<String>()
+        imageURLs = operations.compactMap { $0.insert?.imageUpload?.url }.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }

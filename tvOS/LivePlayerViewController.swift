@@ -19,7 +19,8 @@ final class LivePlayerViewController: AVPlayerViewController {
     private var roomTitle = ""
     private var loadTask: Task<Void, Never>?
     private var statusObservers = Set<AnyCancellable>()
-    private var itemObserver: AnyCancellable?
+    private var watchdog: PlaybackWatchdog?
+    private var liveRoomID: Int64?
     private let spinner = UIActivityIndicatorView(style: .large)
     private var related: RelatedViewController?
 
@@ -52,7 +53,14 @@ final class LivePlayerViewController: AVPlayerViewController {
         player?.publisher(for: \.timeControlStatus).sink { [weak self] status in
             if status == .playing { self?.spinner.stopAnimating() }
         }.store(in: &statusObservers)
-        chat.onDanmakuTexts = { [weak self] texts in self?.append(texts) }
+        if let player {
+            // 断网后重新取流：连不上就保持原样，下一轮再试；真下播了由聊天连接提示。
+            watchdog = PlaybackWatchdog(player: player, isLive: { true }) { [weak self] in
+                guard let self, let id = liveRoomID, presentedViewController == nil else { return }
+                try? await play(roomID: id)
+            }
+        }
+        chat.onDanmaku = { [weak self] messages in self?.append(messages) }
         chat.onRoomStatusChange = { [weak self] live in
             if !live { self?.fail(title: "直播已结束", message: "主播已下播。") }
         }
@@ -70,6 +78,7 @@ final class LivePlayerViewController: AVPlayerViewController {
         super.viewDidDisappear(animated)
         guard isBeingDismissed else { return }
         loadTask?.cancel()
+        watchdog?.stop(); watchdog = nil
         chat.stop()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
@@ -88,7 +97,7 @@ final class LivePlayerViewController: AVPlayerViewController {
         guard let roomID = room.liveRoomID else { return }
         loadTask?.cancel()
         chat.stop()
-        itemObserver = nil
+        liveRoomID = nil
         player?.replaceCurrentItem(with: nil)
         comments = []; canvas.messages = []
         roomTitle = ""
@@ -105,6 +114,7 @@ final class LivePlayerViewController: AVPlayerViewController {
                 LiveRoomEntryEndpoint.reportEntry(roomID: info.roomID)
                 chat.start(roomID: info.roomID, uid: Session.shared.user?.id ?? 0)
                 try await play(roomID: info.roomID)
+                liveRoomID = info.roomID
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { fail(title: "无法观看直播", message: error.localizedDescription) }
@@ -133,14 +143,8 @@ final class LivePlayerViewController: AVPlayerViewController {
             try Task.checkCancellation()
             player?.replaceCurrentItem(with: item)
             player?.play()
-            if await ready(item) {
-                itemObserver = item.publisher(for: \.status).sink { [weak self, weak item] status in
-                    guard status == .failed else { return }
-                    let text = item?.error?.localizedDescription ?? "直播流中断了。"
-                    Task { @MainActor in self?.fail(title: "直播中断", message: text) }
-                }
-                return
-            }
+            // 起播以后中断（断网等）不弹窗：由 `watchdog` 重新取流。
+            if await ready(item) { return }
             try Task.checkCancellation()
         }
         throw APIError.server(code: -1, message: "直播流暂时无法播放")
@@ -179,13 +183,15 @@ final class LivePlayerViewController: AVPlayerViewController {
 
     // MARK: 弹幕与菜单
 
-    private func append(_ texts: [String]) {
+    private func append(_ messages: [LiveDanmakuMessage]) {
         let t = player?.currentTime().seconds ?? 0
         let now = t.isFinite ? t : 0
-        for text in texts {
+        for message in messages {
             commentCounter += 1
-            comments.append(DanmakuMessage(id: commentCounter, time: now + 0.05, text: text, color: 0xFFFFFF,
-                                           mode: 1, pool: 0, weight: 0, attr: 0))
+            var item = DanmakuMessage(id: commentCounter, time: now + 0.05, text: message.text, color: 0xFFFFFF,
+                                      mode: 1, pool: 0, weight: 0, attr: 0)
+            item.emotes = message.emotes
+            comments.append(item)
         }
         // 只在很长时才裁剪（裁剪会让画布重置一次）。
         if comments.count > 3000 { comments.removeFirst(comments.count - 1500) }

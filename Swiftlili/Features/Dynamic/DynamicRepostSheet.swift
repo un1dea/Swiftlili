@@ -10,11 +10,11 @@ final class DynamicReposts: ObservableObject {
     func count(_ item: DynamicItem) -> Int { item.forwardCount + (added[item.id] ?? 0) }
 
     /// 成功返回 nil，失败返回给用户看的原因。
-    func repost(_ item: DynamicItem, text: String) async -> String? {
+    func repost(_ item: DynamicItem, content: ComposedContent) async -> String? {
         do {
             let csrf = try await AuthService.shared.authenticatedCSRFToken()
             let response = try await APIClient.shared.send(
-                DynamicRepostEndpoint(dynamicID: item.id, text: text, csrf: csrf))
+                DynamicRepostEndpoint(dynamicID: item.id, content: content, csrf: csrf))
             guard response.code == 0 else {
                 return response.message.isEmpty ? "转发失败（\(response.code)）" : response.message
             }
@@ -30,11 +30,9 @@ final class DynamicReposts: ObservableObject {
 struct DynamicRepostSheet: View {
     let item: DynamicItem
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var isSubmitting = false
+    @StateObject private var model = ComposerModel()
+    @StateObject private var editor = ComposerEditorController()
     @State private var errorMessage: String?
-    @FocusState private var focused: Bool
-    @State private var editorHasText = false
 
     private var summary: String {
         let body = item.modules.moduleDynamic
@@ -51,24 +49,8 @@ struct DynamicRepostSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("转发动态").font(.headline)
 
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $text)
-                    .font(.system(size: 13))
-                    .scrollContentBackgroundHidden()
-                    .focused($focused)
-                    .accessibilityLabel("转发附言")
-                if text.isEmpty, !editorHasText {
-                    // 与 TextEditor 内部文字起点对齐。
-                    Text("说点什么…（可留空）")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(8)
-            .frame(height: 96)
-            .background(EditorTextMonitor(isActive: focused, hasText: $editorHasText))
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            RichComposer(model: model, editor: editor, kind: .repost, placeholder: "说点什么…（可留空）",
+                         editorHeight: 96) { EmptyView() }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("@\(item.modules.moduleAuthor.name)")
@@ -89,35 +71,30 @@ struct DynamicRepostSheet: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                if isSubmitting { ProgressView().controlSize(.small) }
+                if model.isSubmitting { ProgressView().controlSize(.small) }
                 Button("取消", role: .cancel) { dismiss() }.buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button("转发", action: submit)
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.pillProminent)
                     .help("转发（⌘↩）")
-                    .disabled(isSubmitting)
+                    .disabled(!model.canSubmit(.repost))
             }
         }
         .padding(20)
         .frame(width: 440)
-        .onAppear { focused = true }
+        .onAppear { editor.focus() }
     }
 
     private func submit() {
-        isSubmitting = true
+        guard model.canSubmit(.repost) else { return }
+        let content = model.content
+        model.isSubmitting = true
         errorMessage = nil
         Task {
-            errorMessage = await DynamicReposts.shared.repost(item, text: text)
-            isSubmitting = false
+            errorMessage = await DynamicReposts.shared.repost(item, content: content)
+            model.isSubmitting = false
             if errorMessage == nil { dismiss() }
         }
-    }
-}
-
-private extension View {
-    /// macOS 13 起才能去掉 `TextEditor` 自带的白底；macOS 12 保留系统样式。
-    @ViewBuilder func scrollContentBackgroundHidden() -> some View {
-        if #available(macOS 13.0, *) { scrollContentBackground(.hidden) } else { self }
     }
 }

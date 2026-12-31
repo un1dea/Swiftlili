@@ -1,112 +1,10 @@
 {
-  "groups": [
-    {
-      "layers": [
-        {
-          "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": "none"
-            }
-          ],
-          "image-name": "tv-face.svg",
-          "name": "face"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.4
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "layers": [
-        {
-          "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": "none"
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.18000,1.00000"
-              }
-            }
-          ],
-          "image-name": "tv-screen.svg",
-          "name": "screen"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.25
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.15
-      }
-    },
-    {
-      "layers": [
-        {
-          "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": "none"
-            }
-          ],
-          "image-name": "tv-body.svg",
-          "name": "body"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "layers": [
-        {
-          "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": "none"
-            }
-          ],
-          "image-name": "tv-antennae.svg",
-          "name": "antennae"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.45
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    }
-  ],
-  "supported-platforms": {
-    "circles": [
-      "watchOS"
-    ],
-    "squares": "shared"
-  },
   "fill-specializations": [
     {
       "value": {
         "linear-gradient": [
-          "extended-srgb:1.00000,0.56863,0.70980,1.00000",
-          "extended-srgb:0.93333,0.23529,0.47843,1.00000"
+          "extended-srgb:1.00000,0.36863,0.59216,1.00000",
+          "extended-srgb:0.70196,0.05882,0.35294,1.00000"
         ],
         "orientation": {
           "start": {
@@ -123,8 +21,143 @@
     {
       "appearance": "dark",
       "value": {
-        "automatic-gradient": "extended-srgb:0.30196,0.06667,0.18431,1.00000"
+        "linear-gradient": [
+          "extended-srgb:0.30196,0.05098,0.18824,1.00000",
+          "extended-srgb:0.12157,0.01176,0.07059,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
       }
     }
-  ]
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "face.svg",
+          "name": "face",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": "none"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "layers": [
+        {
+          "image-name": "screen.svg",
+          "name": "screen",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": "none"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      },
+      "specular": true,
+      "lighting": "individual",
+      "blur-material": 0.3
+    },
+    {
+      "layers": [
+        {
+          "image-name": "body.svg",
+          "name": "body",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": "none"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.65
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.45
+      },
+      "specular": true,
+      "lighting": "individual",
+      "blur-material": 0.4
+    },
+    {
+      "layers": [
+        {
+          "image-name": "tips.svg",
+          "name": "tips",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": "none"
+            }
+          ]
+        },
+        {
+          "image-name": "stems.svg",
+          "name": "stems",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": "none"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      },
+      "specular": true,
+      "lighting": "individual",
+      "blur-material": 0.3
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
 }

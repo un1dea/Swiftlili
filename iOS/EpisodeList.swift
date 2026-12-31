@@ -169,6 +169,7 @@ struct EpisodeSheet: View {
             }
             // Duo 合上：半高时弹层在右侧系统栏下方，不用让位；全高时系统栏叠在弹层上，保留安全区。
             .ignoresSafeArea(.container, edges: SafeInsets.hasSideStatusBar && detent == .medium ? .horizontal : [])
+            .fixedSheetBackground()
             .navigationTitle("全部分集 · \(items.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

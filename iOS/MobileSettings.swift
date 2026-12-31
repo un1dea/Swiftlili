@@ -55,9 +55,12 @@ final class MobileSettings: ObservableObject {
     @Published var defaultQuality: Int { didSet { defaults.set(defaultQuality, forKey: "defaultQuality") } }
     @Published var defaultSpeed: Double { didSet { defaults.set(defaultSpeed, forKey: "defaultSpeed") } }
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
+    /// 播完当前视频就停下，不自动接下一个。
+    @Published var pauseAfterEnd: Bool { didSet { defaults.set(pauseAfterEnd, forKey: "pauseAfterEnd") } }
     @Published var rememberProgress: Bool { didSet { defaults.set(rememberProgress, forKey: "rememberProgress") } }
     /// 竖屏视频页的微光（画面光色晕到状态栏和标题区）。
     @Published var ambientGlow: Bool { didSet { defaults.set(ambientGlow, forKey: "ambientGlow") } }
+    @Published var playerControlStyle: PlayerControlStyle { didSet { defaults.set(playerControlStyle.rawValue, forKey: PlayerControlStyle.key) } }
     // 弹幕
     @Published var defaultDanmakuEnabled: Bool { didSet { defaults.set(defaultDanmakuEnabled, forKey: "defaultDanmakuEnabled") } }
     @Published var danmakuSimpleMode: Bool { didSet { defaults.set(danmakuSimpleMode, forKey: "danmakuSimpleMode") } }
@@ -96,8 +99,10 @@ final class MobileSettings: ObservableObject {
         defaultQuality = quality == 112 ? 116 : quality
         defaultSpeed = Self.speeds.contains(defaults.double(forKey: "defaultSpeed")) ? defaults.double(forKey: "defaultSpeed") : 1.0
         autoplay = defaults.bool(forKey: "autoplay")
+        pauseAfterEnd = defaults.bool(forKey: "pauseAfterEnd")
         rememberProgress = defaults.bool(forKey: "rememberProgress")
         ambientGlow = defaults.bool(forKey: "ambientGlow")
+        playerControlStyle = PlayerControlStyle(rawValue: defaults.string(forKey: PlayerControlStyle.key) ?? "") ?? .glass
         defaultDanmakuEnabled = defaults.bool(forKey: "defaultDanmakuEnabled")
         danmakuSimpleMode = defaults.bool(forKey: "danmakuSimpleMode")
         let area = defaults.double(forKey: "danmakuArea")
@@ -123,7 +128,8 @@ final class MobileSettings: ObservableObject {
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
             allowsTop: danmakuAllowsTop, allowsBottom: danmakuAllowsBottom,
             allowsAdvanced: danmakuAllowsAdvanced, allowsSubtitle: false, allowsSpecial: danmakuAllowsAdvanced,
-            highLikedOnly: danmakuHighLikedOnly, protectsShielded: danmakuProtectsShielded, smartLevel: danmakuSmartLevel)
+            highLikedOnly: danmakuHighLikedOnly, protectsShielded: danmakuProtectsShielded, smartLevel: danmakuSmartLevel,
+            account: DanmakuBlockList.shared.activeRules)
         if danmakuSimpleMode {
             filter.allowsTop = false; filter.allowsBottom = false
             filter.allowsAdvanced = false; filter.allowsSpecial = false

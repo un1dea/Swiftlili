@@ -7,7 +7,6 @@ struct MobileSettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var cacheBytes = 0
     @State private var confirmClear = false
-    @FocusState private var keywordsFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -37,9 +36,16 @@ struct MobileSettingsScreen: View {
                 } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。") }
 
                 Section {
+                    BiliSegmentedPicker(items: Array(PlayerControlStyle.allCases), title: { $0.title }, selection: $settings.playerControlStyle, fillsWidth: true)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .accessibilityLabel("播放界面")
+                } header: { Text("播放界面") } footer: { Text("传统版照 B 站客户端：没有玻璃按钮，细进度条，播放键在左下角。") }
+
+                Section {
                     Toggle("打开视频后自动播放", isOn: $settings.autoplay)
                     Toggle("记住播放进度", isOn: $settings.rememberProgress)
-                } footer: { Text("开启后，从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
+                    Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
+                } footer: { Text("“播完后暂停”：播完当前视频就停下，不自动接下一集或相关推荐。“记住播放进度”：从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
 
                 Section {
                     Toggle("微光效果", isOn: $settings.ambientGlow)
@@ -67,11 +73,8 @@ struct MobileSettingsScreen: View {
                 }
 
                 Section {
-                    TextEditor(text: $settings.danmakuBlockedKeywordsText)
-                        .focused($keywordsFocused)
-                        .font(.system(size: 14, design: .monospaced))
-                        .frame(minHeight: 88)
-                } header: { Text("屏蔽词") } footer: { Text("一行一个，不区分大小写，命中即整条不显示。") }
+                    NavigationLink("屏蔽词") { DanmakuBlockScreen() }
+                } footer: { Text("命中的弹幕不显示。可以同步哔哩哔哩账号里的屏蔽列表。") }
 
                 Section {
                     HStack {
@@ -93,8 +96,6 @@ struct MobileSettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-                // 键盘上的「完成」收起键盘（原先靠整页的点击手势，会吃掉菜单 / 选择器的点按）。
-                ToolbarItem(placement: .keyboard) { Button("完成") { keywordsFocused = false } }
             }
             .confirmationDialog("清除图片缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清除", role: .destructive) { ImageCache.shared.clear(); cacheBytes = ImageCache.shared.diskUsage }

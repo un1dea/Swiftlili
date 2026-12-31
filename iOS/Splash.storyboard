@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="vc1">
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="sc1">
+            <objects>
+                <viewController id="vc1" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="vw1">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView contentMode="scaleToFill" image="SplashGradient.png" translatesAutoresizingMaskIntoConstraints="NO" id="im1">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                            </imageView>
+                            <imageView contentMode="scaleAspectFit" image="SplashTV.png" translatesAutoresizingMaskIntoConstraints="NO" id="im2">
+                                <rect key="frame" x="55" y="267" width="282" height="282"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" secondItem="im2" secondAttribute="width" id="c5"/>
+                                    <constraint firstAttribute="width" relation="lessThanOrEqual" constant="345.8" id="c6"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <!-- 兜底底色（渐变中间色）：图没画出来时也不是黑屏。 -->
+                        <color key="backgroundColor" red="0.851" green="0.212" blue="0.475" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="im1" firstAttribute="top" secondItem="vw1" secondAttribute="top" id="c1"/>
+                            <constraint firstItem="im1" firstAttribute="bottom" secondItem="vw1" secondAttribute="bottom" id="c2"/>
+                            <constraint firstItem="im1" firstAttribute="leading" secondItem="vw1" secondAttribute="leading" id="c3"/>
+                            <constraint firstItem="im1" firstAttribute="trailing" secondItem="vw1" secondAttribute="trailing" id="c4"/>
+                            <constraint firstItem="im2" firstAttribute="centerX" secondItem="vw1" secondAttribute="centerX" id="c7"/>
+                            <constraint firstItem="im2" firstAttribute="centerY" secondItem="vw1" secondAttribute="centerY" multiplier="0.96" id="c8"/>
+                            <constraint firstItem="im2" firstAttribute="width" relation="lessThanOrEqual" secondItem="vw1" secondAttribute="width" multiplier="0.7172" id="c9"/>
+                            <constraint firstItem="im2" firstAttribute="width" relation="lessThanOrEqual" secondItem="vw1" secondAttribute="height" multiplier="0.7172" id="c10"/>
+                            <constraint firstItem="im2" firstAttribute="width" secondItem="vw1" secondAttribute="width" multiplier="0.7172" priority="999" id="c11"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fr1" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="SplashGradient.png" width="8" height="1024"/>
+        <image name="SplashTV.png" width="346" height="346"/>
+    </resources>
+</document>

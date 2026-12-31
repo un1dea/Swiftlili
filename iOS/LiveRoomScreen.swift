@@ -55,7 +55,7 @@ final class LiveRoomModel: ObservableObject {
                 }
             }
             guard info.isLive else { return }
-            chat.onDanmakuTexts = { [weak self] texts in self?.danmaku.appendLive(texts) }
+            chat.onDanmaku = { [weak self] messages in self?.danmaku.appendLive(messages) }
             chat.onRoomStatusChange = { [weak self] live in
                 guard let self else { return }
                 if live, self.isOffline { Task { await self.reconnect(uid: uid) } }
@@ -80,7 +80,8 @@ final class LiveRoomModel: ObservableObject {
         await startStream()
     }
 
-    private func startStream() async {
+    /// `quietly`：断网后的自动重连。连不上就什么都不改，下一轮再试。
+    private func startStream(quietly: Bool = false) async {
         guard !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
@@ -105,10 +106,10 @@ final class LiveRoomModel: ObservableObject {
                     return
                 }
             }
-            errorMessage = "直播流暂时无法播放"
+            if !quietly { errorMessage = "直播流暂时无法播放" }
         } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            if !quietly { errorMessage = error.localizedDescription }
         }
     }
 
@@ -154,13 +155,14 @@ final class LiveRoomModel: ObservableObject {
     }
 
     private func attach(_ player: AVPlayer) {
-        // 换清晰度会重建播放器：原来在全屏就留在全屏。
-        let wasFullscreen = playback?.isFullscreen ?? false
+        // 换清晰度会重建播放器：原来在全屏就留在全屏。加载中页面自己进的全屏也由新播放器接过去。
+        let wasFullscreen = playback?.isFullscreen ?? isFullscreen
         playback?.pause(); playback?.tearDown()
         let state = PlaybackState(player: player, fallbackDuration: 0)
         state.onFullscreenChange = { [weak self] full in self?.setFullscreen(full) }
         playback = state
-        danmaku.startLive(player: player)
+        state.watchStream(live: true) { [weak self] in await self?.startStream(quietly: true) }
+        danmaku.startLive(player: player, chat: chat)
         // 连麦、换推流设备会在直播途中改变画面方向，所以一直观察。
         sizeObserver = player.currentItem?.publisher(for: \.presentationSize)
             .filter { $0.width > 0 && $0.height > 0 }
@@ -177,6 +179,8 @@ final class LiveRoomModel: ObservableObject {
         isPortraitVideo = portrait
         guard orientationObserver != nil else { return }
         OrientationPolicy.shared.setPortraitLocked(portrait)
+        // 画面还没好就横握着进了全屏，拿到竖屏标记：退出来。
+        if playback == nil, isFullscreen, portrait { heldLandscape = false; setFullscreen(false); return }
         guard let playback, playback.isFullscreen else {
             // 横握着等到的是横屏画面：补上自动全屏。
             if !portrait, wantsFullscreen, playback != nil { setAuto(true) }
@@ -205,7 +209,7 @@ final class LiveRoomModel: ObservableObject {
     }
 
     func stop() {
-        chat.onDanmakuTexts = nil; chat.onRoomStatusChange = nil
+        chat.onDanmaku = nil; chat.onRoomStatusChange = nil
         chat.stop()
         sizeObserver = nil
         danmaku.stop()
@@ -274,8 +278,12 @@ final class LiveRoomModel: ObservableObject {
         // 竖屏画面：横握手机也不自动全屏。
         if isPortraitVideo, value { return }
         heldLandscape = value
-        if let playback, playback.isFullscreen != value { playback.isFullscreen = value }
+        if let playback { if playback.isFullscreen != value { playback.isFullscreen = value } }
+        // 播放器还没建好（加载中 / 失败）：页面自己先进 / 出全屏，建好后在 `attach` 里接过去。
+        else if isFullscreen != value { setFullscreen(value) }
     }
+
+    func exitLoadingFullscreen() { setAuto(false) }
 
     private func setFullscreen(_ full: Bool) {
         if !DeviceLayout.isSmallPhone || isPortraitVideo {
@@ -299,6 +307,7 @@ struct LiveRoomScreen: View {
     @State private var safeTop: CGFloat = 0
     @State private var safeRight: CGFloat = 0
     @State private var sideBar = SafeInsets.hasSideStatusBar
+    @State private var composing = false
     /// Duo 笔记本姿态时铰链占的区域。
     @State private var fold: CGRect?
 
@@ -377,12 +386,24 @@ struct LiveRoomScreen: View {
         .overlay {
             if let fold, let playback = model.playback {
                 LaptopStage(playback: playback, danmaku: model.danmaku, fold: fold,
-                            isLive: true, qualityMenu: AnyView(qualityMenu)) { leave() }
+                            title: model.info?.title ?? "直播间", subtitle: model.anchor?.info.name ?? "",
+                            isLive: true, qualityMenu: AnyView(qualityMenu),
+                            shelf: AnyView(LiveChatList(chat: model.chat, composeTitle: session.user == nil ? "登录后发弹幕" : "发个弹幕…",
+                                                        onCompose: { composing = true }, hidesTabBar: true))) { leave() }
                     .background { LightStatusBar() }
             }
         }
         .sideControls($sideBar, isFullscreen: model.isFullscreen, isFolded: fold != nil, playback: model.playback) { leave() }
+        .sheet(isPresented: $composing) {
+            if let playback = model.playback { DanmakuComposer(danmaku: model.danmaku, playback: playback) }
+        }
         .task { await model.load(uid: session.user?.id ?? 0) }
+        #if DEBUG
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-debugCompose") else { return }
+            try? await Task.sleep(for: .seconds(10)); composing = true
+        }
+        #endif
         .onAppear { model.resume(); model.startOrientationTracking(); model.matchInterfaceShape() }
         .onDisappear { model.pause(); if !model.isFullscreen { model.stopOrientationTracking() } }
         .onSectionChange { if $0 { model.resume() } else { model.pause() } }
@@ -405,7 +426,7 @@ struct LiveRoomScreen: View {
                     PlayerSurface(playback: playback, overlay: model.danmaku.canvas, attachesPiP: true)
                     PlayerControlsView(playback: playback, danmaku: model.danmaku, isFullscreen: playback.isFullscreen,
                                        onLeading: { if playback.isFullscreen { playback.isFullscreen = false } else { leave() } },
-                                       isLive: true, qualityMenu: AnyView(qualityMenu))
+                                       isLive: true, onCompose: { composing = true }, qualityMenu: AnyView(qualityMenu))
                         .withSideStatusInsets(fullscreen: playback.isFullscreen)
                         .hidingBackButton(!playback.isFullscreen && SafeInsets.hasSideBack)
                 }
@@ -431,12 +452,15 @@ struct LiveRoomScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button { leave() } label: {
-                Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+            // 横屏全屏时先退回竖屏，和播放中的收起按钮一致。
+            Button { if model.isFullscreen { model.exitLoadingFullscreen() } else { leave() } } label: {
+                Image(systemName: model.isFullscreen ? "chevron.down" : "chevron.left")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 44, height: 44)
             }
             .padding(6)
-            .accessibilityLabel("返回")
+            .padding(.leading, model.isFullscreen ? DeviceLayout.window?.safeAreaInsets.left ?? 0 : 0)
+            .accessibilityLabel(model.isFullscreen ? "退出全屏" : "返回")
             .opacity(SafeInsets.hasSideBack ? 0 : 1)
             .disabled(SafeInsets.hasSideBack)
         }
@@ -462,7 +486,7 @@ struct LiveRoomScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isPending { SkeletonLine(.title3, width: 220).skeleton() }
-            else { Text(model.info?.title ?? "直播间").font(.title3.weight(.semibold)).lineLimit(2) }
+            else { PageTitle(model.info?.title ?? "直播间", lines: 2) }
             HStack(spacing: 8) {
                 CachedImage(url: model.anchor?.info.faceURL, placeholder: Color.secondary.opacity(0.2))
                     .frame(width: 28, height: 28).clipShape(Circle())
@@ -492,7 +516,9 @@ struct LiveRoomScreen: View {
     // MARK: 聊天
 
     private var chatList: some View {
-        LiveChatList(chat: model.chat, trailingInset: listTrailing)
+        LiveChatList(chat: model.chat, trailingInset: listTrailing,
+                     composeTitle: session.user == nil ? "登录后发弹幕" : "发个弹幕…",
+                     onCompose: model.playback == nil ? nil : { composing = true })
     }
 
     /// iPad：列表铺到屏幕右边缘（滚动条贴边），只有内容让开标签栏。Duo 由外层整体让开。
@@ -503,19 +529,30 @@ struct LiveRoomScreen: View {
 struct LiveChatList: View {
     @ObservedObject var chat: LiveChatModel
     var trailingInset: CGFloat = 0
+    var composeTitle = ""
+    /// nil = 现在不能发，不显示发送条。
+    var onCompose: (() -> Void)?
+    /// 标签栏已经收起（笔记本姿态下屏）。
+    var hidesTabBar = false
     @State private var stickToBottom = true
     /// 加一就滚到最新一条。
     @State private var jump = 0
-    private var hasBottomBar: Bool { SafeInsets.bottomBar > 0 }
+    private var hasBottomBar: Bool { !hidesTabBar && SafeInsets.bottomBar > 0 }
+    /// 列表底部被标签栏和发送条占掉的高度。
+    private var barClearance: CGFloat { hasBottomBar ? 86 : 0 }
+    private var composeHeight: CGFloat { onCompose == nil ? 0 : 56 }
 
     var body: some View {
         // 末尾留白给标签栏让位：滚到底时最后一条停在标签栏上方。
         RowCollection(items: chat.items, key: { item in
-            guard case .gift(let gift) = item.kind else { return 0 }
-            return chat.giftIcons[gift.giftID]
-        }, margin: 14, rowSpacing: 6, estimatedHeight: 22, contentTop: 8, bottomInset: hasBottomBar ? 86 : 18, trailingInset: trailingInset,
+            switch item.kind {
+            case .gift(let gift): return gift.imageURL ?? chat.giftIcons[gift.giftID]
+            case .danmaku(let m): return chat.wealthIcons[m.wealthLevel]
+            default: return 0
+            }
+        }, margin: 14, rowSpacing: 6, estimatedHeight: 22, contentTop: 8, bottomInset: (hasBottomBar ? barClearance : 18) + composeHeight, trailingInset: trailingInset,
                       tail: RowCollectionTail(isAtEnd: $stickToBottom, jump: jump)) { item in
-            LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons).frame(maxWidth: .infinity, alignment: .leading)
+            LiveChatRow(kind: item.kind, giftIcons: chat.giftIcons, wealthIcons: chat.wealthIcons).frame(maxWidth: .infinity, alignment: .leading)
         }
         #if DEBUG
         // 调试：`-debugChatFlood` 灌假消息，看排版、裁剪和跟随。
@@ -542,8 +579,30 @@ struct LiveChatList: View {
                         .modifier(FloatingGlassCapsule(interactive: true))
                 }
                 .buttonStyle(.plain)
-                .padding(.bottom, hasBottomBar ? 86 : 16)
+                .padding(.bottom, (hasBottomBar ? barClearance : 16) + composeHeight)
                 .padding(.trailing, trailingInset)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let onCompose {
+                // 只是个入口：真正的输入框在弹出的面板里，键盘由系统让位。
+                Button(action: onCompose) {
+                    HStack(spacing: 8) {
+                        Image("IconDanmakuSend").renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 20, height: 20)
+                        Text(composeTitle).font(.subheadline)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).frame(height: 44)
+                    .contentShape(Capsule())
+                    .modifier(FloatingGlassCapsule(interactive: true))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, hasBottomBar ? barClearance + 4 : 8)
+                .padding(.trailing, trailingInset)
+                .accessibilityLabel("发弹幕")
             }
         }
     }
@@ -552,23 +611,15 @@ struct LiveChatList: View {
 private struct LiveChatRow: View {
     let kind: LiveChatModel.Kind
     let giftIcons: [Int: URL]
+    let wealthIcons: [Int: URL]
 
     var body: some View {
         switch kind {
         case .danmaku(let m):
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                if let medal = m.medal {
-                    Text("\(medal.name) \(medal.level)")
-                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color(rgb: UInt32(medal.color)), in: RoundedRectangle(cornerRadius: 4))
-                }
-                (Text(m.userName + "：").foregroundColor(.secondary) + Text(m.stickerURL == nil ? m.text : "[表情]"))
-                    .font(.subheadline)
-            }
+            LiveDanmakuLine(message: m, wealthIcon: wealthIcons[m.wealthLevel])
         case .gift(let g):
             HStack(spacing: 6) {
-                if let url = giftIcons[g.giftID] {
+                if let url = g.imageURL ?? giftIcons[g.giftID] {
                     CachedImage(url: url).frame(width: 22, height: 22)
                 }
                 Text("\(g.userName) 送出 \(g.giftName) ×\(g.count)")
@@ -586,6 +637,87 @@ private struct LiveChatRow: View {
         case .follow(let name): Text("\(name) 关注了主播").font(.caption).foregroundStyle(Color("AccentColor").opacity(0.8))
         case .guardBuy(let name, let gift): Text("\(name) 开通了 \(gift)").font(.footnote.weight(.medium)).foregroundStyle(.orange)
         case .system(let text): Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 一条弹幕：大航海、荣耀等级、粉丝牌都做成行内图片，跟昵称、正文排在一起换行。
+private struct LiveDanmakuLine: View {
+    let message: LiveDanmakuMessage
+    let wealthIcon: URL?
+    @State private var loaded: [URL: UIImage] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            EmoteText(message: message.text,
+                      emotes: message.emotes.mapValues { Comment.Content.Emote(url: $0.absoluteString, size: 1) },
+                      lead: badges + Text(message.userName + "：").foregroundColor(.secondary), height: 18)
+            // 大表情单独占一行；按宽高比先占好位置，图到了行高不变。
+            if let sticker = message.stickerURL {
+                CachedImage(url: sticker, placeholder: Color.secondary.opacity(0.12))
+                    .frame(width: min(72 * message.stickerAspect, 200), height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+            .font(.subheadline)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(message.userName)：\(message.text)")
+            .task(id: [message.guardIconURL, wealthIcon]) {
+                for url in [message.guardIconURL, wealthIcon].compactMap({ $0 }) {
+                    if let image = await ImageCache.shared.load(url) { loaded[url] = image }
+                }
+            }
+    }
+
+    private var badges: Text {
+        var result = Text(verbatim: "")
+        if let url = message.guardIconURL { result = result + badge(url, CGSize(width: 15, height: 15)) }
+        if message.wealthLevel > 0 { result = result + badge(wealthIcon, CGSize(width: 36, height: 16)) }
+        if let medal = message.medal { result = result + inline(LiveBadgeImage.medal(medal)) }
+        return result
+    }
+
+    /// 图没到时也占同样大小，到了行高和换行都不变。
+    private func badge(_ url: URL?, _ size: CGSize) -> Text {
+        let image = url.flatMap { ImageCache.shared.cachedImage(for: $0) ?? loaded[$0] }
+        return inline(LiveBadgeImage.icon(image, url: url, size: size))
+    }
+
+    private func inline(_ image: UIImage) -> Text {
+        Text(Image(uiImage: image)).baselineOffset(-3)
+    }
+}
+
+/// 行内徽章的位图，右边带 4pt 间隔。
+@MainActor
+private enum LiveBadgeImage {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    private static func render(_ key: String, _ size: CGSize, _ draw: () -> Void) -> UIImage {
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: size.width + 4, height: size.height))
+            .image { _ in draw() }.withRenderingMode(.alwaysOriginal)
+        cache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    static func icon(_ image: UIImage?, url: URL?, size: CGSize) -> UIImage {
+        render(image == nil ? "blank \(size.width)" : url?.absoluteString ?? "", size) {
+            image?.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    static func medal(_ medal: LiveMedal) -> UIImage {
+        let text = "\(medal.name) \(medal.level)" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: UIColor.white
+        ]
+        let textSize = text.size(withAttributes: attributes)
+        let size = CGSize(width: ceil(textSize.width) + 10, height: ceil(textSize.height) + 2)
+        return render("medal \(medal.color) \(text)", size) {
+            UIColor(Color(rgb: UInt32(medal.color))).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4).fill()
+            text.draw(at: CGPoint(x: 5, y: 1), withAttributes: attributes)
         }
     }
 }

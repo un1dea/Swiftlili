@@ -38,6 +38,7 @@ struct SwiftliliCommands: Commands {
             Button("后退") { appState.goBack() }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(appState.navigationHistory.isEmpty)
+            Button("发动态…") { MainWindowController.shared?.showDynamicComposer() }.keyboardShortcut("n", modifiers: .command)
             Button("刷新") { appState.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
             Button("搜索") { appState.focusSearch() }.keyboardShortcut("k", modifiers: .command)
             Divider()
@@ -75,7 +76,7 @@ struct SwiftliliCommands: Commands {
             Divider()
             Button(playbackSession.danmakuEnabled ? "关闭弹幕" : "开启弹幕") { playbackSession.danmakuEnabled.toggle() }
                 .keyboardShortcut("d", modifiers: [])
-                .disabled(playbackSession.bvid == nil || playbackSession.isLive || appState.isTextInputFocused)
+                .disabled(playbackSession.bvid == nil || appState.isTextInputFocused)
             Button("减速") { playbackSession.stepRate(by: -1) }
                 .keyboardShortcut("[", modifiers: [])
                 .disabled(playbackSession.bvid == nil || playbackSession.isLive || appState.isTextInputFocused)

@@ -66,6 +66,30 @@ public struct LiveGiftConfigEndpoint: BiliEndpoint {
     public init(roomID: Int64) { self.roomID = roomID }
 }
 
+/// 荣耀等级勋章的图片表（网页端同一份配置）。不需要登录。
+public struct LiveWealthAssetsEndpoint: BiliEndpoint {
+    public struct Payload: Decodable, Sendable {
+        /// 又一层 JSON 字符串。
+        public let content: String
+    }
+    public typealias Response = BiliEnvelope<Payload>
+
+    public let host = "api.live.bilibili.com"
+    public let path = "/xlive/general-interface/v1/content/get"
+    public var queryItems: [URLQueryItem] { [.init(name: "key", value: "wealth")] }
+
+    public static func icons(in content: String) -> [Int: URL] {
+        struct Assets: Decodable {
+            struct Medal: Decodable { let id: Int; let url: String }
+            let wealth_level_medal: [Medal]
+        }
+        guard let assets = try? JSONDecoder().decode(Assets.self, from: Data(content.utf8)) else { return [:] }
+        return assets.wealth_level_medal.reduce(into: [:]) { $0[$1.id] = LiveURL.secure($1.url) }
+    }
+
+    public init() {}
+}
+
 /// 匿名访客的设备标识。自动生成，不涉及账号。
 public struct FingerSPIPayload: Decodable, Sendable {
     public let b3: String

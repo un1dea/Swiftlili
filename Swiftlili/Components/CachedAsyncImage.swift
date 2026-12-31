@@ -22,7 +22,8 @@ struct CachedAsyncImage: View {
 
     var body: some View {
         ZStack {
-            Color.secondary.opacity(0.1)
+            // 等比显示的图到了以后不垫底色：透明的图（表情包图标）会露出一个方块。
+            if image == nil || contentMode == .fill { Color.secondary.opacity(0.1) }
             if let image {
                 if contentMode == .fit {
                     Image(nsImage: image).resizable().scaledToFit()

@@ -42,7 +42,7 @@ enum CommentHit {
 /// 颜色在**绘制时**才解析成具体值（深浅色模式切换后重画即可）。
 enum CommentColor {
     case label, secondary, tertiary, accent
-    case tagFill, cardFill, threadLine, imagePlaceholder, skeleton
+    case tagFill, cardFill, imagePlaceholder, skeleton
 
     var nsColor: NSColor {
         switch self {
@@ -52,7 +52,6 @@ enum CommentColor {
         case .accent: return .controlAccentColor
         case .tagFill: return NSColor.controlAccentColor.withAlphaComponent(0.14)
         case .cardFill: return NSColor.labelColor.withAlphaComponent(0.07)
-        case .threadLine: return NSColor.labelColor.withAlphaComponent(0.12)
         case .imagePlaceholder: return .quaternaryLabelColor
         case .skeleton: return NSColor.labelColor.withAlphaComponent(0.09)
         }
@@ -163,11 +162,9 @@ final class CommentRowLayout {
 
     static let inset: CGFloat = 14
     static let avatarSize: CGFloat = 30
-    static let replyAvatarSize: CGFloat = 16
+    static let replyAvatarSize: CGFloat = 20
     /// 两条评论之间的留白，上下各一半。
     static let rowGap: CGFloat = 22
-    /// 回复左侧竖线的宽度 + 与文字的间距。
-    private static let threadIndent: CGFloat = 12
     static let textX: CGFloat = inset + avatarSize + 10
     private static let regex = try? NSRegularExpression(pattern: "\\[[^\\[\\]]+\\]")
     private static let replyPrefix = try? NSRegularExpression(pattern: "^回复 @[^:：]+[:：]")
@@ -185,16 +182,15 @@ final class CommentRowLayout {
 
         let isLoading = input.isLoadingMore && input.moreTitle != nil
         if !input.replies.isEmpty || input.moreTitle != nil {
-            y += 8
-            // 回复不套底框：左边一条细竖线，把宽度留给文字。只有「查看全部」时不画线。
-            let threadTop = y
-            let isThreaded = !input.replies.isEmpty || isLoading
-            let x = isThreaded ? textX + threadIndent : textX
+            y += 10
+            // 回复不套底框、不画线：小头像对齐主评论正文，名字和正文再缩进一级。
+            let avatarX = textX
+            let x = avatarX + replyAvatarSize + 8
             let w = max(width - x - inset, 48)
             for (i, reply) in input.replies.enumerated() {
                 if i > 0 { y += 8 }
                 l.block(reply, input: input, isReply: true, x: x, w: w, y: &y,
-                        avatarRect: CGRect(x: x, y: y, width: replyAvatarSize, height: replyAvatarSize))
+                        avatarRect: CGRect(x: avatarX, y: y, width: replyAvatarSize, height: replyAvatarSize))
             }
             if !input.replies.isEmpty, input.moreTitle != nil { y += 8 }
             if isLoading {
@@ -202,9 +198,9 @@ final class CommentRowLayout {
                 let rows = input.replies.isEmpty ? 2 : 1
                 for i in 0..<rows {
                     if i > 0 { y += 12 }
-                    l.fills.append(FillItem(rect: CGRect(x: x, y: y, width: replyAvatarSize, height: replyAvatarSize),
+                    l.fills.append(FillItem(rect: CGRect(x: avatarX, y: y, width: replyAvatarSize, height: replyAvatarSize),
                                             radius: replyAvatarSize / 2, color: .skeleton))
-                    l.fills.append(FillItem(rect: CGRect(x: x + replyAvatarSize + 5, y: y + 4, width: min(80, w - 21), height: 8), radius: 4, color: .skeleton))
+                    l.fills.append(FillItem(rect: CGRect(x: x, y: y + 4, width: min(80, w), height: 8), radius: 4, color: .skeleton))
                     l.fills.append(FillItem(rect: CGRect(x: x, y: y + 24, width: w * (i == 0 ? 0.85 : 0.6), height: 8), radius: 4, color: .skeleton))
                     y += 36
                 }
@@ -212,13 +208,10 @@ final class CommentRowLayout {
                 let s = NSAttributedString(string: title, attributes: [
                     .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: CommentColor.accent.nsColor])
                 let titleW = ceil(s.size().width)
-                l.texts.append(TextItem(string: s, rect: CGRect(x: x, y: y, width: titleW + 2, height: 16)))
-                l.symbols.append(SymbolItem(name: "chevron.down", rect: CGRect(x: x + titleW + 4, y: y + 4, width: 9, height: 9), color: .accent))
-                l.hits.append((CGRect(x: x, y: y, width: titleW + 14, height: 16).insetBy(dx: -6, dy: -6), .more(input.root)))
+                l.texts.append(TextItem(string: s, rect: CGRect(x: avatarX, y: y, width: titleW + 2, height: 16)))
+                l.symbols.append(SymbolItem(name: "chevron.down", rect: CGRect(x: avatarX + titleW + 4, y: y + 4, width: 9, height: 9), color: .accent))
+                l.hits.append((CGRect(x: avatarX, y: y, width: titleW + 14, height: 16).insetBy(dx: -6, dy: -6), .more(input.root)))
                 y += 20
-            }
-            if isThreaded {
-                l.fills.append(FillItem(rect: CGRect(x: textX, y: threadTop, width: 2, height: y - threadTop - 2), radius: 1, color: .threadLine))
             }
         }
 
@@ -236,9 +229,9 @@ final class CommentRowLayout {
             if let mid = Int64(c.member.mid), mid > 0 { hits.append((avatarRect, .user(c.member.mid))) }
         }
 
-        // 昵称是灰色小字，让正文最突出；回复的头像缩小放在昵称前面。后面跟「置顶」「UP 主」标记。
+        // 昵称是灰色小字，让正文最突出；回复的头像缩小、单独占一栏。后面跟「置顶」「UP 主」标记。
         let top = y
-        let nameX = isReply ? x + avatarRect.width + 5 : x
+        let nameX = x
         var tags: [String] = []
         if !isReply, input.isPinned { tags.append("置顶") }
         if let owner = input.ownerMID, c.member.mid == owner { tags.append("UP 主") }

@@ -10,8 +10,8 @@ import SwiftliliKit
 /// 最常用的在两端（播放在左下、全屏在右下），与系统播放器的位置一致。
 struct PlayerControls: View {
     /// 控件栏从画面底部往上占用的高度（点）。手势层要把这一条让出去，否则控件点不到。
-    /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。
-    static let reservedHeight: CGFloat = 116
+    /// 故意写死成一个偏大的上界：算错的代价是"控件偶尔点不到"这种极难复现的毛病。两种样式的栏高不同。
+    static var reservedHeight: CGFloat { SettingsStore.shared.playerControlStyle == .classic ? 88 : 116 }
 
     /// 底部渐变：所有系统、所有玻璃样式一个标准，轻压到够托住时间和章节名。
     private static let scrim: [Color] = [.black.opacity(0), .black.opacity(0.3), .black.opacity(0.35)]
@@ -23,14 +23,15 @@ struct PlayerControls: View {
     @State private var isShowingDanmakuSettings = false
     @State private var draft = ""
     /// 窄窗口里点了「发弹幕」，输入框盖住整行。
-    @State private var composing = false
+    @State var composing = false
     @State private var isSending = false
     @State private var sendError: String?
-    @FocusState private var fieldFocused: Bool
+    @FocusState var fieldFocused: Bool
     /// 输入框里有字，包括输入法还没选定的拼音。
     @State private var fieldHasText = false
 
-    var body: some View {
+    /// 玻璃样式。传统样式在 `PlayerControlsClassic.swift`，两者只是排版不同，部件是同一套。
+    private var glassBar: some View {
         VStack(spacing: 8) {
             if controller.isLive {
                 HStack(spacing: 7) {
@@ -59,6 +60,12 @@ struct PlayerControls: View {
         )
         // 玻璃的深浅由公共方法决定（`GlassAdaptation`）；每个控件（`.sampledGlass()`）各看各的，弹出的菜单一起变。
         .samplesBackdrop()
+    }
+
+    var body: some View {
+        Group {
+            if settings.playerControlStyle == .classic { classicBar } else { glassBar }
+        }
         .onAppear { openComposerIfRequested() }
         .onReceive(controller.$wantsDanmakuComposer) { wants in
             if wants { openComposerIfRequested() }
@@ -80,7 +87,9 @@ struct PlayerControls: View {
     /// 变窄时依次让位：输入框收成图标（点开盖住整行）→ 清晰度 / 倍速 / 画中画收进「⋯」。
     /// 阈值按右侧实际有几个按钮算（番剧多了「选集」、有字幕多了字幕钮，固定阈值会让按钮挤出画面）。
     /// 估算宽度（pt）：文字钮约 72（清晰度 88），图标钮 36，间距 8；左侧播放 + 音量 + 弹幕开关 / 设置 + 组间距约 202。
-    private func rowThresholds() -> (full: CGFloat, compact: CGFloat) {
+    private var isClassic: Bool { settings.playerControlStyle == .classic }
+
+    func rowThresholds() -> (full: CGFloat, compact: CGFloat) {
         var right: CGFloat = 70 + 34                                // 清晰度 + 全屏
         var rightCount = 2
         if !controller.episodeChoices.isEmpty { right += 52; rightCount += 1 }
@@ -99,7 +108,7 @@ struct PlayerControls: View {
             let tight = geo.size.width < needCompact
             let compact = tight || geo.size.width < needFull
             ZStack {
-                if composing && compact && controller.danmakuEnabled && !controller.isLive {
+                if composing && compact && controller.danmakuEnabled {
                     HStack(spacing: 8) {
                         sendField(maxWidth: .infinity)
                         iconButton("xmark", help: "收起") { composing = false; fieldFocused = false }
@@ -143,7 +152,7 @@ struct PlayerControls: View {
         .frame(height: 32)
     }
 
-    private var moreMenu: some View {
+    var moreMenu: some View {
         var items: [PopupItem] = []
         items += [.header("清晰度")] + qualityPopupItems
         if !controller.isLive { items += [.header("播放速度")] + speedPopupItems }
@@ -160,7 +169,7 @@ struct PlayerControls: View {
 
     // MARK: 弹幕：开关 · 发送框 · 设置
 
-    @ViewBuilder private func danmakuGroup(compact: Bool) -> some View {
+    @ViewBuilder func danmakuGroup(compact: Bool) -> some View {
         // 弹幕图标与 iOS 一致（自定义矢量）；关闭时变淡并加一道斜杠。
         Button { controller.danmakuEnabled.toggle() } label: {
             ZStack {
@@ -179,17 +188,15 @@ struct PlayerControls: View {
 
         if controller.danmakuEnabled {
             danmakuSettingsButton
-            if !controller.isLive {
-                if compact {
-                    Button { composing = true } label: {
-                        sendIcon.frame(width: 28, height: 28).contentShape(Rectangle())
-                    }
-                    .help("发弹幕")
-                    .accessibilityLabel("发弹幕")
-                    .sampledGlass()
-                } else {
-                    sendField(maxWidth: 260).padding(.leading, 4)
+            if compact {
+                Button { composing = true } label: {
+                    sendIcon.frame(width: 28, height: 28).contentShape(Rectangle())
                 }
+                .help("发弹幕")
+                .accessibilityLabel("发弹幕")
+                .sampledGlass()
+            } else {
+                sendField(maxWidth: 260).padding(.leading, 4)
             }
         }
     }
@@ -216,7 +223,7 @@ struct PlayerControls: View {
     }
 
     /// 内嵌的弹幕发送框：开着弹幕时直接在控制条里输入，回车发送；不用再点开弹窗。
-    private func sendField(maxWidth: CGFloat) -> some View {
+    func sendField(maxWidth: CGFloat) -> some View {
         let canType = controller.canSendDanmaku && appState.user != nil
         // 从长到短，取放得下的第一个。
         let placeholders = controller.canSendDanmaku
@@ -244,32 +251,41 @@ struct PlayerControls: View {
             if isSending {
                 ProgressView().controlSize(.small)
             } else if !draft.isEmpty {
-                Text("\(draft.count)/100")
+                Text("\(draft.count)/\(controller.danmakuLimit)")
                     .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(draft.count > 100 ? Color.red : Color.glassSecondary)
+                    .foregroundStyle(draft.count > controller.danmakuLimit ? Color.red : Color.glassSecondary)
                     .lineLimit(1).fixedSize()
+                if !isClassic {
+                    Button { send() } label: {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
+                            .foregroundStyle(draft.count > controller.danmakuLimit ? Color.glassSecondary : Color.glassHighlight)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(draft.count > controller.danmakuLimit)
+                    .help("发送（回车）")
+                }
+            }
+            // 传统样式：发送钮一直贴在框的右端。
+            if isClassic {
                 Button { send() } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
-                        .foregroundStyle(draft.count > 100 ? Color.glassSecondary : Color.glassHighlight)
+                    Text("发送").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.glassOnHighlight)
+                        .frame(width: 48, height: 28)
+                        .background(Color.glassHighlight)
                 }
                 .buttonStyle(.plain)
-                .disabled(draft.count > 100)
+                .disabled(!canType || isSending || draft.isEmpty || draft.count > controller.danmakuLimit)
+                .opacity(!canType || draft.isEmpty || draft.count > controller.danmakuLimit ? 0.55 : 1)
                 .help("发送（回车）")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, isClassic ? 9 : 12)
+        .padding(.trailing, isClassic ? 0 : 12)
         // 点输入框以外的任何地方都退出输入（草稿保留）。
         .background(ClickOutsideMonitor(isActive: fieldFocused, onClickOutside: closeComposer))
         .background(EditorTextMonitor(isActive: fieldFocused, hasText: $fieldHasText))
-        .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth, minHeight: 32, maxHeight: 32)
-        // 用**不可交互**的玻璃：可交互的会随鼠标 / 按压泛光，在文字输入框上就是"发棕、发亮"。
-        // 聚焦时再垫深一层，打字更清楚。
-        .background(Capsule().fill(Color.glassUnderlay.opacity(fieldFocused ? 1 : 0)))
-        .glassSurface(.control, in: .capsule)
-        .overlay(Capsule().strokeBorder(
-            sendError != nil ? Color.red.opacity(0.8)
-                : fieldFocused ? Color.glassHighlight : Color.glassStroke,
-            lineWidth: fieldFocused || sendError != nil ? 1.5 : 1))
+        .frame(minWidth: 100, idealWidth: 220, maxWidth: maxWidth,
+               minHeight: isClassic ? 28 : 32, maxHeight: isClassic ? 28 : 32)
+        .modifier(SendFieldSurface(classic: isClassic, focused: fieldFocused, failed: sendError != nil))
         .animation(.easeOut(duration: 0.15), value: fieldFocused)
         .help(sendError ?? "")
         .onChange(of: draft) { _ in sendError = nil }
@@ -297,7 +313,7 @@ struct PlayerControls: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // 没打字直接回车 = 不发了。
         if text.isEmpty { draft = ""; closeComposer(); return }
-        guard text.count <= 100, !isSending else { return }
+        guard text.count <= controller.danmakuLimit, !isSending else { return }
         isSending = true
         Task {
             do {
@@ -315,7 +331,7 @@ struct PlayerControls: View {
     // MARK: 菜单
 
     /// 番剧选集：当前集打勾，点哪集播哪集。
-    private var episodeMenu: some View {
+    var episodeMenu: some View {
         let items = controller.episodeChoices.map { choice in
             PopupItem(id: "ep\(choice.id)", title: choice.title, isSelected: choice.isCurrent) {
                 controller.selectEpisodeHandler?(choice.id)
@@ -328,7 +344,7 @@ struct PlayerControls: View {
         .accessibilityLabel("选集")
     }
 
-    private var qualityMenu: some View {
+    var qualityMenu: some View {
         PlayerPopupMenu(items: qualityPopupItems, onPresentationChanged: onInteractionChanged) {
             Text(shortQualityName).lineLimit(1)
         }
@@ -345,7 +361,7 @@ struct PlayerControls: View {
         }
     }
 
-    private var subtitleMenu: some View {
+    var subtitleMenu: some View {
         PlayerPopupMenu(items: subtitlePopupItems, circle: true, onPresentationChanged: onInteractionChanged) {
             Image(systemName: controller.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
         }
@@ -359,7 +375,7 @@ struct PlayerControls: View {
         }
     }
 
-    private var speedMenu: some View {
+    var speedMenu: some View {
         PlayerPopupMenu(items: speedPopupItems, onPresentationChanged: onInteractionChanged) {
             Text(controller.speed == 1 ? "倍速" : PlaybackController.rateLabel(controller.speed)).monospacedDigit()
         }
@@ -387,24 +403,25 @@ struct PlayerControls: View {
     }
 
     /// 主按钮：品牌粉实心圆，是控制条上唯一的强调色元素。
-    private var playButton: some View {
+    var playButton: some View {
         Button { controller.togglePlayback() } label: {
             Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(Color.glassOnHighlight)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(Color.glassHighlight))
-                .shadow(color: Color.glassHighlight.opacity(0.45), radius: 6, y: 2)
-                .contentShape(Circle())
+                .font(.system(size: isClassic ? 17 : 13, weight: .bold))
+                .foregroundStyle(isClassic ? Color.glassPrimary : Color.glassOnHighlight)
+                .frame(width: 34, height: isClassic ? 30 : 34)
+                .background(Circle().fill(isClassic ? Color.clear : Color.glassHighlight))
+                .shadow(color: isClassic ? .clear : Color.glassHighlight.opacity(0.45), radius: 6, y: 2)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(controller.isPlaying ? "暂停（空格）" : "播放（空格）")
         .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
     }
 
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 28, height: 28).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: isClassic ? 14 : 12, weight: .medium))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .help(help)
         .accessibilityLabel(help)
@@ -444,6 +461,9 @@ private final class ScrubHaptics {
 /// 进度条：4pt 细条，悬停变 6pt 并显示拖动手柄；拖动时头顶显示目标时间。
 /// 点击任意位置直接跳转；拖动期间画面不 seek，松手时才跳（和旧行为一致）。
 struct PlayerScrubber: View {
+    /// `full`：时间和章节在轨道上面一行（玻璃样式）；传统样式把两者分开放。
+    enum Part { case full, track, info(showsChapter: Bool) }
+    var part: Part = .full
     @ObservedObject var controller: PlaybackController
     @ObservedObject private var clock: PlaybackClock
     var onInteractionChanged: (Bool) -> Void
@@ -453,8 +473,10 @@ struct PlayerScrubber: View {
     @State private var scrubFraction: Double = 0
     @State private var haptics = ScrubHaptics()
     @State private var showingChapters = false
+    @Environment(\.isClassicControls) private var classic
 
-    init(controller: PlaybackController, onInteractionChanged: @escaping (Bool) -> Void) {
+    init(controller: PlaybackController, part: Part = .full, onInteractionChanged: @escaping (Bool) -> Void) {
+        self.part = part
         self.controller = controller
         self.clock = controller.clock
         self.onInteractionChanged = onInteractionChanged
@@ -472,10 +494,19 @@ struct PlayerScrubber: View {
     }
 
     var body: some View {
-        // 进度条独占一行，上面一行「时间 · 章节名」。信息行是悬浮层，不参与进度条的布局。
-        timeline
-            .padding(.top, 16)
-            .overlay(alignment: .topLeading) { infoLine(chapters.chapter(at: fraction * duration)) }
+        Group {
+            switch part {
+            case .full:
+                // 进度条独占一行，上面一行「时间 · 章节名」。信息行是悬浮层，不参与进度条的布局。
+                timeline
+                    .padding(.top, 16)
+                    .overlay(alignment: .topLeading) { infoLine(chapters.chapter(at: fraction * duration)).padding(.leading, 10) }
+            case .track:
+                timeline
+            case .info(let showsChapter):
+                infoLine(showsChapter ? chapters.chapter(at: fraction * duration) : nil)
+            }
+        }
         .onDisappear { if isScrubbing || showingChapters { onInteractionChanged(false) } }
     }
 
@@ -496,7 +527,6 @@ struct PlayerScrubber: View {
         }
         .shadow(color: .black.opacity(0.55), radius: 3, y: 1)      // 亮画面上也要看得清
         .frame(height: 20)
-        .padding(.leading, 10)
         .environment(\.colorScheme, .dark)      // 直接写在画面上，下面是黑色渐变：固定浅色
     }
 
@@ -527,13 +557,13 @@ struct PlayerScrubber: View {
 
     private var timeline: some View {
         // 两端对齐下面首尾按钮的图标边缘（按钮热区 28pt，图标两侧各留约 9pt）。
-        track.padding(.horizontal, 10)
+        track.padding(.horizontal, classic ? 4 : 10)
     }
 
     private var track: some View {
         GeometryReader { proxy in
             let w = proxy.size.width
-            let h: CGFloat = (isHovering || isScrubbing) ? 6 : 4
+            let h: CGFloat = (isHovering || isScrubbing) ? (classic ? 5 : 6) : (classic ? 3 : 4)
             ZStack(alignment: .leading) {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.glassPrimary.opacity(0.2))
@@ -600,7 +630,7 @@ struct PlayerScrubber: View {
         let label = Text(format(time))
             .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .glassSurface(.badge, in: .capsule)
+            .modifier(PreviewBadge(classic: classic))
         // 有章节时，时间上面再标出这一点属于哪一章；气泡加宽，两端同样不越过轨道。
         let chapter = chapters.chapter(at: time)
         let outer: CGFloat = chapter == nil ? width : max(width, 200)
@@ -609,7 +639,7 @@ struct PlayerScrubber: View {
             Text(chapter.title)
                 .font(.system(size: 11, weight: .semibold)).lineLimit(1)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .glassSurface(.badge, in: .capsule)
+                .modifier(PreviewBadge(classic: classic))
         }
         Group {
             if let image {
@@ -635,6 +665,48 @@ struct PlayerScrubber: View {
         let v = Int(seconds)
         return v >= 3600 ? String(format: "%d:%02d:%02d", v / 3600, v / 60 % 60, v % 60)
                          : String(format: "%d:%02d", v / 60, v % 60)
+    }
+}
+
+// MARK: - 随样式换的表面
+
+private struct SendFieldSurface: ViewModifier {
+    let classic: Bool
+    let focused: Bool
+    let failed: Bool
+
+    private var stroke: Color {
+        failed ? Color.red.opacity(0.8) : focused ? Color.glassHighlight : classic ? .clear : Color.glassStroke
+    }
+    private var lineWidth: CGFloat { focused || failed ? 1.5 : 1 }
+
+    func body(content: Content) -> some View {
+        if classic {
+            let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+            content.background(Color.white.opacity(focused ? 0.2 : 0.14))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
+        } else {
+            // 用**不可交互**的玻璃：可交互的会随鼠标 / 按压泛光，在文字输入框上就是"发棕、发亮"。
+            // 聚焦时再垫深一层，打字更清楚。
+            content.background(Capsule().fill(Color.glassUnderlay.opacity(focused ? 1 : 0)))
+                .glassSurface(.control, in: .capsule)
+                .overlay(Capsule().strokeBorder(stroke, lineWidth: lineWidth))
+        }
+    }
+}
+
+/// 拖动预览上的时间和章节名。
+private struct PreviewBadge: ViewModifier {
+    let classic: Bool
+
+    func body(content: Content) -> some View {
+        if classic {
+            content.foregroundStyle(Color.white)
+                .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        } else {
+            content.glassSurface(.badge, in: .capsule)
+        }
     }
 }
 

@@ -22,6 +22,8 @@ struct FollowingScreen: View {
         return nil
     }
 
+    @State private var sideBar = SafeInsets.hasSideStatusBar
+
     var body: some View {
         Group {
             if let mid = Self.debugMid, !session.isRestoring {
@@ -42,7 +44,11 @@ struct FollowingScreen: View {
             }
         }
         .background(Color(.systemBackground))
-        .toolbar(.hidden, for: .navigationBar)
+        // iPhone Duo 状态栏在侧边时，右侧系统栏里有「发动态」（`composeControl`）。
+        .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
+        .toolbar(sideBar ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

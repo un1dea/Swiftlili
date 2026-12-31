@@ -76,17 +76,26 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var danmakuMessages: [DanmakuMessage] = []
     private var liveDanmakuSeq: UInt64 = 0
 
-    /// 直播间收到的弹幕：按当前播放时间打上时间戳追加到弹幕列表，由弹幕层按"到达即显示"滚动出来。
-    func appendLiveDanmaku(_ texts: [String]) {
-        guard isLive, !texts.isEmpty else { return }
-        let now = max(0, timeSeconds)
+    /// 直播间收到的弹幕：打上稍晚于弹幕时间轴当前位置的时间戳追加到列表。画布追加时只发射时间在它上一帧
+    /// 之后 0.05 秒以外的弹幕，用当前时间（或更新得更慢的 `timeSeconds`）会被当成已经过去而整批跳过。
+    func appendLiveDanmaku(_ messages: [LiveDanmakuMessage]) {
+        guard isLive, !messages.isEmpty else { return }
+        var now = max(0, danmakuTime) + 0.1
         var list = danmakuMessages
+        // 重连、换清晰度后时间轴从头开始；列表必须保持按时间排序，画布靠二分查找定位。
+        if let last = list.last?.time, last > now {
+            if last - now > 1 { list.removeAll() } else { now = last }
+        }
         // 列表只增不减，设个上限；超过时丢掉旧的（弹幕层会据此重新同步一次）。
         if list.count > 3000 { list.removeFirst(list.count - 1500) }
-        for text in texts {
+        for message in messages {
             liveDanmakuSeq += 1
-            list.append(DanmakuMessage(id: DanmakuMarks.localID(liveDanmakuSeq), time: now, text: text, color: 0xFFFFFF,
-                                       mode: 1, pool: 0, weight: 10, attr: 0))
+            var item = DanmakuMessage(id: DanmakuMarks.localID(liveDanmakuSeq), time: now, text: message.text, color: 0xFFFFFF,
+                                      mode: 1, pool: 0, weight: 10, attr: 0,
+                                      midHash: DanmakuMarks.senderHash(String(message.userID)))
+            item.emotes = message.emotes
+            item.isOwn = message.isOwn
+            list.append(item)
         }
         danmakuMessages = list
     }
@@ -198,6 +207,12 @@ final class PlaybackController: NSObject, ObservableObject {
     private var activeVideoRole: VideoHostRole?
     /// 进出小窗时画面的飞行动画。
     let flight = VideoFlight()
+    private let transition = FullscreenTransition()
+    private var pendingAnimatedEnter = false
+    private var windowFrameBeforeAnimation: NSRect?
+    private var videoAreaBeforeFullscreen = CGRect.zero
+    private var transitionToken = 0
+    private var needsToolbarReattach = false
     /// 当前（或刚离开的）视频页 / 直播间是哪一条，格式同 `bvid`。
     /// 和播放器里的不是同一条时，画面不该飞过去。
     var pageMediaID: String?
@@ -222,6 +237,7 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     private func configureCore() {
+        watchStream()
         Self.core.onStateChange = { [weak self] state in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -271,6 +287,7 @@ final class PlaybackController: NSObject, ObservableObject {
     func load(videoURLs: [URL], audioURLs: [URL], bvid: String, title: String, artist: String, artworkURL: URL?,
               aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
               startTime: Double? = nil) async -> Bool {
+        DanmakuBlockList.shared.refreshIfStale()
         guard let firstVideo = videoURLs.first, let firstAudio = audioURLs.first else { return false }
         systemNowPlaying.configure(title: title, artist: artist, artworkURL: artworkURL, isLive: false)
         let session = closeCount
@@ -371,7 +388,12 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 与点播的区别：没有独立音轨、没有起播位置、不存进度、不上报历史；
     /// 用 `bvid = "live:<房间号>"` 占位，让"页面里有没有播放器"这类判断照常工作。
     @discardableResult
-    func loadLive(urls: [URL], roomID: Int64, title: String, artist: String, artworkURL: URL?, autoplay: Bool = true) async -> Bool {
+    func loadLive(urls: [URL], roomID: Int64, title: String, artist: String, artworkURL: URL?, autoplay: Bool = true,
+                  quietly: Bool = false) async -> Bool {
+        liveSource = (roomID, artist, artworkURL)
+        DanmakuBlockList.shared.refreshIfStale()
+        isLoadingLive = true
+        defer { isLoadingLive = false }
         chapters = []
         guard !urls.isEmpty else {
             errorMessage = "没有可用的直播流"
@@ -414,10 +436,47 @@ final class PlaybackController: NSObject, ObservableObject {
             }
             PlayerLog.write("[live] 第 \(index + 1)/\(urls.count) 个候选地址失败，换下一个")
         }
-        errorMessage = "直播流暂时无法播放，请稍后重试"
+        if !quietly { errorMessage = "直播流暂时无法播放，请稍后重试" }   // 自动重连失败不弹错误，下一轮再试
         isLoadingVideo = false
         isPlaying = false
         return false
+    }
+
+    // MARK: - 长时间断网后的恢复
+
+    private var watchdog: PlaybackWatchdog?
+    private var liveSource: (roomID: Int64, artist: String, artworkURL: URL?)?
+    private var isLoadingLive = false
+
+    private func watchStream() {
+        watchdog = PlaybackWatchdog(
+            player: Self.core.player,
+            isLive: { [weak self] in self?.isLive ?? false },
+            wantsPlaying: { [weak self] in
+                guard let self, self.bvid != nil, !self.isLoadingLive, !self.hasReachedEnd else { return false }
+                return !Self.core.isPaused
+            },
+            recover: { [weak self] in await self?.reloadStream() })
+    }
+
+    /// 重新取流并接上原来的位置。取不到（还没网）就什么都不改。放在控制器里：视频在小窗里播时页面可能已经不在了。
+    private func reloadStream() async {
+        let session = closeCount, generation = loadGeneration
+        if isLive {
+            guard let source = liveSource,
+                  let response = try? await APIClient.shared.send(LivePlayInfoEndpoint(roomID: source.roomID, qn: selectedQuality)),
+                  response.code == 0, let info = response.data?.makePlayInfo(), info.isLive, !info.candidateURLs.isEmpty,
+                  closeCount == session, loadGeneration == generation, !Self.core.isPaused else { return }
+            await loadLive(urls: info.candidateURLs.filter { $0.pathExtension != "flv" }, roomID: source.roomID,
+                           title: title, artist: source.artist, artworkURL: source.artworkURL, quietly: true)
+        } else {
+            guard let bvid, let aid, let cid,
+                  let streams = try? await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: selectedQuality),
+                  let (video, audio) = streams.first,
+                  closeCount == session, loadGeneration == generation else { return }
+            load(videoURL: video, audioURL: audio, bvid: bvid, title: title, aid: aid, cid: cid, duration: duration,
+                 autoplay: !Self.core.isPaused, startTime: timeSeconds)
+        }
     }
 
     func setVideoLoading(_ loading: Bool, message: String = "正在加载视频…") {
@@ -557,9 +616,17 @@ final class PlaybackController: NSObject, ObservableObject {
     /// "当前播放器里是不是已经有这个视频"，把播放器内部细节留在控制器里。
     var hasMedia: Bool { bvid != nil }
 
-    var canSendDanmaku: Bool { bvid != nil && cid != nil }
+    var canSendDanmaku: Bool { isLive ? LiveChatCenter.shared.chat.canSend : bvid != nil && cid != nil }
+    /// 一条弹幕最多几个字。
+    var danmakuLimit: Int { isLive ? LiveChatCenter.shared.chat.danmakuLimit : 100 }
 
     func sendDanmaku(_ rawMessage: String) async throws {
+        // 直播间：发出后由消息连接推回来，和别人的弹幕一起上屏。
+        if isLive {
+            try await LiveChatCenter.shared.chat.send(rawMessage)
+            danmakuEnabled = true
+            return
+        }
         let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else {
             throw APIError.server(code: -1, message: "弹幕内容不能为空")
@@ -624,7 +691,10 @@ final class PlaybackController: NSObject, ObservableObject {
         FlightRecorder.log("toggleFullScreen 入口 isVideoFullscreen=\(isVideoFullscreen)")
         guard let window = fullscreenWindow ?? videoSurface.window ?? NSApp.mainWindow else { return }
         if isVideoFullscreen {
-            if videoFullscreenChangedWindowMode {
+            if videoFullscreenChangedWindowMode, windowFrameBeforeAnimation != nil, canAnimateFullscreen(in: window),
+               prepareTransition(for: window, backdrop: window.screen?.frame ?? window.frame) {
+                transition.whenReady { [weak window] in window?.toggleFullScreen(nil) }
+            } else if videoFullscreenChangedWindowMode {
                 window.toggleFullScreen(nil)
             } else {
                 finishVideoFullscreen(in: window)
@@ -637,6 +707,18 @@ final class PlaybackController: NSObject, ObservableObject {
             let useNative = Self.usesNativeFullscreen && !windowWasAlreadyFullscreen
             videoFullscreenChangedWindowMode = useNative
             window.collectionBehavior.insert(.fullScreenPrimary)
+            if useNative, canAnimateFullscreen(in: window),
+               prepareTransition(for: window, backdrop: window.screen?.frame ?? window.frame,
+                                 cornerRadius: Self.playerCornerRadius) {
+                // 状态等动画开始、主窗口隐藏之后再切换，见 `startFullscreenAnimation`。
+                windowFrameBeforeAnimation = window.frame
+                // 退出时直接用它当落点，不必等页面排完版。
+                videoAreaBeforeFullscreen = window.convertToScreen(videoSurface.convert(videoSurface.bounds, to: nil))
+                pendingAnimatedEnter = true
+                transition.whenReady { [weak window] in window?.toggleFullScreen(nil) }
+                return
+            }
+            windowFrameBeforeAnimation = nil
             FlightRecorder.log("隐藏工具栏")
             window.toolbar?.isVisible = false
             FlightRecorder.log("置 isVideoFullscreen = true（侧栏收起、画面铺满由此触发）")
@@ -658,6 +740,190 @@ final class PlaybackController: NSObject, ObservableObject {
                 FlightRecorder.log("window.toggleFullScreen 已返回")
             }
         }
+    }
+
+    // MARK: 全屏过渡动画
+
+    /// `defaults write life.vae.Swiftlili AnimatedFullscreen -bool NO` 改回系统动画。
+    private func canAnimateFullscreen(in window: NSWindow) -> Bool {
+        (UserDefaults.standard.object(forKey: "AnimatedFullscreen") as? Bool ?? true)
+            && hasStartedPlayback && !isPiPActive && videoPictureAspect > 0
+            && videoSurface.window === window && !videoSurface.bounds.isEmpty && window.screen != nil
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func prepareTransition(for window: NSWindow, backdrop: CGRect, cornerRadius: CGFloat = 0) -> Bool {
+        guard let screen = window.screen, let videoRect = screenRect(ofVideoIn: videoSurface) else { return false }
+        flight.cancel()
+        armTransitionWatchdog(window)
+        transition.prepare(Self.core.makePlayerLayer(), on: screen, videoRect: videoRect, backdropRect: backdrop,
+                           cornerRadius: cornerRadius)
+        return true
+    }
+
+    /// 系统问全屏动画要动哪些窗口；返回 nil 走系统默认动画。
+    func fullscreenAnimationWindows(for window: NSWindow, entering: Bool) -> [NSWindow]? {
+        guard window === fullscreenWindow else { return nil }
+        if entering {
+            guard pendingAnimatedEnter else { return nil }
+        } else if !transition.isActive {
+            // 系统发起的退出（绿色按钮、⌃⌘F）。
+            guard isVideoFullscreen, videoFullscreenChangedWindowMode, windowFrameBeforeAnimation != nil,
+                  canAnimateFullscreen(in: window),
+                  prepareTransition(for: window, backdrop: window.screen?.frame ?? window.frame) else { return nil }
+        }
+        return transition.window.map { [window, $0] }
+    }
+
+    func startFullscreenAnimation(in window: NSWindow, entering: Bool, duration: TimeInterval) {
+        guard transition.isActive, let screen = window.screen, let before = windowFrameBeforeAnimation else { return }
+        let token = transitionToken
+        if entering {
+            // 带刘海的屏幕，全屏窗口在刘海下面。
+            var final = screen.frame
+            final.size.height -= screen.safeAreaInsets.top
+            // 一段连续的动作：整屏像关灯一样暗下来，暗到一半画面就开始放大。
+            // 主窗口等全黑之后才改尺寸、排版，那时画面正在快速移动。
+            let dim = 0.2, lead = 0.1, zoom = duration - 0.06
+            transition.setBackdrop(opacity: 1, duration: dim)
+            transition.animate(videoRect: Self.fit(videoPictureAspect, in: final), backdropRect: screen.frame,
+                               cornerRadius: 0, duration: zoom, delay: lead)
+            CATransaction.flush()
+            after(dim, token, window) { controller, window in
+                window.alphaValue = 0
+                window.toolbar?.isVisible = false
+                controller.pendingAnimatedEnter = false
+                controller.isVideoFullscreen = true
+                window.setFrame(final, display: true)
+                controller.after(lead + zoom - dim + 0.02, token, window) { $0.finishTransition($1) }
+            }
+        } else {
+            transition.whenReady { [weak self, weak window] in
+                guard let self, let window, self.transitionToken == token else { return }
+                self.transition.setBackdrop(opacity: 1)
+                self.after(0.016, token, window) { controller, window in      // 黑底先上屏，再藏主窗口
+                    controller.shrinkIntoPage(window, backdrop: screen.frame, duration: duration, token: token)
+                }
+            }
+        }
+    }
+
+    /// 进入的反向：画面先在黑底上缩回进全屏前的位置，快到位时「开灯」。主窗口在动画途中才改尺寸、排版：
+    /// 动画已经单独交给系统，主线程再忙也不会停在原地或被跳过；排版过程一直盖在黑底后面。
+    private func shrinkIntoPage(_ window: NSWindow, backdrop: CGRect, duration: TimeInterval, token: Int) {
+        guard let before = windowFrameBeforeAnimation else { return finishTransition(window) }
+        window.alphaValue = 0
+        let target = Self.fit(videoPictureAspect, in: videoAreaBeforeFullscreen)
+        FlightRecorder.log("过渡动画：开始缩回")
+        // 旧系统上页面排版要 0.4~0.7 秒，按系统时长缩回会先到位、黑屏干等：缩得慢一些，
+        // 页面一排好就开灯，和缩回的后半段叠在一起、同时结束。
+        let slow: Bool
+        if #unavailable(macOS 26.0) { slow = true } else { slow = false }
+        let shrink = slow ? max(duration - 0.06, 0.66) : duration - 0.06
+        transition.animate(videoRect: target, backdropRect: backdrop, cornerRadius: Self.playerCornerRadius,
+                           duration: shrink, timing: slow ? FullscreenTransition.evenTiming : nil)
+        CATransaction.flush()
+        let arrival = CACurrentMediaTime() + shrink
+        // 新系统：灯在画面到位前 0.1 秒开始亮，用时 0.2 秒，和进入时的关灯对应。
+        let lightsOn = slow ? CACurrentMediaTime() + 0.25 : arrival - 0.1
+        after(0.03, token, window) { controller, window in
+            controller.finishVideoFullscreen(in: window)
+            window.styleMask.remove(.fullScreen)
+            controller.needsToolbarReattach = true
+            controller.reattachToolbarIfMissing(window)      // 要在排版和定位置之前装好
+            // 旧系统排版慢：两侧栏要赶在改尺寸前恢复好（等发布者送达就晚了一轮，页面得排两遍，
+            // macOS 12 实测亮灯晚约 0.3 秒，黑屏停住）。同一轮里做完，只在最终尺寸排一次。
+            var redraw = true
+            if #unavailable(macOS 26.0) {
+                (window.delegate as? MainWindowController)?.videoFullscreenChanged(false)
+                redraw = false
+            }
+            FlightRecorder.log("过渡动画：改窗口尺寸")
+            window.setFrame(before, display: redraw)
+            FlightRecorder.log("过渡动画：窗口尺寸已改")
+            controller.after(0.02, token, window) { controller, window in
+                controller.reattachToolbarIfMissing(window)
+                window.contentView?.layoutSubtreeIfNeeded()
+                FlightRecorder.log("过渡动画：页面已排版")
+                window.alphaValue = 1
+                // 慢机器上排版可能晚于预定时刻，那就排好了再亮。
+                controller.after(max(lightsOn - CACurrentMediaTime(), 0), token, window) { controller, window in
+                    let fade = slow ? max(arrival - CACurrentMediaTime(), 0.24) : 0.2
+                    FlightRecorder.log("过渡动画：开灯 用时 \(Int(fade * 1000))ms")
+                    controller.transition.setBackdrop(opacity: 0, duration: fade,
+                                                      timing: slow ? FullscreenTransition.evenTiming : nil)
+                    controller.after(fade, token, window) { $0.finishTransition($1) }
+                }
+            }
+        }
+    }
+
+    /// 延后执行动画的下一步；期间过渡被结束或换了一次就作废。
+    private func after(_ seconds: TimeInterval, _ token: Int, _ window: NSWindow,
+                       _ action: @escaping @MainActor (PlaybackController, NSWindow) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, weak window] in
+            MainActor.assumeIsolated {
+                guard let self, let window, self.transitionToken == token else { return }
+                action(self, window)
+            }
+        }
+    }
+
+    /// 过渡动画里手动摘过全屏样式，工具栏可能留在系统的全屏容器里没回来，要重新装一次。
+    /// 工具栏在不在看它有没有占地方：只有标题栏时约 28pt，带工具栏时 50pt 以上。
+    private func reattachToolbarIfMissing(_ window: NSWindow) {
+        guard needsToolbarReattach, !isVideoFullscreen, let toolbar = window.toolbar,
+              !toolbar.isVisible || window.frame.height - window.contentLayoutRect.height < 40 else { return }
+        window.toolbar = nil
+        window.toolbar = toolbar
+        toolbar.isVisible = true
+    }
+
+    /// 系统退出全屏彻底结束后调用：收尾时工具栏若又没了，补装。
+    func restoreToolbarAfterAnimatedExit(_ window: NSWindow) {
+        reattachToolbarIfMissing(window)
+        if !transition.isActive { needsToolbarReattach = false }
+    }
+
+    /// 露出主窗口，撤掉过渡窗口。正常结束和中途失败都走这里。
+    func finishTransition(_ window: NSWindow) {
+        transitionToken += 1
+        let token = transitionToken
+        if pendingAnimatedEnter {
+            // 系统没有走到动画：没进成全屏就撤销，进成了就直接切换状态。
+            pendingAnimatedEnter = false
+            if window.styleMask.contains(.fullScreen) {
+                window.toolbar?.isVisible = false
+                isVideoFullscreen = true
+            } else {
+                fullscreenWindow = nil
+                videoFullscreenChangedWindowMode = false
+            }
+        }
+        window.alphaValue = 1
+        guard transition.isActive else { return }
+        window.displayIfNeeded()
+        // 主窗口的画面上屏之后再撤，中间不会空一下。
+        after(0.06, token, window) { controller, _ in controller.transition.cancel() }
+    }
+
+    /// 系统回调没来齐时的兜底：绝不能把主窗口留在透明状态。
+    private func armTransitionWatchdog(_ window: NSWindow) {
+        transitionToken += 1
+        after(3, transitionToken, window) { $0.finishTransition($1) }
+    }
+
+    private func screenRect(ofVideoIn view: NSView) -> CGRect? {
+        guard let window = view.window, view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        return window.convertToScreen(view.convert(Self.fit(videoPictureAspect, in: view.bounds), to: nil))
+    }
+
+    private static func fit(_ aspect: CGFloat, in rect: CGRect) -> CGRect {
+        guard rect.width > 0, rect.height > 0, aspect > 0 else { return rect }
+        let size = rect.width / rect.height > aspect
+            ? CGSize(width: rect.height * aspect, height: rect.height)
+            : CGSize(width: rect.width, height: rect.width / aspect)
+        return CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
     }
 
     /// 全屏会话开头记录的环境信息。

@@ -200,7 +200,7 @@ struct ChartList: NSViewRepresentable {
             case .video(let video):
                 add("打开") { AppState.shared.open(video) }
                 add("添加到稍后再看") { [weak self] in self?.run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
-                add("收藏") { [weak self] in self?.run { try await VideoActions.addToFavorites(bvid: video.bvid) } }
+                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
                 menu.addItem(.separator())
                 add("复制视频链接") { [weak self] in self?.show(VideoActions.copyLink(bvid: video.bvid)) }
                 if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }

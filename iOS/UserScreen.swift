@@ -191,13 +191,19 @@ struct UserScreen: View {
     @EnvironmentObject private var session: SessionModel
     @Environment(\.openVideo) private var openVideo
     @State private var confirmUnfollow = false
+    @StateObject private var collections: UserCollectionsModel
+    @State private var showsCollections = false
+    @Environment(\.openCollection) private var openCollection
     /// 资料卡可用宽度（不含右侧竖栏），窗口变化时跟着变。
     @State private var contentWidth: CGFloat?
     @ObservedObject private var padLayout = PadLayout.shared
     @Environment(\.dismiss) private var dismiss
     @State private var sideBar = SafeInsets.hasSideStatusBar
 
-    init(mid: Int64) { _model = StateObject(wrappedValue: MobileUserModel(mid: mid)) }
+    init(mid: Int64) {
+        _model = StateObject(wrappedValue: MobileUserModel(mid: mid))
+        _collections = StateObject(wrappedValue: UserCollectionsModel(mid: mid))
+    }
 
     /// iPhone Duo 侧边状态栏时，系统导航栏下沿实测在 81pt（比直板机高），按 44pt 算头像会被标题栏盖住。
     private var barHeight: CGFloat {
@@ -207,15 +213,29 @@ struct UserScreen: View {
 
     var body: some View {
         VideoCollection(
-            videos: model.videos,
+            videos: showsCollections ? collections.items.map(\.card) : model.videos,
             topInset: barHeight,
             header: AnyView(headerCard),
             headerHeight: headerHeight,
             footer: footer,
-            onNearEnd: { video in Task { await model.loadMoreIfNeeded(current: video) } },
-            onSelect: { openVideo($0) },
-            onRetry: { Task { await model.loadVideos(reset: model.videos.isEmpty) } },
-            onRefresh: { await model.reload() },
+            onNearEnd: { video in
+                Task {
+                    if video.isCollection { await collections.loadMore() } else { await model.loadMoreIfNeeded(current: video) }
+                }
+            },
+            onSelect: { video in
+                if let collection = collections.collection(id: video.id) {
+                    openCollection(CollectionRoute(collection: collection, ownerName: model.profile?.name ?? ""))
+                } else { openVideo(video) }
+            },
+            onRetry: {
+                Task {
+                    if showsCollections { await collections.loadMore() } else { await model.loadVideos(reset: model.videos.isEmpty) }
+                }
+            },
+            onRefresh: {
+                if showsCollections { await collections.reload() } else { await model.reload() }
+            },
             fadesOnlyStatusBar: true
         )
         .ignoresSafeArea()
@@ -288,6 +308,13 @@ struct UserScreen: View {
 
     private var footer: VideoCollectionFooter {
         if let error = model.profileError, model.profile == nil { return .message(displayError(error), retryable: true) }
+        if showsCollections {
+            if let error = collections.errorMessage { return .message(displayError(error), retryable: true) }
+            if !collections.hasLoaded || (collections.isLoading && collections.items.isEmpty) { return .loading }
+            if collections.items.isEmpty { return .message("还没有合集", retryable: false) }
+            if collections.isLoading { return .loading }
+            return collections.hasMore ? .none : .end("没有更多了")
+        }
         if model.isLoadingProfile || (model.isLoadingVideos && model.videos.isEmpty) { return .loading }
         if let error = model.videosError { return .message(displayError(error), retryable: true) }
         if model.videos.isEmpty { return .message("还没有投稿视频", retryable: false) }
@@ -315,9 +342,7 @@ struct UserScreen: View {
                     if isPending { SkeletonLine(.caption2, width: 36).padding(.vertical, 1.5).skeleton() }
                     if let profile {
                         HStack(spacing: 8) {
-                            Text("LV\(profile.level)").font(.caption2.weight(.bold)).foregroundStyle(Color("AccentColor"))
-                                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                .background(Color("AccentColor").opacity(0.14), in: Capsule())
+                            LevelBadge(level: profile.level, isSeniorMember: profile.isSeniorMember, height: 14)
                             if let title = profile.officialRoleTitle {
                                 Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -339,8 +364,9 @@ struct UserScreen: View {
             } else if isPending {
                 SkeletonLine(.footnote, width: 240).skeleton()
             }
-            HStack {
-                Text("投稿视频").font(.headline)
+            HStack(spacing: 18) {
+                sectionButton("投稿视频", collections: false)
+                sectionButton("合集", collections: true)
                 Spacer()
             }
             .padding(.top, 4)
@@ -350,6 +376,20 @@ struct UserScreen: View {
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: headerHeight, alignment: .top)
+    }
+
+    /// 两个文字按钮切换投稿和合集（和「追番 / 追剧」一样）。
+    private func sectionButton(_ title: String, collections isCollections: Bool) -> some View {
+        Button {
+            showsCollections = isCollections
+            if isCollections { Task { await collections.loadIfNeeded() } }
+        } label: {
+            Text(title).font(.headline)
+                .foregroundStyle(showsCollections == isCollections ? Color.primary : Color.secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(showsCollections == isCollections ? .isSelected : [])
     }
 
     private var followButton: some View {

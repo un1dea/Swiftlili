@@ -26,23 +26,17 @@ enum SettingsPane: CaseIterable {
         case .account: "person.crop.circle"
         }
     }
-
-    /// 窗口内容高度。宽度固定 520。
-    var height: CGFloat {
-        switch self {
-        case .general: GlassAdaptation.isSupported ? 440 : 350
-        case .playback: 340
-        case .danmaku: 660
-        case .account: 440
-        }
-    }
 }
 
 struct SettingsView: View {
     let pane: SettingsPane
+    /// 量内容高度用：表单按内容撑开、不滚动。
+    var measuring = false
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var appState: AppState
     @State private var cacheBytes: Int64 = 0
+    @ObservedObject private var blockList = DanmakuBlockList.shared
+    @State private var showsBlockList = false
 
     var body: some View {
         Group {
@@ -53,6 +47,7 @@ struct SettingsView: View {
             case .account: account
             }
         }
+        .environment(\.isMeasuringSettings, measuring)
         .frame(width: 520)
         .frame(minHeight: 200)
         .task { cacheBytes = ImageRepository.shared.diskCacheSize() }
@@ -73,6 +68,24 @@ struct SettingsView: View {
                 Toggle("关闭视频卡片悬停效果", isOn: $settings.disableCardHover)
             } footer: {
                 Text("鼠标经过视频卡片时不再放大封面、不再高亮标题。")
+            }
+            SettingsGroup {
+                Toggle("封面悬停预览", isOn: $settings.coverPreview)
+                    .disabled(settings.disableCardHover)
+            } footer: {
+                Text("鼠标停在视频卡片上时自动翻看视频画面。关闭悬停效果时不预览。")
+            }
+            SettingsGroup {
+                HStack {
+                    Text("播放控制栏")
+                    Spacer()
+                    FullWidthSegmented(
+                        options: PlayerControlStyle.allCases.map { ($0.title, $0) },
+                        selection: $settings.playerControlStyle, height: 18, fontSize: 12, fitsContent: true)
+                        .fixedSize()
+                }
+            } footer: {
+                Text("玻璃：浮在画面上的玻璃按钮。传统：通栏细进度条和无底色图标，像 B 站网页版。视频和直播都生效。")
             }
             SettingsGroup {
                 Toggle("玻璃效果", isOn: $settings.glassEffects)
@@ -160,8 +173,21 @@ struct SettingsView: View {
             } header: {
                 Text("屏蔽词")
             } footer: {
-                Text("一行一个，不区分大小写，命中即整条不显示。")
+                Text("一行一个，不区分大小写，命中即整条不显示。只保存在这台电脑上。")
             }
+            SettingsGroup {
+                Toggle("同步哔哩哔哩账号屏蔽列表", isOn: $blockList.isSyncEnabled)
+                HStack {
+                    Text(blockList.isLoggedIn ? "账号里有 \(blockList.rules.count) 条屏蔽规则" : "登录后可用")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("管理…") { showsBlockList = true }.buttonStyle(.pill).disabled(!blockList.isLoggedIn)
+                }
+            } footer: {
+                Text("开启后，账号里屏蔽的关键词、正则和用户在这里同样生效。")
+            }
+            .task { blockList.refreshIfStale() }
+            .sheet(isPresented: $showsBlockList) { DanmakuBlockSheet() }
         }
     }
 
@@ -222,17 +248,33 @@ struct SettingsView: View {
 /// 默认 `Form` 会把内容在窗口里垂直居中、分区挤在一起，所以改成自己排：顶对齐、分区之间留间距、每组一张圆角卡片。
 private struct SettingsForm<Content: View>: View {
     @ViewBuilder let content: Content
+    @Environment(\.isMeasuringSettings) private var measuring
 
     var body: some View {
         if #available(macOS 13.0, *) {
-            Form { content }.formStyle(.grouped)
+            Form { content }.formStyle(.grouped).fixedSize(horizontal: false, vertical: measuring)
+        } else if measuring {
+            stack
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) { content }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
+            ScrollView { stack }
         }
+    }
+
+    private var stack: some View {
+        VStack(alignment: .leading, spacing: 20) { content }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct MeasuringSettingsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var isMeasuringSettings: Bool {
+        get { self[MeasuringSettingsKey.self] }
+        set { self[MeasuringSettingsKey.self] = newValue }
     }
 }
 

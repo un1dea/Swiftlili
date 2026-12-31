@@ -252,9 +252,10 @@ public struct UserProfile: Decodable, Sendable {
         public init(role: Int, title: String) { self.role = role; self.title = title }
     }
 
-    public init(mid: Int64, name: String, face: String, sign: String, level: Int, official: Official?) {
+    public init(mid: Int64, name: String, face: String, sign: String, level: Int, official: Official?, seniorMember: Int? = nil) {
         self.mid = mid; self.name = name; self.face = face; self.sign = sign
         self.level = level; self.official = official; self.liveRoom = nil
+        self.seniorMember = seniorMember
     }
 
     public let mid: Int64
@@ -263,6 +264,9 @@ public struct UserProfile: Decodable, Sendable {
     public let sign: String
     public let level: Int
     public let official: Official?
+    /// 硬核会员：1 是。
+    public let seniorMember: Int?
+    public var isSeniorMember: Bool { seniorMember == 1 }
     /// 个人直播间（`live_room`）。没有开通直播间时为 nil。
     public let liveRoom: LiveRoom?
 
@@ -287,6 +291,7 @@ public struct UserProfile: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case mid, name, face, sign, level, official
         case liveRoom = "live_room"
+        case seniorMember = "is_senior_member"
     }
 
     /// 界面上要显示的认证头衔（无认证时为 nil）。
@@ -378,11 +383,13 @@ public struct UserCardPayload: Decodable, Sendable {
         let sign: String?
         let level_info: Level?
         let Official: UserProfile.Official?
+        let is_senior_member: Int?
     }
     let card: Card
 
     public func profile(mid: Int64) -> UserProfile {
         UserProfile(mid: mid, name: card.name, face: card.face, sign: card.sign ?? "",
-                    level: card.level_info?.current_level ?? 0, official: card.Official)
+                    level: card.level_info?.current_level ?? 0, official: card.Official,
+                    seniorMember: card.is_senior_member)
     }
 }

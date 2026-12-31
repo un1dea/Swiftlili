@@ -48,7 +48,47 @@ final class LibraryViewModel: ObservableObject {
     /// 新一轮加载拿到第一页时，先清空旧列表再放新数据（旧列表在此之前一直保留，避免整页闪成空白）。
     private var replaceOnNextPage = false
 
-    init(mode: Mode) { self.mode = mode }
+    private var user: AuthenticatedUser?
+    private var favoritesObserver: NSObjectProtocol?
+
+    init(mode: Mode) {
+        self.mode = mode
+        guard mode == .favorites else { return }
+        favoritesObserver = NotificationCenter.default.addObserver(forName: FavoriteService.didChange, object: nil, queue: .main) { [weak self] note in
+            guard let change = note.userInfo?["change"] as? FavoriteChange else { return }
+            Task { @MainActor in await self?.favoritesChanged(change) }
+        }
+    }
+
+    /// 收藏有改动：收藏夹列表在本地直接套用；当前这个夹子只在内容变了时动。
+    private func favoritesChanged(_ change: FavoriteChange) async {
+        guard let user, !folders.isEmpty else { return }
+        if let adjusted = folders.applying(change) {
+            folders = adjusted
+        } else {
+            guard let list = try? await FavoriteService.folders(mid: user.id) else { return }
+            folders = list
+        }
+        guard let selected = selectedFolderID else { selectedFolderID = folders.first?.id; return }
+        if !folders.contains(where: { $0.id == selected }) {
+            selectedFolderID = folders.first?.id
+        } else if change.added.contains(selected) {
+            await load(user: user)
+        } else if change.removed.contains(selected), let aid = change.aid {
+            videos.removeAll { $0.favoriteResource?.hasPrefix("\(aid):") == true }
+            // 后面的条目往前挪了：下一次翻页重取当前这一页，靠去重接上。
+            page = max(0, page - 1)
+        }
+    }
+
+    /// 手动刷新：收藏页连收藏夹列表（名称、数量）一起重取。
+    func refresh(user: AuthenticatedUser?) async {
+        if mode == .favorites, let user, !folders.isEmpty, let list = try? await FavoriteService.folders(mid: user.id) {
+            folders = list
+            if !list.contains(where: { $0.id == selectedFolderID }) { selectedFolderID = list.first?.id; return }
+        }
+        await load(user: user)
+    }
 
     /// 每个模式一份常驻数据：进视频页再回来时列表（连同滚动位置）原样还在，不重新拉取。
     static let historyStore = LibraryViewModel(mode: .history)
@@ -63,6 +103,8 @@ final class LibraryViewModel: ObservableObject {
     func load(user: AuthenticatedUser?) async {
         generation += 1
         let gen = generation
+        if let user, user.id != self.user?.id { folders = []; selectedFolderID = nil }
+        self.user = user ?? self.user
         resetPagination()
         activeKeyword = mode == .history ? trimmedSearchText : ""
         replaceOnNextPage = true
@@ -122,19 +164,7 @@ final class LibraryViewModel: ObservableObject {
         catch { if gen == generation { errorMessage = error.localizedDescription } }
     }
 
-    func remove(_ video: Video) {
-        videos.removeAll { $0.id == video.id }
-        guard mode == .favorites, let selectedFolderID else { return }
-        folders = folders.map { folder in
-            guard folder.id == selectedFolderID else { return folder }
-            return FavoriteFolder(
-                id: folder.id,
-                title: folder.title,
-                mediaCount: max(0, folder.mediaCount - 1),
-                favState: folder.favState
-            )
-        }
-    }
+    func remove(_ video: Video) { videos.removeAll { $0.id == video.id } }
 
     private func fetchNextPage(user: AuthenticatedUser?, generation gen: Int) async throws {
         switch mode {
@@ -208,10 +238,12 @@ final class LibraryViewModel: ObservableObject {
             }
             let medias = data.medias ?? []
             appendUnique(medias.map { item in
-                Video(id: item.bvid, title: item.title, creator: item.upper.name,
+                var video = Video(id: item.bvid, title: item.title, creator: item.upper.name,
                       views: "\(Formatters.count(item.cntInfo.play))播放", published: "",
                       duration: Formatters.duration(item.duration), thumbnailURL: secureURL(item.cover),
                       ownerID: item.upper.mid, danmaku: item.cntInfo.danmaku)
+                video.favoriteResource = "\(item.id):\(item.type)"
+                return video
             })
             page = nextPage
             hasMore = data.hasMore && !medias.isEmpty

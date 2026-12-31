@@ -84,11 +84,11 @@ final class MobileDynamicModel: ObservableObject {
     }
 
     /// 转发一条动态（可附一句话）。成功返回 true。
-    func repost(_ item: DynamicItem, text: String) async -> Bool {
+    func repost(_ item: DynamicItem, content: ComposedContent) async -> Bool {
         do {
             let csrf = try await AuthService.shared.authenticatedCSRFToken()
             let response = try await APIClient.shared.send(
-                DynamicRepostEndpoint(dynamicID: item.id, text: text, csrf: csrf)
+                DynamicRepostEndpoint(dynamicID: item.id, content: content, csrf: csrf)
             )
             guard response.code == 0 else {
                 toastMessage = response.message.isEmpty ? "转发失败（\(response.code)）" : response.message
@@ -214,6 +214,7 @@ struct DynamicScreen: View {
     @State private var tabIndex = 0
     @State private var commentItem: DynamicItem?
     @State private var repostItem: DynamicItem?
+    @State private var isComposing = false
     @StateObject private var tabProgress = PagerProgress()
 
     var body: some View {
@@ -224,8 +225,8 @@ struct DynamicScreen: View {
                 feedView
             }
         }
+        // 导航栏显不显示由外层页面（关注、我的）决定，这里不要设置。
         .background(Color(.systemBackground))
-        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: session.user?.id) { newID in
             if newID == nil {
                 model.reset()
@@ -233,11 +234,22 @@ struct DynamicScreen: View {
                 Task { await model.refresh() }
             }
         }
+        .sheet(isPresented: $isComposing) {
+            if let uid = session.user?.id {
+                DynamicComposeSheet(model: DynamicDraft.model(for: uid)) {
+                    // 刚发的动态过一会儿才进列表。
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await model.refresh()
+                    }
+                }
+            }
+        }
         .sheet(item: $commentItem) { item in
             DynamicCommentsSheet(item: item, currentUserID: session.user?.id)
         }
         .sheet(item: $repostItem) { item in
-            DynamicRepostSheet(item: item) { text in await model.repost(item, text: text) }
+            DynamicRepostSheet(item: item) { content in await model.repost(item, content: content) }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -321,6 +333,7 @@ struct DynamicScreen: View {
             }
         }
         .ignoresSafeArea(edges: .top)
+        .composeControl(isEnabled: model.hostMid == nil && session.user != nil) { isComposing = true }
         .task { await model.loadInitialIfNeeded() }
         .onSectionChange { if $0 { Task { await model.loadInitialIfNeeded() } } }
     }
@@ -437,15 +450,21 @@ private struct DynamicCardView: View {
                 Spacer()
             }
 
-            if let title = bodyModule.major?.opus?.title, !title.isEmpty {
-                Text(title).font(.headline)
-            }
+            VStack(alignment: .leading, spacing: 10) {
+                if let title = bodyModule.major?.opus?.title, !title.isEmpty {
+                    Text(title).font(.headline)
+                }
 
-            if let textContent {
-                EmoteText(message: textContent, emotes: (bodyModule.desc ?? bodyModule.major?.opus?.summary)?.emotes ?? [:])
-                    .font(isPad ? .body : .subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let textContent {
+                    EmoteText(message: textContent, emotes: (bodyModule.desc ?? bodyModule.major?.opus?.summary)?.emotes ?? [:])
+                        .font(isPad ? .body : .subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // 专栏只给了标题和开头，点进去看全文。
+                if item.type == "DYNAMIC_TYPE_ARTICLE" { readMore }
             }
+            .modifier(OpensArticle(ref: item.type == "DYNAMIC_TYPE_ARTICLE" ? .opus(item.id) : nil))
 
             if let archive = bodyModule.major?.archive {
                 archiveEmbed(archive, ownerName: author.name, ownerID: author.mid)
@@ -510,6 +529,10 @@ private struct DynamicCardView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+
+    private var readMore: some View {
+        Text("阅读全文").font(.footnote.weight(.semibold)).foregroundStyle(Color("AccentColor"))
     }
 
     @ViewBuilder private func liveAttachment(_ major: DynamicItem.Modules.Body.Major?, ownerName: String, ownerID: Int64) -> some View {
@@ -631,16 +654,24 @@ private struct DynamicCardView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let origPics = ((origBody.major?.draw?.items.map(\.src) ?? [])
                         + (origBody.major?.opus?.pics?.map(\.url) ?? [])).compactMap(secureURL)
+        let origArticle = orig.type == "DYNAMIC_TYPE_ARTICLE" ? orig.id.map { ArticleRef.opus($0) } : nil
         return VStack(alignment: .leading, spacing: 8) {
             Text("@\(origAuthor.name)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color("AccentColor"))
-            if let origText, !origText.isEmpty {
-                EmoteText(message: origText, emotes: (origBody.desc ?? origBody.major?.opus?.summary)?.emotes ?? [:], height: 17)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(4)
+            VStack(alignment: .leading, spacing: 8) {
+                if origArticle != nil, let title = origBody.major?.opus?.title, !title.isEmpty {
+                    Text(title).font(.subheadline.weight(.semibold))
+                }
+                if let origText, !origText.isEmpty {
+                    EmoteText(message: origText, emotes: (origBody.desc ?? origBody.major?.opus?.summary)?.emotes ?? [:], height: 17)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                }
+                if origArticle != nil { readMore }
             }
+            .modifier(OpensArticle(ref: origArticle))
             if let archive = origBody.major?.archive {
                 archiveEmbed(archive, ownerName: origAuthor.name, ownerID: origAuthor.mid)
             } else {
@@ -819,11 +850,10 @@ private struct DynamicCommentsSheet: View {
 /// 转发面板：附一句话 + 被转发动态的摘要。
 private struct DynamicRepostSheet: View {
     let item: DynamicItem
-    let onSubmit: (String) async -> Bool
+    let onSubmit: (ComposedContent) async -> Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var isSubmitting = false
-    @FocusState private var focused: Bool
+    @StateObject private var model = ComposerModel()
+    @StateObject private var editor = ComposerEditorController()
 
     private var summary: String {
         let body = item.modules.moduleDynamic
@@ -840,9 +870,8 @@ private struct DynamicRepostSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                TextField("说点什么…（可留空）", text: $text, axis: .vertical)
-                    .lineLimit(3...6)
-                    .focused($focused)
+                RichComposer(model: model, editor: editor, kind: .repost, placeholder: "说点什么…（可留空）",
+                             lines: 3...6) { EmptyView() }
                     .padding(12)
                     .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
@@ -860,26 +889,119 @@ private struct DynamicRepostSheet: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(16)
+            .sheetContentMargins()
+            .padding(.vertical, 16)
+            .fixedSheetBackground()
             .navigationTitle("转发动态")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        isSubmitting = true
+                        let content = model.content
+                        model.isSubmitting = true
                         Task {
-                            let ok = await onSubmit(text)
-                            isSubmitting = false
+                            let ok = await onSubmit(content)
+                            model.isSubmitting = false
                             if ok { UINotificationFeedbackGenerator().notificationOccurred(.success); dismiss() }
                         }
                     } label: {
-                        if isSubmitting { ProgressView().controlSize(.small) } else { Text("转发").fontWeight(.semibold) }
+                        if model.isSubmitting { ProgressView().controlSize(.small) } else { Text("转发").fontWeight(.semibold) }
                     }
-                    .disabled(isSubmitting)
+                    .disabled(!model.canSubmit(.repost))
                 }
             }
-            .onAppear { focused = true }
+            .onAppear { editor.focus() }
+        }
+    }
+}
+
+/// 没发出去的动态：关掉弹层再打开还在，发布成功或换账号后清空。
+@MainActor
+private enum DynamicDraft {
+    private static var owner: Int64?
+    private static var model = ComposerModel()
+
+    static func model(for uid: Int64) -> ComposerModel {
+        if owner != uid { owner = uid; model = ComposerModel() }
+        return model
+    }
+}
+
+/// 发动态。
+private struct DynamicComposeSheet: View {
+    @ObservedObject var model: ComposerModel
+    let onPublished: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var editor = ComposerEditorController()
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    RichComposer(model: model, editor: editor, kind: .dynamic, placeholder: "有什么想和大家分享的？",
+                                 lines: 6...12) { EmptyView() }
+                        .padding(12)
+                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.circle")
+                            .font(.footnote).foregroundStyle(.red)
+                    }
+                }
+                .sheetContentMargins()
+                .padding(.vertical, 16)
+            }
+            .navigationTitle("发动态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(model.isSubmitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(action: publish) {
+                        if model.isSubmitting { ProgressView().controlSize(.small) } else { Text("发布").fontWeight(.semibold) }
+                    }
+                    .disabled(!model.canSubmit(.dynamic))
+                }
+            }
+            .onAppear { editor.focus() }
+        }
+        .interactiveDismissDisabled(model.isSubmitting)
+    }
+
+    private func publish() {
+        guard model.canSubmit(.dynamic) else { return }
+        let content = model.content, images = model.images
+        model.isSubmitting = true
+        errorMessage = nil
+        Task {
+            do {
+                try await ComposeService.publishDynamic(content, images: images)
+                model.isSubmitting = false
+                model.reset()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onPublished()
+                dismiss()
+            } catch {
+                model.isSubmitting = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// 点一下进专栏阅读页；`ref` 是 nil 就什么都不加。
+private struct OpensArticle: ViewModifier {
+    let ref: ArticleRef?
+    @Environment(\.openArticle) private var openArticle
+
+    func body(content: Content) -> some View {
+        if let ref {
+            content.contentShape(Rectangle()).onTapGesture { openArticle(ref) }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            content
         }
     }
 }

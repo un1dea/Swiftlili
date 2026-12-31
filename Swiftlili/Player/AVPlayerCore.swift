@@ -40,7 +40,9 @@ final class AVPlayerCore {
 
     /// 画面视图（`AVPlayerLayer`）。
     let surface = AVPlayerSurfaceView()
-    private let player = AVPlayer()
+    let player = AVPlayer()
+    /// 全屏过渡动画用的第二个画面图层（同一个播放器）。
+    func makePlayerLayer() -> AVPlayerLayer { AVPlayerLayer(player: player) }
     /// 控制条上各控件身后画面的明暗。
     private(set) lazy var backdrop = BackdropSampler(player: player, layer: surface.playerLayer)
 

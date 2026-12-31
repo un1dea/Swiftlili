@@ -9,10 +9,13 @@ extension NSToolbarItem.Identifier {
     static let search = NSToolbarItem.Identifier("swiftlili.search")
     static let account = NSToolbarItem.Identifier("swiftlili.account")
     static let refresh = NSToolbarItem.Identifier("swiftlili.refresh")
+    static let compose = NSToolbarItem.Identifier("swiftlili.compose")
     static let bangumiTabs = NSToolbarItem.Identifier("swiftlili.bangumiTabs")
+    static let messageTabs = NSToolbarItem.Identifier("swiftlili.messageTabs")
     static let popularTabs = NSToolbarItem.Identifier("swiftlili.popularTabs")
     static let liveTabs = NSToolbarItem.Identifier("swiftlili.liveTabs")
     static let historyTabs = NSToolbarItem.Identifier("swiftlili.historyTabs")
+    static let followTabs = NSToolbarItem.Identifier("swiftlili.followTabs")
     static let favoriteFolders = NSToolbarItem.Identifier("swiftlili.favoriteFolders")
     static let inspectorTracking = NSToolbarItem.Identifier("swiftlili.inspectorTracking")
     static let inspectorToggle = NSToolbarItem.Identifier("swiftlili.inspectorToggle")
@@ -226,8 +229,28 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         let width = max(content - 60 - (content < 720 ? 170 : 330), 120)
         if ToolbarSpace.shared.switcherWidth != width { ToolbarSpace.shared.switcherWidth = width }
     }
+    // 视频全屏的过渡动画自己做（`FullscreenTransition`）；普通的窗口全屏返回 nil，走系统动画。
+    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? {
+        PlaybackController.shared.fullscreenAnimationWindows(for: window, entering: true)
+    }
+    func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {
+        PlaybackController.shared.startFullscreenAnimation(in: window, entering: true, duration: duration)
+    }
+    func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? {
+        PlaybackController.shared.fullscreenAnimationWindows(for: window, entering: false)
+    }
+    func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
+        PlaybackController.shared.startFullscreenAnimation(in: window, entering: false, duration: duration)
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { PlaybackController.shared.finishTransition(window) }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { PlaybackController.shared.finishTransition(window) }
+
     func windowDidEnterFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
-    func windowDidExitFullScreen(_ notification: Notification) { fixLegacySidebarInset() }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        // 晚一轮：等系统把退出全屏的收尾做完。
+        DispatchQueue.main.async { [window] in PlaybackController.shared.restoreToolbarAfterAnimatedExit(window) }
+        fixLegacySidebarInset()
+    }
 
     // MARK: 视频全屏：两侧栏无动画收起，画面铺满
 
@@ -237,7 +260,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
 
     /// 进入视频全屏：侧栏和右侧栏**无动画**直接收起，播放器铺满内容区；退出时直接恢复进入前的状态。
     /// 这是程序动作，不是用户拖动，所以期间不记录宽度和开合（`isApplyingWidth`）。
-    private func videoFullscreenChanged(_ on: Bool) {
+    func videoFullscreenChanged(_ on: Bool) {
         guard on != isVideoFullscreen else { return }
         isVideoFullscreen = on
         fullscreenSettleUntil = Date().addingTimeInterval(1.5)
@@ -403,15 +426,12 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     func showSettings() {
         if settingsWindow == nil {
             // 工具栏式标签（图标在标题栏里），与系统设置、Safari 设置同一种窗口。
-            let tabs = NSTabViewController()
+            let tabs = SettingsTabViewController()
             tabs.tabStyle = .toolbar
             for pane in SettingsPane.allCases {
                 let host = NSHostingController(rootView:
                     SettingsView(pane: pane).environmentObject(appState).environmentObject(settings))
                 if #available(macOS 13.0, *) { host.sizingOptions = [] }
-                // 不超过屏幕可用高度（留出标题栏和工具栏）；超出时表单自己滚动。
-                let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 160
-                host.preferredContentSize = NSSize(width: 520, height: min(pane.height, maxHeight))
                 host.title = pane.title
                 let item = NSTabViewItem(viewController: host)
                 item.label = pane.title
@@ -421,11 +441,31 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
             let w = NSWindow(contentViewController: tabs)
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
-            w.center()
             settingsWindow = w
+            sizeSettingsPanes()
+            // 先定好第一页的高度再居中。
+            if let size = tabs.tabViewItems.first?.viewController?.preferredContentSize { w.setContentSize(size) }
+            w.center()
+        } else {
+            // 内容会变（登录 / 退出），每次打开重新量。
+            sizeSettingsPanes()
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 每页的窗口高度按内容实际量出来，打开就能看全；比屏幕还高时停在屏幕高度，表单自己滚动。
+    private func sizeSettingsPanes() {
+        guard let tabs = settingsWindow?.contentViewController as? NSTabViewController else { return }
+        // 100：标题栏和工具栏。
+        let maxHeight = ((settingsWindow?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900) - 100
+        for (pane, item) in zip(SettingsPane.allCases, tabs.tabViewItems) {
+            let probe = NSHostingView(rootView:
+                SettingsView(pane: pane, measuring: true).environmentObject(appState).environmentObject(settings))
+            // 弹幕页内容长，只给到「过滤」一组的高度，下面的屏蔽词滚动着看。
+            let limit = pane == .danmaku ? min(500, maxHeight) : maxHeight
+            item.viewController?.preferredContentSize = NSSize(width: 520, height: min(ceil(probe.fittingSize.height), limit))
+        }
     }
 
     @objc private func goBack() { appState.goBack() }
@@ -460,7 +500,10 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     private let fixedHead: [NSToolbarItem.Identifier] = [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator]
 
     /// 有「刷新」的页面（工具栏按钮与 ⌘R）。
-    private static let refreshablePages: Set<AppDestination> = [.home, .popular, .dynamic, .live, .history, .watchLater, .favorites, .following]
+    private static let refreshablePages: Set<AppDestination> = [.home, .popular, .dynamic, .live, .history, .watchLater, .favorites, .following, .follows, .messages]
+
+    /// 能发动态的页面（工具栏按钮；菜单里的「发动态」随处可用）。
+    private static let composablePages: Set<AppDestination> = [.dynamic, .following, .profile]
 
     private func desiredIdentifiers() -> [NSToolbarItem.Identifier] {
         var ids = fixedHead
@@ -469,6 +512,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         if let switcher = switcherIdentifier { ids.append(switcher) }
         // 弹性空白放在刷新前面：有切换器的页面不显示标题，刷新仍要靠右。
         ids.append(.flexibleSpace)
+        if Self.composablePages.contains(appState.selection), appState.user != nil { ids.append(.compose) }
         if Self.refreshablePages.contains(appState.selection) { ids.append(.refresh) }
         ids.append(.search)
         ids.append(.account)
@@ -487,6 +531,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         case .popular: return .popularTabs
         case .live: return .liveTabs
         case .history: return .historyTabs
+        case .follows: return .followTabs
+        case .messages: return appState.user == nil ? nil : .messageTabs
         // 没有收藏夹（还在加载、没登录）时照常显示标题。
         case .favorites: return LibraryViewModel.store(for: .favorites).folders.isEmpty ? nil : .favoriteFolders
         default: return nil
@@ -496,7 +542,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { desiredIdentifiers() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        fixedHead + [.back, .close, .bangumiTabs, .popularTabs, .liveTabs, .historyTabs, .favoriteFolders, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
+        fixedHead + [.back, .close, .bangumiTabs, .popularTabs, .liveTabs, .historyTabs, .followTabs, .messageTabs, .favoriteFolders, .compose, .refresh, .flexibleSpace, .search, .account, .inspectorTracking, .inspectorToggle]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -535,6 +581,13 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         refresh.isBordered = true; refresh.autovalidates = false
         items[.refresh] = refresh
 
+        let compose = NSToolbarItem(itemIdentifier: .compose)
+        compose.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "发动态")
+        compose.label = "发动态"; compose.paletteLabel = "发动态"; compose.toolTip = "发动态 (⌘N)"
+        compose.target = self; compose.action = #selector(composeDynamic)
+        compose.isBordered = true; compose.autovalidates = false
+        items[.compose] = compose
+
         // 番剧的分区切换，占标题的位置。
         let tabs = NSToolbarItem(itemIdentifier: .bangumiTabs)
         tabs.label = "番剧分区"; tabs.paletteLabel = "番剧分区"
@@ -545,6 +598,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
         addSwitcher(.popularTabs, "榜单栏目", PopularToolbarTabs())
         addSwitcher(.liveTabs, "直播分区", LiveToolbarTabs())
         addSwitcher(.historyTabs, "历史类型", HistoryToolbarTabs())
+        addSwitcher(.followTabs, "追番分类", BangumiFollowToolbarTabs())
+        addSwitcher(.messageTabs, "消息分类", MessagesToolbarTabs())
         addSwitcher(.favoriteFolders, "收藏夹", FavoriteFolderToolbarMenu())
         // 收藏夹列表到了才有这一项。
         foldersObserver = LibraryViewModel.store(for: .favorites).$folders
@@ -703,6 +758,33 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSSearchFieldDele
                 }
             }))
         accountPopover.show(relativeTo: accountButton.avatarRect, of: accountButton, preferredEdge: .minY)
+    }
+
+    private var composeSheet: NSWindow?
+
+    @objc private func composeDynamic() { showDynamicComposer() }
+
+    func showDynamicComposer() {
+        guard let user = appState.user else { logIn(); return }
+        guard composeSheet == nil, window.attachedSheet == nil else { return }
+        show()
+        let host = NSHostingController(rootView: DynamicComposeSheet(model: DynamicDraft.model(for: user.id)) { [weak self] published in
+            guard let self, let sheet = self.composeSheet else { return }
+            self.window.endSheet(sheet)
+            self.composeSheet = nil
+            guard published else { return }
+            // 刚发的动态过一会儿才进列表。
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                DynamicViewModel.shared.loadedUserID = nil
+                // 别的页面不用跟着刷新；进关注页时会重新取。
+                if Self.composablePages.contains(self.appState.selection) { self.appState.requestRefresh() }
+            }
+        })
+        let sheet = NSWindow(contentViewController: host)
+        sheet.styleMask = [.titled]
+        composeSheet = sheet
+        window.beginSheet(sheet)
     }
 
     private var profileSheet: NSWindow?
@@ -902,6 +984,20 @@ private final class AvatarButton: NSButton {
         }
         override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
             super.drawImage(image, withFrame: imageRect(forBounds: controlView.bounds), in: controlView)
+        }
+    }
+}
+
+/// 切到更高的页面时窗口向下长，底边超出屏幕就整体上移。
+private final class SettingsTabViewController: NSTabViewController {
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.view.window, let visible = window.screen?.visibleFrame,
+                  window.frame.minY < visible.minY else { return }
+            var frame = window.frame
+            frame.origin.y = visible.minY
+            window.setFrame(frame, display: true, animate: true)
         }
     }
 }

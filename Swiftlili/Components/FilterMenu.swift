@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 筛选用的下拉胶囊：和 `FullWidthSegmented` 同一套底色、圆角和高亮，点开是系统弹层里的自绘选项。
+/// 筛选用的下拉按钮（外形见 `ControlCorner`）：和 `FullWidthSegmented` 同一套底色、圆角和高亮，点开是系统弹层里的自绘选项。
 /// 收起时只显示一个词：没选时是筛选项的名字，选了就换成选中的值并染成品牌色。
 struct FilterMenu<Value: Hashable>: View {
     /// 筛选项名字，如「地区」。
@@ -36,9 +36,9 @@ struct FilterMenu<Value: Hashable>: View {
             }
             .foregroundStyle(isActive ? Color.glassHighlightText : Color.glassPrimary)
             .padding(.horizontal, 13).frame(height: height)
-            .background(isActive ? Color.glassHighlight.opacity(0.16) : showsTrack ? Color.glassFill : Color.clear, in: Capsule())
-            .background(hovering || isOpen ? Color.glassHover : Color.clear, in: Capsule())
-            .contentShape(Capsule())
+            .background(isActive ? Color.glassHighlight.opacity(0.16) : showsTrack ? Color.glassFill : Color.clear, in: ControlShape())
+            .background(hovering || isOpen ? Color.glassHover : Color.clear, in: ControlShape())
+            .contentShape(ControlShape())
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -124,8 +124,8 @@ private struct FilterOption: View {
                 .foregroundStyle(isSelected ? Color.glassOnHighlight : Color.glassPrimary)
                 .padding(.horizontal, 8)
                 .frame(width: width, height: 28)
-                .background(isSelected ? Color.glassHighlight : hovering ? Color.glassHover : Color.clear, in: Capsule())
-                .contentShape(Capsule())
+                .background(isSelected ? Color.glassHighlight : hovering ? Color.glassHover : Color.clear, in: ControlShape())
+                .contentShape(ControlShape())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

@@ -155,16 +155,19 @@ private struct FollowingVideos: View {
                 Spacer(minLength: 12)
                 // 与其他页面（UP 主主页等）同一个自绘标签切换器。
                 FullWidthSegmented(
-                    options: UserViewModel.Tab.allCases.map { ($0.title, $0) },
+                    options: [UserViewModel.Tab.videos, .dynamics].map { ($0.title, $0) },   // 合集在主页里
                     selection: $model.tab)
                     .frame(width: 180, height: 28)
-                Button("打开主页") { appState.openUser(user.mid) }.buttonStyle(.pill)
+                // 和切换器同高：它的实际高度是 28 加上下各 2 的底边。
+                Button("打开主页") { appState.openUser(user.mid) }
+                    .buttonStyle(PillButtonStyle(fixedHeight: 32, isSelector: true))
             }
             .padding(.horizontal, 24)
         } content: { headerHeight, toolbarHeight, onScrolled in
             switch model.tab {
             case .videos: videosPage(headerHeight, toolbarHeight, onScrolled)
             case .dynamics: dynamicsPage(headerHeight, toolbarHeight, onScrolled)
+            case .collections: EmptyView()
             }
         }
         // 结果留在共用的模型里：页面重建时不取消请求，否则会显示成「加载失败：已取消」。
@@ -206,7 +209,7 @@ private struct FollowingVideos: View {
         ZStack {
             TimelineList(
                 items: model.dynamics,
-                columnWidth: 680,
+                columnWidth: 640,
                 signature: { [model, reposts] item in
                     var h = Hasher()
                     h.combine(model.isLiked(item)); h.combine(model.likeCount(item))

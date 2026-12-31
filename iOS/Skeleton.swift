@@ -120,12 +120,21 @@ struct CommentsSkeleton: View {
                             SkeletonLine(.subheadline)
                             if index % 2 == 0 { SkeletonLine(.subheadline, width: 180) }
                         }
-                        if index % 3 == 0 { SkeletonBar(height: 62, radius: 10) }
                         HStack(spacing: 16) {
                             SkeletonLine(.caption, width: 70)
                             Spacer()
                             SkeletonLine(.caption, width: 40)
                             SkeletonLine(.caption, width: 34)
+                        }
+                        if index % 3 == 0 {
+                            HStack(alignment: .top, spacing: 8) {
+                                SkeletonCircle(size: 22)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    SkeletonLine(.caption, width: 70)
+                                    SkeletonLine(.footnote, width: 200)
+                                }
+                            }
+                            .padding(.top, 4)
                         }
                     }
                 }

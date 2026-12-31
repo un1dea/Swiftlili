@@ -41,11 +41,11 @@ struct PopularHubView: View {
                 }
                 Spacer(minLength: 12)
                 Button { step(1) } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(.pill).disabled(!canStep(1)).help("上一期").accessibilityLabel("上一期")
+                    .buttonStyle(.pillSelector).disabled(!canStep(1)).help("上一期").accessibilityLabel("上一期")
                 Button { pickWeeklyPeriod() } label: { periodLabel("选期") }
-                    .buttonStyle(.pill).disabled(model.weeklyPeriods.isEmpty)
+                    .buttonStyle(.pillSelector).disabled(model.weeklyPeriods.isEmpty)
                 Button { step(-1) } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.pill).disabled(!canStep(-1)).help("下一期").accessibilityLabel("下一期")
+                    .buttonStyle(.pillSelector).disabled(!canStep(-1)).help("下一期").accessibilityLabel("下一期")
             }
         case .rank:
             GeometryReader { proxy in
@@ -58,7 +58,7 @@ struct PopularHubView: View {
                 FullWidthSegmented(options: MusicChartKind.allCases.map { ($0.title, $0) }, selection: $model.musicKind)
                     .frame(width: 180)
                 Button { pickMusicPeriod() } label: { periodLabel(model.music.map(Self.title) ?? "选择期数") }
-                    .buttonStyle(.pill).disabled(model.music == nil)
+                    .buttonStyle(.pillSelector).disabled(model.music == nil)
                 Spacer(minLength: 0)
             }
         default:

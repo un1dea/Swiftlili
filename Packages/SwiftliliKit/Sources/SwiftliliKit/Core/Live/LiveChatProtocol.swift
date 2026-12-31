@@ -153,12 +153,20 @@ public struct LiveDanmakuMessage: Equatable, Sendable {
     public let userID: Int64
     public let userName: String
     public let text: String
-    public let userLevel: Int
+    /// 在本房间的大航海：0 没有，1 总督，2 提督，3 舰长。
+    public let guardLevel: Int
+    public let guardIconURL: URL?
+    /// 荣耀等级，0 没有。图标按等级查 `LiveChatModel.wealthIcons`。
+    public let wealthLevel: Int
     public let medal: LiveMedal?
     /// 表情包弹幕（整条就是一张大表情）的图片。
     public let stickerURL: URL?
+    /// 大表情的宽高比，图没到时按它占位。
+    public var stickerAspect: Double = 1
     /// 文字里的小表情：`[喝彩]` → 图片地址。
     public let emotes: [String: URL]
+    /// 当前登录账号自己发的。
+    public var isOwn = false
 }
 
 public struct LiveGiftMessage: Equatable, Sendable {
@@ -167,6 +175,8 @@ public struct LiveGiftMessage: Equatable, Sendable {
     public let giftID: Int
     public let giftName: String
     public let count: Int
+    /// 消息自带的礼物图。房间的礼物配置里没有粉丝团灯牌这类礼物，优先用这个。
+    public var imageURL: URL?
 }
 
 public struct LiveSuperChatMessage: Equatable, Sendable {
@@ -217,6 +227,20 @@ public enum LiveChatParser {
 
     // MARK: 弹幕
 
+    /// 大表情弹幕的文字常常是 `[表情包名_表情名]`，只留表情名。
+    private static func stickerCaption(_ text: String) -> String {
+        guard text.hasPrefix("["), text.hasSuffix("]") else { return text }
+        let name = text.dropFirst().dropLast()
+        return name.split(separator: "_").last.map(String.init) ?? text
+    }
+
+    /// 网页端内置的大航海小图标（总督 / 提督 / 舰长）。
+    static let defaultGuardIcons = [
+        1: "https://i0.hdslb.com/bfs/live/0d2b29717af2e7b1bbdc21a4fba8619636f82517.png",
+        2: "https://i0.hdslb.com/bfs/live/405bffdfd78bb562e0394dd828f8bf69ea01f400.png",
+        3: "https://i0.hdslb.com/bfs/live/00749d246e2b49b2328cb981de02142fb6aeceba.png"
+    ]
+
     private static func parseDanmaku(_ json: [String: Any]) -> LiveChatEvent? {
         guard let info = json["info"] as? [Any], info.count >= 3,
               let text = info[1] as? String, !text.isEmpty,
@@ -224,8 +248,9 @@ public enum LiveChatParser {
         let uid = (user[0] as? NSNumber)?.int64Value ?? 0
         let name = user[1] as? String ?? ""
 
-        var level = 0
-        if info.count > 4, let levelInfo = info[4] as? [Any], let value = levelInfo.first as? Int { level = value }
+        let guardLevel = info.count > 7 ? (info[7] as? Int) ?? 0 : 0
+        let wealthLevel = info.count > 16 ? ((info[16] as? [Any])?.first as? Int) ?? 0 : 0
+        var guardIcon = defaultGuardIcons[guardLevel].flatMap(LiveURL.secure)
 
         var medal: LiveMedal?
         if info.count > 3, let m = info[3] as? [Any], m.count >= 5,
@@ -234,12 +259,22 @@ public enum LiveChatParser {
         }
 
         var sticker: URL?
+        var stickerAspect = 1.0
         var emotes: [String: URL] = [:]
         if let head = info.first as? [Any] {
+            // 佩戴的粉丝牌和本房间同级时，消息自带的大航海图标比内置的清晰。
+            if guardLevel > 0, head.count > 15, let user = (head[15] as? [String: Any])?["user"] as? [String: Any],
+               let worn = user["medal"] as? [String: Any], worn["guard_level"] as? Int == guardLevel,
+               let url = (worn["guard_icon"] as? String).flatMap(LiveURL.secure) {
+                guardIcon = url
+            }
             // 表情包弹幕：info[0][12] == 1，info[0][13] 是个对象（普通弹幕里是字符串 "{}"）。
             if head.count > 13, (head[12] as? Int) == 1, let dict = head[13] as? [String: Any],
                let url = dict["url"] as? String {
                 sticker = LiveURL.secure(url)
+                if let width = dict["width"] as? Double, let height = dict["height"] as? Double, width > 0, height > 0 {
+                    stickerAspect = width / height
+                }
             }
             // 文字里的小表情：info[0][15].extra 是个 JSON 字符串，里面有 emots。
             if head.count > 15, let extra = (head[15] as? [String: Any])?["extra"] as? String,
@@ -253,10 +288,12 @@ public enum LiveChatParser {
                 }
             }
         }
-        return .danmaku(LiveDanmakuMessage(
-            userID: uid, userName: name, text: text, userLevel: level,
-            medal: medal, stickerURL: sticker, emotes: emotes
-        ))
+        var message = LiveDanmakuMessage(
+            userID: uid, userName: name, text: sticker == nil ? text : stickerCaption(text), guardLevel: guardLevel,
+            guardIconURL: guardIcon, wealthLevel: wealthLevel, medal: medal, stickerURL: sticker, emotes: emotes
+        )
+        message.stickerAspect = stickerAspect
+        return .danmaku(message)
     }
 
     // MARK: 礼物
@@ -270,11 +307,12 @@ public enum LiveChatParser {
             faceURL: (data["face"] as? String).flatMap(LiveURL.secure),
             giftID: (data["giftId"] as? Int) ?? 0,
             giftName: giftName,
-            count: max(1, (data["num"] as? Int) ?? 1)
+            count: max(1, (data["num"] as? Int) ?? 1),
+            imageURL: ((data["gift_info"] as? [String: Any])?["img_basic"] as? String).flatMap(LiveURL.secure)
         ))
     }
 
-    /// `SEND_GIFT_V2`：字段 2 = 昵称，3 = 头像，10 = 礼物信息（1 = 礼物 ID，2 = 名称，3 = 数量）。
+    /// `SEND_GIFT_V2`：字段 2 = 昵称，3 = 头像，10 = 礼物信息（1 = 礼物 ID，2 = 名称，3 = 数量，35.1 = 图片）。
     private static func parseGiftPB(_ json: [String: Any]) -> LiveChatEvent? {
         guard let pb = (json["data"] as? [String: Any])?["pb"] as? String,
               let data = Data(base64Encoded: pb) else { return nil }
@@ -288,7 +326,8 @@ public enum LiveChatParser {
             faceURL: fields.first(where: { $0.number == 3 })?.string.flatMap(LiveURL.secure),
             giftID: Int(gift.first(where: { $0.number == 1 })?.varint ?? 0),
             giftName: giftName,
-            count: max(1, Int(gift.first(where: { $0.number == 3 })?.varint ?? 1))
+            count: max(1, Int(gift.first(where: { $0.number == 3 })?.varint ?? 1)),
+            imageURL: gift.first(where: { $0.number == 35 })?.message.first(where: { $0.number == 1 })?.string.flatMap(LiveURL.secure)
         ))
     }
 

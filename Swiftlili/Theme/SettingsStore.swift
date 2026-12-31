@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftliliKit
+import Combine
 
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -12,6 +13,15 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 播放控制栏的样式。
+enum PlayerControlStyle: String, CaseIterable, Identifiable {
+    case glass, classic
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .glass: "玻璃"; case .classic: "传统" }
+    }
+}
+
 @MainActor
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
@@ -21,6 +31,8 @@ final class SettingsStore: ObservableObject {
     @Published var lowPowerMode: Bool { didSet { defaults.set(lowPowerMode, forKey: "lowPowerMode") } }
     @Published var reduceAnimations: Bool { didSet { defaults.set(reduceAnimations, forKey: "reduceAnimations") } }
     @Published var disableCardHover: Bool { didSet { defaults.set(disableCardHover, forKey: "disableCardHover") } }
+    /// 鼠标停在视频卡片上时翻帧预览（`CoverPreview`）。
+    @Published var coverPreview: Bool { didSet { defaults.set(coverPreview, forKey: "coverPreview") } }
     @Published var disableBlur: Bool { didSet { defaults.set(disableBlur, forKey: GlassPreference.key); GlassPreference.notifyChanged() } }
     /// 设置里的「玻璃效果」。
     var glassEffects: Bool {
@@ -29,6 +41,7 @@ final class SettingsStore: ObservableObject {
     }
     /// 液态玻璃按身后的画面自动调深浅。
     @Published var glassSampling: Bool { didSet { defaults.set(glassSampling, forKey: GlassPreference.samplingKey); GlassPreference.notifyChanged() } }
+    @Published var playerControlStyle: PlayerControlStyle { didSet { defaults.set(playerControlStyle.rawValue, forKey: "playerControlStyle") } }
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
     /// 一集播完后停下来，不自动接下一集。
     ///
@@ -103,9 +116,13 @@ final class SettingsStore: ObservableObject {
             allowsSpecial: danmakuAllowsSpecial,
             highLikedOnly: danmakuHighLikedOnly,
             protectsShielded: danmakuProtectsShielded,
-            smartLevel: danmakuSmartLevel
+            smartLevel: danmakuSmartLevel,
+            account: DanmakuBlockList.shared.activeRules
         )
     }
+
+    /// 账号屏蔽列表变了也算过滤设置变了。
+    private var blockListObserver: AnyCancellable?
 
     init() {
         defaults.register(defaults: ["appearance": AppearanceMode.system.rawValue,
@@ -124,8 +141,10 @@ final class SettingsStore: ObservableObject {
         lowPowerMode = defaults.bool(forKey: "lowPowerMode")
         reduceAnimations = defaults.bool(forKey: "reduceAnimations")
         disableCardHover = defaults.bool(forKey: "disableCardHover")
+        coverPreview = defaults.object(forKey: "coverPreview") == nil || defaults.bool(forKey: "coverPreview")
         disableBlur = defaults.bool(forKey: GlassPreference.key)
         glassSampling = GlassPreference.samples
+        playerControlStyle = PlayerControlStyle(rawValue: defaults.string(forKey: "playerControlStyle") ?? "") ?? .glass
         // **缺省视为开启**：需求是"默认连续播放"。
         // `defaults.bool(forKey:)` 在键不存在时返回 `false`，直接用它会让
         // 首次启动的 App 打开视频就停着、自动连播到下一集也停着 —— 与需求相反。
@@ -166,5 +185,7 @@ final class SettingsStore: ObservableObject {
         danmakuArea = [0.25, 0.5, 0.75, 1.0].contains(defaults.double(forKey: "danmakuArea")) ? defaults.double(forKey: "danmakuArea") : 0.75
         danmakuFontScale = min(1.5, max(0.7, defaults.double(forKey: "danmakuFontScale")))
         danmakuSpeed = min(2, max(0.5, defaults.double(forKey: "danmakuSpeed")))
+        blockListObserver = DanmakuBlockList.shared.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
     }
 }

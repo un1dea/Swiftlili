@@ -15,6 +15,7 @@ struct BangumiPosterGrid: NSViewRepresentable {
     var onNearEnd: (() -> Void)?
     var onOpen: (BangumiCard) -> Void
     var onScrolled: ((Bool) -> Void)?
+    var menu: ((BangumiCard) -> NSMenu?)?
 
     static let skeletonPrefix = "__skeleton-"
 
@@ -67,6 +68,10 @@ struct BangumiPosterGrid: NSViewRepresentable {
             }
             collectionView.onHover = { [weak self] in self?.setHovered($0) }
             collectionView.onClick = { [weak self] in self?.open($0) }
+            collectionView.menuProvider = { [weak self] path in
+                guard let self, let id = self.dataSource.itemIdentifier(for: path), let card = self.cardsByID[id] else { return nil }
+                return self.parent.menu?(card)
+            }
 
             scrollView.documentView = collectionView
             scrollView.drawsBackground = false

@@ -34,7 +34,7 @@ struct SwiftliliMobileApp: App {
     }
 }
 
-/// 启动页（`SplashView`）：粉底小电视动画，约 1.7 秒后淡出，露出下面的内容。
+/// 启动页（`SplashView`）：小电视动画，演完（约 2.4 秒）后放大淡出，露出下面的内容。
 /// 状态放在这个视图自己里（而不是 `App` 结构体的 @State），收起才可靠。
 private struct LaunchGate<Content: View>: View {
     @ViewBuilder var content: () -> Content
@@ -44,17 +44,11 @@ private struct LaunchGate<Content: View>: View {
         ZStack {
             content()
             if showSplash {
-                SplashView()
-                    .transition(.opacity)
+                SplashView { withAnimation(.easeInOut(duration: 0.4)) { showSplash = false } }
+                    .ignoresSafeArea()
+                    .transition(.opacity.combined(with: .scale(scale: 1.08)))
                     .zIndex(1)
             }
-        }
-        .task {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-debugSplashHold") { return }   // 调试：一直停在启动页
-            #endif
-            try? await Task.sleep(nanoseconds: 1_700_000_000)
-            withAnimation(.easeInOut(duration: 0.4)) { showSplash = false }
         }
     }
 }
@@ -249,7 +243,7 @@ enum SafeInsets {
     static var hasSideBack: Bool { hasSideStatusBar || PadLayout.shared.isSide }
     /// 标签栏在底部时盖住页面多高（不含安全区），给自己排版的视频页、直播间用。
     static var bottomBar: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .phone ? 76 : PadLayout.shared.isSide ? 0 : PadTabBar.bottomHeight
+        UIDevice.current.userInterfaceIdiom == .phone ? (hasSideStatusBar ? 0 : 76) : PadLayout.shared.isSide ? 0 : PadTabBar.bottomHeight
     }
     /// 顶栏控件（切换器、搜索框）距屏幕顶的间距。iPad 上标题、切换器、
     /// 搜索框在同一条水平中线：中心在安全区顶 + 24pt，任何高度的控件都按这条线垂直居中。iPhone 保持原样。
@@ -394,5 +388,65 @@ extension View {
                       canFullscreen: Bool = true, back: @escaping () -> Void) -> some View {
         modifier(SideControls(sideBar: sideBar, isFullscreen: isFullscreen, isFolded: isFolded, playback: playback,
                               canFullscreen: canFullscreen, back: back))
+    }
+}
+
+/// 发动态按钮按版面放：
+/// - iPad 标签栏竖排在右侧：放进那一列（`PadTabBar`）；
+/// - iPhone Duo 状态栏在侧边：交给右侧的系统工具栏；
+/// - 没有右侧栏：浮在右下角、标签栏之上。
+private struct ComposeControl: ViewModifier {
+    let isEnabled: Bool
+    let action: () -> Void
+    @ObservedObject private var pad = PadLayout.shared
+    @State private var sideBar = SafeInsets.hasSideStatusBar
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottomTrailing) {
+                if isEnabled, !sideBar, !pad.isSide {
+                    Button(action: action) {
+                        Image("IconCompose")
+                            .resizable()
+                            .frame(width: 24, height: 24)
+                            .foregroundStyle(Color("AccentColor"))
+                            .frame(width: 52, height: 52)
+                            .modifier(FloatingGlassCircle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("发动态")
+                    .padding(.trailing, 20).padding(.bottom, 14)
+                }
+            }
+            .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
+            .onAppear { sideBar = SafeInsets.hasSideStatusBar; register() }
+            .onDisappear { PadControls.shared.removeCompose(id) }
+            // 登录状态恢复得比页面出现晚。
+            .onChange(of: isEnabled) { enabled in
+                if enabled { register(enabled) } else { PadControls.shared.removeCompose(id) }
+            }
+            .onSectionChange { if $0 { register() } else { PadControls.shared.removeCompose(id) } }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if isEnabled, sideBar {
+                        Button(action: action) { Label { Text("发动态") } icon: { Image("IconCompose") } }
+                            .tint(.primary)
+                    }
+                }
+            }
+    }
+
+    /// `onChange` 里读到的 `isEnabled` 可能还是旧值，要传新的进来。
+    private func register(_ enabled: Bool? = nil) {
+        guard enabled ?? isEnabled, UIDevice.current.userInterfaceIdiom == .pad else { return }
+        PadControls.shared.setCompose(id, action)
+    }
+}
+
+extension View {
+    func composeControl(isEnabled: Bool, action: @escaping () -> Void) -> some View {
+        modifier(ComposeControl(isEnabled: isEnabled, action: action))
     }
 }

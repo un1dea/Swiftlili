@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 页面内的输入框：胶囊形、高 32，底色与 `FullWidthSegmented` 一致，聚焦时描主题色边。
+/// 页面内的输入框：高 32，外形见 `ControlCorner`（旧系统是圆角矩形），底色与 `FullWidthSegmented` 一致，聚焦时描主题色边。
 /// 传 `systemImage` 显示前置图标；传 `onClear` 时有内容会出现清空按钮。
 struct AppTextField: View {
     let placeholder: String
@@ -37,9 +37,9 @@ struct AppTextField: View {
         }
         .padding(.horizontal, 12)
         .frame(height: Self.height)
-        .background(Color.glassFill, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.glassHighlight, lineWidth: 1.5).opacity(focused ? 1 : 0))
-        .contentShape(Capsule())
+        .background(Color.glassFill, in: ControlShape())
+        .overlay(ControlShape().strokeBorder(Color.glassHighlight, lineWidth: 1.5).opacity(focused ? 1 : 0))
+        .contentShape(ControlShape())
         .onTapGesture { focused = true }
         .animation(.easeOut(duration: 0.15), value: focused)
     }

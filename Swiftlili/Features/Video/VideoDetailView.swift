@@ -268,7 +268,12 @@ struct VideoDetailView: View {
             .pageHelp("打开 \(detail.owner.name) 的主页")
             .accessibilityLabel("UP 主 \(detail.owner.name)，打开主页")
             if fillsWidth { Spacer(minLength: 0) }
-            if let creator = model.creator, creator.mid == detail.owner.mid, appState.user?.id != creator.mid {
+            // 番剧分集：这个位置给「追番 / 追剧」（和网页端一样，不是关注上传账号）。
+            if let seasonID = model.seasonID {
+                if let type = model.seasonType {
+                    BangumiFollowButton(seasonID: seasonID, seasonType: type) { show($0) }
+                }
+            } else if let creator = model.creator, creator.mid == detail.owner.mid, appState.user?.id != creator.mid {
                 CreatorFollowButton(model: creator, isLoggedIn: appState.user != nil) { follow(creator) }
             }
         }
@@ -310,9 +315,10 @@ struct VideoDetailView: View {
                 asset: model.isFavorited ? "IconActionFavoriteFill" : "IconActionFavorite",
                 label: favoriteLabel,
                 active: model.isFavorited, progress: tripleProgress, progressDone: tripleDone)) {
-                perform { user in
-                    let favorited = try await model.toggleFavorite(user: user)
-                    return favorited ? "已添加到收藏" : "已取消收藏"
+                guard requireUser() != nil else { return }
+                FavoriteSheets.pick(bvid: detail.bvid, aid: detail.aid) { was, now in
+                    model.favoritesChanged(was: was, now: now)
+                    show(now ? (was ? "已更新收藏夹" : "已添加到收藏") : "已取消收藏")
                 }
             }
             CopyLinkButton { copyLink(detail.bvid) }

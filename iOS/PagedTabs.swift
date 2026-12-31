@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SwiftliliKit
 
 /// 分页进度（0…页数-1，手指拖动时可略超出做橡皮筋）。
 ///
@@ -139,6 +140,12 @@ final class TabSwitcherView: UIView {
     private var lastHapticIndex = -1
     private let haptics = UISelectionFeedbackGenerator()
 
+    // 果冻形变。跟手（拖滑块、滑页）时由 `ticker` 逐帧推进；点击 / 落位时整段预先算好。
+    private var jelly = Jelly()
+    private var ticker: CADisplayLink?
+    private var speed: CGFloat = 0
+    private var movedAt: CFTimeInterval = 0
+
     init(titles: [String], progress: PagerProgress, onSelect: @escaping (Int) -> Void) {
         self.titles = titles
         self.progress = progress
@@ -242,8 +249,12 @@ final class TabSwitcherView: UIView {
         placePill()
     }
 
+    private var pillRect: CGRect {
+        CGRect(x: inset + segment * shown, y: inset, width: segment, height: bounds.height - inset * 2)
+    }
+
     private func placePill() {
-        let frame = CGRect(x: inset + segment * shown, y: inset, width: segment, height: bounds.height - inset * 2)
+        let frame = jelly.shape(pillRect)
         let scale: CGFloat = isDragging ? 1.06 : 1
         pill.bounds = CGRect(origin: .zero, size: frame.size)
         pill.center = CGPoint(x: frame.midX, y: frame.midY)
@@ -257,15 +268,65 @@ final class TabSwitcherView: UIView {
 
     /// 进度变化：手指带动（`animated == false`，逐帧直接定位）或点击 / 落位（弹簧过去）。
     private func apply(_ value: CGFloat, animated: Bool) {
+        let moved = (value - shown) * segment
         shown = value
         if animated {
+            let from = pill.layer.presentation()?.position.x ?? pill.center.x
+            let state = jelly
+            jelly = Jelly()
+            stopTicking()
+            for layer in [pill.layer, whiteMask.layer] { layer.removeWobble() }
             UIView.animate(withDuration: 0.6, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.6,
                            options: [.allowUserInteraction, .beginFromCurrentState]) { self.placePill() }
+            wobble(state, distance: pill.center.x - from)
         } else {
             pill.layer.removeAllAnimations()
             whiteMask.layer.removeAllAnimations()
+            let now = CACurrentMediaTime()
+            speed = moved / CGFloat(max(now - movedAt, 1.0 / 120))
+            movedAt = now
+            startTicking()
             placePill()
         }
+    }
+
+    // MARK: 果冻形变
+
+    private func wobble(_ state: Jelly, distance: CGFloat) {
+        // 弹簧参数和上面的 `UIView.animate` 大致对应。
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled,
+              let shapes = state.shapes(sliding: pillRect, distance: distance, velocity: distance * 0.6,
+                                        stiffness: 170, damping: 17.7) else { return }
+        for layer in [pill.layer, whiteMask.layer] { layer.addWobble(shapes, rest: pillRect) }
+    }
+
+    private func startTicking() {
+        guard ticker == nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        ticker = link
+    }
+
+    private func stopTicking() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    /// 手指停住后没有进度回调了，回弹靠这里走完；停稳就撤掉。
+    @objc private func tick(_ link: CADisplayLink) {
+        let current = CACurrentMediaTime() - movedAt < 0.05 ? speed : 0
+        let elapsed = CGFloat(min(max(link.targetTimestamp - link.timestamp, 0), 1.0 / 30))
+        for _ in 0..<2 { jelly.advance(speed: current, by: elapsed / 2) }
+        if current == 0, !jelly.isMoving {
+            jelly = Jelly()
+            stopTicking()
+        }
+        placePill()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopTicking(); jelly = Jelly() }
     }
 
     // MARK: 触摸：点击选择 / 按住拖动
@@ -306,6 +367,27 @@ final class TabSwitcherView: UIView {
     }
 
     override func accessibilityActivate() -> Bool { false }
+}
+
+extension CALayer {
+    private static let wobbleKeys = ["jelly.width", "jelly.height", "jelly.radius"]
+
+    /// 把 `Jelly.shapes` 算好的整段形变叠到胶囊滑块上（`rest` 是停稳时的大小，锚点须在中心）。
+    func addWobble(_ shapes: [CGRect], rest: CGRect) {
+        func keyframes(_ keyPath: String, additive: Bool, _ values: [CGFloat]) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: keyPath)
+            animation.values = values
+            animation.isAdditive = additive
+            animation.duration = CFTimeInterval(values.count - 1) / 60
+            return animation
+        }
+        let animations = [keyframes("bounds.size.width", additive: true, shapes.map { $0.width - rest.width }),
+                          keyframes("bounds.size.height", additive: true, shapes.map { $0.height - rest.height }),
+                          keyframes("cornerRadius", additive: false, shapes.map { min($0.width, $0.height) / 2 })]
+        for (key, animation) in zip(Self.wobbleKeys, animations) { add(animation, forKey: key) }
+    }
+
+    func removeWobble() { Self.wobbleKeys.forEach(removeAnimation(forKey:)) }
 }
 
 struct PagerRepresentable: UIViewControllerRepresentable {
@@ -874,7 +956,7 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
         // 头部高度变化（展开简介、详情到了、选集出现等）：下面的列表整体顺着滑动，不跳（只向下推）。
         let relayout = { self.view.layoutIfNeeded() }
         if animated {
-            UIView.animate(withDuration: ExpandableText.duration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+            UIView.animate(withDuration: VideoSummary.duration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
                            animations: relayout)
         } else {
             relayout()
@@ -1031,6 +1113,17 @@ final class StickyPagedTabsController: UIViewController, UIScrollViewDelegate {
             outerCanScroll = false
             innerCanScroll = true
         }
+    }
+
+    /// 把页头往上收最多 `distance`（键盘盖住了列表里的输入框时），返回收了多少。
+    func raiseHeader(by distance: CGFloat) -> CGFloat {
+        let amount = min(distance, max(headerHeight - outerScroll.contentOffset.y, 0))
+        guard amount > 0.5 else { return 0 }
+        let target = outerScroll.contentOffset.y + amount
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.outerScroll.contentOffset.y = target
+        }
+        return amount
     }
 
     private func innerScrollDidScroll(_ scrollView: UIScrollView, pageIndex: Int) {

@@ -212,18 +212,24 @@ public final class CommentsViewModel: ObservableObject {
     }
 
     @discardableResult
-    public func postComment(subject: CommentSubject, message: String, replyingTo target: Comment?) async throws -> Comment {
-        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    public func postComment(subject: CommentSubject, content: ComposedContent, images: [ComposerImage] = [],
+                            replyingTo target: Comment?) async throws -> Comment {
+        // 只发图时补一句正文，服务端不收空评论。
+        let message = content.text.isEmpty && !images.isEmpty ? "分享图片" : content.text
         guard !message.isEmpty else {
             throw APIError.server(code: -1, message: "评论内容不能为空")
         }
+        let csrf = try await AuthService.shared.authenticatedCSRFToken()
+        let pictures = try await ComposeService.upload(images, csrf: csrf)
         let root = target.map { $0.root == 0 ? $0.rpid : $0.root }
         let response = try await APIClient.shared.send(AddCommentEndpoint(
             subject: subject,
             message: message,
             root: root,
             parent: target?.rpid,
-            csrf: try await AuthService.shared.authenticatedCSRFToken()
+            atNameToMid: content.mentions,
+            pictures: pictures,
+            csrf: csrf
         ))
         guard response.code == 0, let reply = response.data?.reply else {
             throw APIError.server(code: response.code, message: response.message)

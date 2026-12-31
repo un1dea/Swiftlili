@@ -143,7 +143,7 @@ final class CreatorVideosGridView: NSView {
         let menu = NSMenu()
         menu.addItem(ClosureMenuItem(title: "打开") { [weak self, weak card] in if let card { self?.open(card) } })
         menu.addItem(ClosureMenuItem(title: "添加到稍后再看") { [weak self] in self?.run { try await VideoActions.addToWatchLater(bvid: video.bvid) } })
-        menu.addItem(ClosureMenuItem(title: "收藏") { [weak self] in self?.run { try await VideoActions.addToFavorites(bvid: video.bvid) } })
+        menu.addItem(ClosureMenuItem(title: "收藏到…") { FavoriteSheets.pick(bvid: video.bvid) })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(title: "复制视频链接") { [weak self] in self?.content?.onMessage(VideoActions.copyLink(bvid: video.bvid)) })
         return menu

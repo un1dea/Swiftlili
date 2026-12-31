@@ -8,6 +8,7 @@ struct BangumiDetailView: View {
     @StateObject private var model: BangumiDetailViewModel
     @State private var showsInfo = false
     @State private var showsAllEpisodes = false
+    @State private var message: String?
 
     init(seasonID: Int64) { _model = StateObject(wrappedValue: BangumiDetailViewModel(seasonID: seasonID)) }
 
@@ -116,11 +117,24 @@ struct BangumiDetailView: View {
                 }
                 .keyboardShortcut(.defaultAction)
             }
+            BangumiFollowButton(seasonID: season.seasonID, seasonType: season.type, style: .hero) { show($0) }
             circleButton("info", "详细信息") { showsInfo = true }
             circleButton("link", "拷贝链接") { BangumiLink.copy(season.seasonID) }
             circleButton("safari", "在浏览器中打开") { NSWorkspace.shared.open(BangumiLink.url(season.seasonID)) }
+            if let message {
+                Text(message).font(.system(size: 12, weight: .medium)).lineLimit(1).opacity(0.85)
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    /// 追番结果的提示：在按钮后面出现两秒。
+    private func show(_ text: String) {
+        message = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if message == text { message = nil }
+        }
     }
 
     private func circleButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
@@ -242,6 +256,17 @@ private struct BangumiEpisodeSheet: View {
         "\(g * groupSize + 1)–\(min((g + 1) * groupSize, episodes.count))"
     }
 
+    /// 用原生菜单：macOS 12 的无边框 `Menu` 画不出自定义的胶囊。
+    private func showGroupMenu() {
+        let menu = NSMenu()
+        for g in 0..<groupCount {
+            let entry = ClosureMenuItem(title: label(g)) { group = g }
+            entry.state = g == group ? .on : .off
+            menu.addItem(entry)
+        }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -249,14 +274,10 @@ private struct BangumiEpisodeSheet: View {
                 Text("\(episodes.count)").font(.system(size: 13)).foregroundStyle(.secondary)
                 Spacer()
                 if groupCount > 1 {
-                    Menu {
-                        ForEach(0..<groupCount, id: \.self) { g in
-                            Button { group = g } label: {
-                                if g == group { Label(label(g), systemImage: "checkmark") } else { Text(label(g)) }
-                            }
-                        }
-                    } label: { BangumiFilterChip(title: label(group), symbol: "number", active: true) }
-                    .bangumiChipMenu()
+                    Button(action: showGroupMenu) {
+                        BangumiFilterChip(title: label(group), symbol: "number", active: true)
+                    }
+                    .buttonStyle(.plain).pointerCursor()
                 }
                 Button { descending.toggle() } label: {
                     BangumiFilterChip(title: descending ? "倒序" : "正序",

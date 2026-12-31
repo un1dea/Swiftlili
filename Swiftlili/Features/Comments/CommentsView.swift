@@ -97,6 +97,11 @@ struct CommentsView: View {
         }
         .onChange(of: model.displayComments.map(\.rpid)) { _ in expandShortThreads() }
         .sheet(item: $mediaPreview) { preview in CommentMediaPreviewView(preview: preview) }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("SwiftliliDebugNote"))) {
+            if let cvid = $0.object as? String { openNote(cvid: cvid, fallback: "") }
+        }
+        #endif
         .confirmationDialog(
             "确定删除这条评论？",
             isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } })
@@ -146,8 +151,8 @@ struct CommentsView: View {
         Task { await model.goToNextPage(subject: subject) }
     }
 
-    private func submit(_ message: String, replyingTo target: Comment?) async throws {
-        let sent = try await model.postComment(subject: subject, message: message, replyingTo: target)
+    private func submit(_ content: ComposedContent, images: [ComposerImage], replyingTo target: Comment?) async throws {
+        let sent = try await model.postComment(subject: subject, content: content, images: images, replyingTo: target)
         let root = target.map { $0.root == 0 ? $0.rpid : $0.root } ?? sent.rpid
         reveal = CommentReveal(root: root, id: sent.rpid)
     }
@@ -283,23 +288,21 @@ struct CommentsView: View {
     }
 }
 
-/// 固定在列表下方的输入栏：平时一行，点进去或正在回复时变高并出现发送按钮。
+/// 固定在列表下方的输入栏：平时一行，点进去或正在回复时变高并出现工具和发送按钮。
 private struct CommentComposer: View {
     @Binding var replyTarget: Comment?
-    let onSubmit: (String, Comment?) async throws -> Void
+    let onSubmit: (ComposedContent, [ComposerImage], Comment?) async throws -> Void
     let onFailure: (Error) -> Void
 
     @EnvironmentObject private var appState: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var draft = ""
-    @State private var focused = false
-    /// 加一就把光标放进输入框。
-    @State private var focusRequest = 0
-    @State private var isSubmitting = false
+    @StateObject private var model = ComposerModel()
+    @StateObject private var editor = ComposerEditorController()
 
     private var isSignedIn: Bool { appState.user != nil }
-    private var isExpanded: Bool { isSignedIn && (focused || replyTarget != nil || !draft.isEmpty) }
-    private var canSend: Bool { !isSubmitting && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isExpanded: Bool {
+        isSignedIn && (editor.isFocused || editor.isPicking || replyTarget != nil || !model.text.isEmpty || !model.images.isEmpty)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -316,28 +319,19 @@ private struct CommentComposer: View {
                 }
                 .padding(.leading, 2)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                if isSignedIn { editor } else { loginField }
-                if isExpanded { sendButton }
+            if isSignedIn {
+                RichComposer(model: model, editor: editor, kind: .comment, placeholder: "说点什么…",
+                             isExpanded: isExpanded, onCancel: { replyTarget = nil }) { sendButton }
+            } else {
+                loginField
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isExpanded)
-        .onChange(of: replyTarget?.rpid) { id in if id != nil { focusRequest += 1 } }
-        .onChange(of: focused) { appState.isTextInputFocused = $0 }
-        .onDisappear { if focused { appState.isTextInputFocused = false } }
-    }
-
-    private var editor: some View {
-        CommentTextEditor(text: $draft, isFocused: $focused, focusRequest: focusRequest,
-                          isEditable: !isSubmitting, placeholder: "说点什么…", onCancel: { replyTarget = nil })
-            .frame(height: isExpanded ? 72 : 32)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(isExpanded ? 0.6 : 0), lineWidth: 1)
-            }
+        .onChange(of: replyTarget?.rpid) { id in if id != nil { editor.focus() } }
+        .onChange(of: editor.isFocused) { appState.isTextInputFocused = $0 }
+        .onDisappear { if editor.isFocused { appState.isTextInputFocused = false } }
     }
 
     private var loginField: some View {
@@ -352,14 +346,15 @@ private struct CommentComposer: View {
     }
 
     private var sendButton: some View {
-        Button(action: submit) {
+        let canSend = model.canSubmit(.comment)
+        return Button(action: submit) {
             ZStack {
-                Circle().fill(Color.accentColor.opacity(canSend || isSubmitting ? 1 : 0.4))
-                if isSubmitting { ProgressView().controlSize(.small).colorScheme(.dark) } else {
+                Circle().fill(Color.accentColor.opacity(canSend || model.isSubmitting ? 1 : 0.4))
+                if model.isSubmitting { ProgressView().controlSize(.small).colorScheme(.dark) } else {
                     Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                 }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 30, height: 30)
         }
         .buttonStyle(.plain)
         .pointerCursor()
@@ -370,17 +365,17 @@ private struct CommentComposer: View {
     }
 
     private func submit() {
-        guard canSend else { return }
-        let message = draft, target = replyTarget
-        isSubmitting = true
+        guard model.canSubmit(.comment) else { return }
+        let content = model.content, images = model.images, target = replyTarget
+        model.isSubmitting = true
         Task {
-            defer { isSubmitting = false }
+            defer { model.isSubmitting = false }
             do {
-                try await onSubmit(message, target)
-                draft = ""
+                try await onSubmit(content, images, target)
+                model.reset()
                 if replyTarget?.rpid == target?.rpid { replyTarget = nil }
                 // 发完收回一行。
-                NSApp.keyWindow?.makeFirstResponder(nil)
+                editor.resign()
             } catch { onFailure(error) }
         }
     }
@@ -396,8 +391,14 @@ private struct CommentMediaPreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                // 标题多半就是视频名，单看认不出是笔记。
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("视频笔记", systemImage: "note.text")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(title)
+                        .font(.system(size: 16, weight: .semibold))
+                }
                 Spacer()
                 Button { dismiss() } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -438,188 +439,6 @@ private struct CommentMediaPreviewView: View {
     private var title: String {
         switch preview.content {
         case let .note(title, _, _): title
-        }
-    }
-}
-
-/// 输入框本体。占位符自己画，输入法选字阶段也会隐藏。
-private struct CommentTextEditor: NSViewRepresentable {
-    @Binding var text: String
-    @Binding var isFocused: Bool
-    let focusRequest: Int
-    let isEditable: Bool
-    let placeholder: String
-    let onCancel: () -> Void
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: CommentTextEditor
-        var handledFocusRequest: Int
-
-        init(parent: CommentTextEditor) {
-            self.parent = parent
-            handledFocusRequest = parent.focusRequest
-        }
-
-        func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
-            parent.text = textView.string
-        }
-
-        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-            parent.onCancel()
-            textView.window?.makeFirstResponder(nil)
-            return true
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    final class EditorScrollView: NSScrollView {
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    }
-
-    final class EditorTextView: NSTextView {
-        var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
-        var onFocusChange: (Bool) -> Void = { _ in }
-        private var outsideClickMonitor: Any?
-
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        /// 正在由 `focus()` 或读屏软件放入光标。
-        private var isFocusing = false
-
-        func focus() {
-            isFocusing = true
-            defer { isFocusing = false }
-            window?.makeFirstResponder(self)
-        }
-
-        /// 弹层打开时系统会自动选中第一个输入框，输入栏会一上来就展开；只在点它、按 Tab 或明确要求时才接受光标。
-        override var acceptsFirstResponder: Bool {
-            guard super.acceptsFirstResponder else { return false }
-            if isFocusing || window?.firstResponder === self { return true }
-            guard let event = NSApp.currentEvent, event.window === window else { return false }
-            switch event.type {
-            case .leftMouseDown, .rightMouseDown: return bounds.contains(convert(event.locationInWindow, from: nil))
-            case .keyDown: return event.keyCode == 48
-            default: return false
-            }
-        }
-
-        override func setAccessibilityFocused(_ focused: Bool) {
-            isFocusing = focused
-            defer { isFocusing = false }
-            super.setAccessibilityFocused(focused)
-        }
-
-        override func becomeFirstResponder() -> Bool {
-            let accepted = super.becomeFirstResponder()
-            if accepted { focusChanged(true) }
-            return accepted
-        }
-
-        override func resignFirstResponder() -> Bool {
-            let accepted = super.resignFirstResponder()
-            if accepted { focusChanged(false) }
-            return accepted
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            super.viewWillMove(toWindow: newWindow)
-            if newWindow == nil { stopMonitoring() }
-        }
-
-        private func focusChanged(_ focused: Bool) {
-            stopMonitoring()
-            if focused {
-                // 列表、画面都不接管键盘焦点，点到输入框外面时自己让出来。
-                outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                    MainActor.assumeIsolated {
-                        guard let self, let window = self.window, event.window === window, let area = self.enclosingScrollView,
-                              !area.bounds.contains(area.convert(event.locationInWindow, from: nil)) else { return }
-                        window.makeFirstResponder(nil)
-                    }
-                    return event
-                }
-            }
-            // 可能正在 SwiftUI 更新途中，晚一拍再改状态。
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.onFocusChange(self.window?.firstResponder === self)
-            }
-        }
-
-        private func stopMonitoring() {
-            if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
-            outsideClickMonitor = nil
-        }
-
-        /// 占位符不归文字排版管，拼音出现和消失时要整块重画。
-        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-            needsDisplay = true
-        }
-
-        override func didChangeText() {
-            super.didChangeText()
-            needsDisplay = true
-        }
-
-        override func draw(_ dirtyRect: NSRect) {
-            super.draw(dirtyRect)
-            guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
-            (placeholder as NSString).draw(at: NSPoint(x: textContainerInset.width, y: textContainerInset.height), withAttributes: [
-                .font: font ?? .systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
-        }
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = EditorScrollView()
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.hasVerticalScroller = false
-        scrollView.hasHorizontalScroller = false
-
-        let textView = EditorTextView()
-        textView.delegate = context.coordinator
-        textView.string = text
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.allowsUndo = true
-        textView.drawsBackground = false
-        textView.textColor = .labelColor
-        textView.insertionPointColor = .controlAccentColor
-        textView.font = .systemFont(ofSize: 13)
-        textView.textContainerInset = NSSize(width: 13, height: 8)
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        textView.setAccessibilityLabel("评论")
-        scrollView.documentView = textView
-        return scrollView
-    }
-
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = scrollView.documentView as? EditorTextView else { return }
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        textView.onFocusChange = { [weak coordinator] focused in
-            guard let coordinator, coordinator.parent.isFocused != focused else { return }
-            coordinator.parent.isFocused = focused
-        }
-        textView.isEditable = isEditable
-        textView.placeholder = placeholder
-        if textView.string != text { textView.string = text; textView.needsDisplay = true }
-
-        if focusRequest != coordinator.handledFocusRequest {
-            coordinator.handledFocusRequest = focusRequest
-            DispatchQueue.main.async { textView.focus() }
         }
     }
 }

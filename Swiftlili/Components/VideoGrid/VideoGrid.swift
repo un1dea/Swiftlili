@@ -99,7 +99,14 @@ struct VideoGrid: NSViewRepresentable {
             collectionView.onHover = { [weak self] in self?.setHovered($0) }
             collectionView.onClick = { [weak self] in self?.open($0) }
             collectionView.creatorHit = { [weak self] path, point in
-                guard let self, let owner = self.video(at: path)?.ownerID,
+                guard let self else { return false }
+                // 不感兴趣的卡片：只有「撤销」能点，其余地方不打开视频。
+                if let video = self.video(at: path), video.disliked != nil {
+                    if let card = self.collectionView.item(at: path)?.view as? VideoCardView,
+                       card.isOverUndo(card.convert(point, from: self.collectionView)) { self.setDislike(nil, for: video) }
+                    return true
+                }
+                guard let owner = self.video(at: path)?.ownerID,
                       let card = self.collectionView.item(at: path)?.view as? VideoCardView else { return false }
                 guard card.isOverCreatorName(card.convert(point, from: self.collectionView)) else { return false }
                 AppState.shared.openUser(owner)
@@ -334,6 +341,10 @@ struct VideoGrid: NSViewRepresentable {
                 for action in custom(video) { add(action.title, action.handler) }
                 return menu
             }
+            if video.disliked != nil {
+                add("撤销不感兴趣") { [self] in setDislike(nil, for: video) }
+                return menu
+            }
             add("打开") { AppState.shared.open(video) }
             // 放在最后、单独一组。
             func addDelete() {
@@ -352,15 +363,47 @@ struct VideoGrid: NSViewRepresentable {
                 add("添加到稍后再看") { [self] in run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
             }
             if case let .favorites(folderID) = parent.context {
-                add("取消收藏") { [self] in run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, folderID: folderID) } }
+                if let resource = video.favoriteResource {
+                    let move = NSMenuItem(title: "移动到", action: nil, keyEquivalent: "")
+                    let targets = NSMenu()
+                    func moveTo(_ folder: FavoriteFolder) {
+                        run(removing: video) { try await VideoActions.moveFavorite(resource: resource, from: folderID, to: folder) }
+                    }
+                    for folder in LibraryViewModel.store(for: .favorites).folders where folder.id != folderID {
+                        targets.addItem(ClosureMenuItem(title: folder.title) { moveTo(folder) })
+                    }
+                    targets.addItem(.separator())
+                    targets.addItem(ClosureMenuItem(title: "新建收藏夹…") { FavoriteSheets.edit(nil, created: moveTo) })
+                    move.submenu = targets
+                    menu.addItem(move)
+                }
+                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
+                add("取消收藏") { [self] in run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, resource: video.favoriteResource, folderID: folderID) } }
             } else {
-                add("收藏") { [self] in run { try await VideoActions.addToFavorites(bvid: video.bvid) } }
+                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
             }
             menu.addItem(.separator())
             add("复制视频链接") { [self] in show(VideoActions.copyLink(bvid: video.bvid)) }
             if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }
             addDelete()
+            if video.feedback != nil {
+                menu.addItem(.separator())
+                let parent = NSMenuItem(title: "不感兴趣", action: nil, keyEquivalent: "")
+                let reasons = NSMenu()
+                for reason in DislikeReason.allCases {
+                    reasons.addItem(ClosureMenuItem(title: reason.title) { [self] in setDislike(reason, for: video) })
+                }
+                parent.submenu = reasons
+                menu.addItem(parent)
+            }
             return menu
+        }
+
+        private func setDislike(_ reason: DislikeReason?, for video: Video) {
+            Task { [weak self] in
+                do { try await DiscoveryViewModel.recommendedStore.setDislike(reason, for: video.id) }
+                catch { self?.show(error.localizedDescription) }
+            }
         }
 
         private func run(removing video: Video? = nil, _ action: @escaping () async throws -> String) {
@@ -565,8 +608,12 @@ final class VideoGridCollectionView: NSCollectionView {
         onHover?(path)
         // 指针在页头里时不碰它：这里和页头控件都会收到移动事件，设回箭头会盖掉控件刚设的手型。刚从卡片移进来时还原一次。
         let inHeader = headerView?.frame.contains(convert(event.locationInWindow, from: nil)) ?? false
-        if !inHeader || showsHand { (path == nil ? NSCursor.arrow : NSCursor.pointingHand).set() }
-        showsHand = path != nil
+        var clickable = path != nil
+        if let path, let card = item(at: path)?.view as? VideoCardView, card.disliked != nil {
+            clickable = card.isOverUndo(card.convert(event.locationInWindow, from: nil))
+        }
+        if !inHeader || showsHand { (clickable ? NSCursor.pointingHand : NSCursor.arrow).set() }
+        showsHand = clickable
         var card: VideoCardView?
         if let path { card = item(at: path)?.view as? VideoCardView }
         let over = card?.isOverCreatorName(card!.convert(event.locationInWindow, from: nil)) ?? false

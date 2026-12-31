@@ -196,9 +196,14 @@ private let barSpace = "playerControlBar"
 
 private struct SampledGlass: ViewModifier {
     @StateObject private var probe = BackdropSampler.Probe()
+    @Environment(\.isClassicControls) private var classic
     private var sampler: BackdropSampler { PlaybackController.core.backdrop }
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if classic { content } else { sampled(content) }
+    }
+
+    private func sampled(_ content: Content) -> some View {
         content
             .glassOverPicture(bright: probe.isBright)
             .background(GeometryReader { geo in

@@ -11,12 +11,14 @@ private struct BangumiPlayCheckEndpoint: BiliEndpoint {
 }
 
 public enum BangumiRegion {
-    /// 打开番剧分集失败时，把笼统的报错换成真正的原因。
+    /// 打开视频失败时，把笼统的报错换成看得懂的原因。
     ///
     /// 当前地区没有版权时，稿件详情和取流接口只回「-404 啥都木有」，和视频被删除一模一样；
-    /// 番剧取流接口才会明确回 `-10403 …所在地区不可观看`。确认是地区限制才替换，其余原样返回。
+    /// 番剧取流接口才会明确回 `-10403 …所在地区不可观看`，确认是它就按地区限制处理；
+    /// 其余的 -404 换成「已失效或地区无版权」，别的错误原样返回。
     public static func explain(_ error: Error, bvid: String, seasonID: Int64?) async -> Error {
         guard case let APIError.server(code, _) = error, code != 0 else { return error }
+        let fallback = code == -404 ? APIError.videoUnavailable : error
         // 历史记录进来的没有 seasonID，但拉列表时已经知道它是哪一集。
         var episodeID = await HistoryReports.episodeID(of: bvid)
         if episodeID == nil, let seasonID {
@@ -26,7 +28,7 @@ public enum BangumiRegion {
         guard let episodeID,
               let status = try? await APIClient.shared.send(BangumiPlayCheckEndpoint(episodeID: episodeID)),
               // -10403 也用于「大会员专享」，以文案里的「地区」区分。
-              status.code == -10403, status.message?.contains("地区") == true else { return error }
+              status.code == -10403, status.message?.contains("地区") == true else { return fallback }
         return APIError.regionLocked
     }
 }

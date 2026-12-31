@@ -159,6 +159,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     private struct LiveSource { let url: URL; let headers: [String: String] }
     private var liveSources: [String: LiveSource] = [:]
+    private var liveOrder: [String] = []
 
     /// B 站直播的 HLS 播放列表里分片是**相对路径、不带签名参数**（`...-123.ts`），
     /// 而 CDN 要求分片请求带着播放列表地址上的整串查询参数，否则 404。AVPlayer 按相对路径解析时会把查询参数丢掉，于是整个直播流一直卡在"加载中"。
@@ -168,7 +169,8 @@ public final class LocalHLSBridge: @unchecked Sendable {
         let id = UUID().uuidString.prefix(8).lowercased()
         queue.sync {
             liveSources[String(id)] = LiveSource(url: url, headers: headers)
-            if liveSources.count > 6, let first = liveSources.keys.first { liveSources[first] = nil }
+            liveOrder.append(String(id))
+            if liveOrder.count > 6 { liveSources[liveOrder.removeFirst()] = nil }   // 淘汰最早登记的
         }
         return URL(string: "http://127.0.0.1:\(port)/live/\(id)/index.m3u8")!
     }
@@ -437,6 +439,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
             return serveLive(source, on: connection)
         }
         guard comps.count == 2, let session = sessions[comps[0]] else { return respond(connection, 404, Data()) }
+        lastRequest[comps[0]] = Date()
         let name = comps[1]
         if let text = session.files[name] {
             return respond(connection, 200, Data(text.utf8),
@@ -552,6 +555,30 @@ public final class LocalHLSBridge: @unchecked Sendable {
         guard let last = playerIndex["\(entry.sessionID)/\(entry.name)"],
               let index = segmentIndex(entry.range, session: entry.sessionID, name: entry.name) else { return false }
         return (last - 1...last + 6).contains(index)
+    }
+
+    /// 播放器最后一次向某个会话要数据的时间。
+    private var lastRequest: [String: Date] = [:]
+
+    /// 画面一直在等数据时问：这条流是不是要重新装载了。
+    /// 分片连着取不到约半分钟（断网），系统播放器就彻底放弃：网络恢复、拖进度都不再发请求，播放项也不报失败，只能换一个。
+    /// 所以两个条件都要满足：播放器已经不来要数据了，并且 CDN 现在连得上（断网时换了也白换）。
+    public func needsReload(_ master: URL) async -> Bool {
+        guard master.pathComponents.count > 1 else { return false }
+        let id = master.pathComponents[1]
+        // 正常缓冲时总有请求挂着；被它取消后，最多过 7 秒就会重发。
+        let abandoned: Session? = queue.sync {
+            guard let session = sessions[id], let last = lastRequest[id], Date().timeIntervalSince(last) > 10,
+                  !cache.values.contains(where: { $0.sessionID == id && !$0.sinks.isEmpty }) else { return nil }
+            return session
+        }
+        guard let abandoned else { return false }
+        var request = URLRequest(url: abandoned.video)
+        for (k, v) in abandoned.headers { request.setValue(v, forHTTPHeaderField: k) }
+        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 8
+        // 有回应就算连得上：地址过期回的 403 也要重新装载（会换新地址）。
+        return (try? await urlSession.data(for: request)) != nil
     }
 
     /// 记下播放器要到哪了；跳走以后，原来位置附近没人等的下载就不用留了。

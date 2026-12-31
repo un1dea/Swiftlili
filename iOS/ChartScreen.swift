@@ -132,7 +132,7 @@ struct ChartScreen: View {
             .contextMenu {
                 if case .video(let video) = entry.target {
                     Button { run { try await VideoActions.addToWatchLater(bvid: video.bvid) } } label: { Label("添加到稍后再看", systemImage: "clock") }
-                    Button { run { try await VideoActions.addToFavorites(bvid: video.bvid) } } label: { Label("收藏", systemImage: "star") }
+                    Button { FavoriteSheets.pick(bvid: video.bvid) } label: { Label("收藏到…", systemImage: "star") }
                     Button { Toast.show(VideoActions.copyLink(bvid: video.bvid)) } label: { Label("复制视频链接", systemImage: "link") }
                 }
             }

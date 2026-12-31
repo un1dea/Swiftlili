@@ -16,6 +16,22 @@ final class VideoPageModel: ObservableObject {
     /// 番剧分集的显示标题；普通稿件为 nil。
     var bangumiTitle: String? { season?.playbackTitle(bvid: bvid) }
     private var endObserver: NSObjectProtocol?
+    /// 「接下来播放」的提示（最后 30 秒）；nil = 不显示。规则和 Mac 端一致。
+    @Published private(set) var upNext: UpNextInfo?
+    private var upNextObserver: AnyCancellable?
+    private var upNextCancelled = false
+    /// 一次播放结束只推进一次。
+    private var hasAdvanced = false
+    private var hasReachedEnd = false
+    /// 页面在眼前时才自动跳到下一个。
+    private var isPageVisible = true
+    /// 续播（自动连播、手动点下一个）：不受「自动播放」开关影响。
+    private var forcesPlay = false
+    /// 正在就地换另一个视频：笔记本姿态的版面要留着。
+    @Published private(set) var isSwitching = false
+    private var switchTask: Task<Void, Never>?
+    /// 就地换过视频后，详情回来前的标题等占位。
+    @Published private(set) var switched: Video?
     @Published var detail: VideoDetailPayload?
     @Published var playback: PlaybackState?
     /// 全屏：页面其余内容让位，播放器铺满屏幕。
@@ -54,8 +70,14 @@ final class VideoPageModel: ObservableObject {
     @Published private(set) var likeCount = 0
     @Published private(set) var coinCount = 0
     @Published private(set) var favoriteCount = 0
+    var seasonType: Int? { season?.type }
     @Published private(set) var shareCount = 0
     @Published var isPerformingAction = false
+    /// UP 主一行：粉丝数和关注状态（nil = 还没查到 / 未登录）。
+    @Published private(set) var ownerFollowers: Int?
+    @Published private(set) var ownerFollowing: Bool?
+    @Published private(set) var isUpdatingFollow = false
+    private var ownerMID: Int64?
     private var statusObserver: AnyCancellable?
 
     init(bvid: String, resumeSeconds: Int? = nil, seasonID: Int64? = nil, aspect: Double? = nil) {
@@ -79,6 +101,7 @@ final class VideoPageModel: ObservableObject {
             guard response.code == 0, let data = response.data else {
                 throw APIError.server(code: response.code, message: response.message)
             }
+            try Task.checkCancellation()
             // 历史等入口只给了 bvid：稿件是番剧分集时按番剧打开。
             if seasonID == nil, let episode = data.bangumiEpisodeID,
                let season = try? await APIClient.shared.send(BangumiSeasonEndpoint(episodeID: episode)).result {
@@ -93,6 +116,7 @@ final class VideoPageModel: ObservableObject {
                 episodes = found.episodes
             }
             // 放在番剧判断之后：页面一次成型，评论区不会被重建、请求不会中途取消。
+            guard data.bvid == bvid else { return }
             detail = data
             likeCount = data.stat.like
             coinCount = data.stat.coin
@@ -118,6 +142,31 @@ final class VideoPageModel: ObservableObject {
             isRegionLocked = APIError.isRegionLocked(error)
             errorMessage = error.localizedDescription
         }
+    }
+
+    func loadOwner(signedIn: Bool) async {
+        guard let mid = detail?.owner.mid else { return }
+        if ownerMID != mid { ownerMID = mid; ownerFollowers = nil; ownerFollowing = nil }
+        if !signedIn { ownerFollowing = nil }
+        if let r = try? await APIClient.shared.send(UserStatEndpoint(mid: mid)), r.code == 0, ownerMID == mid {
+            ownerFollowers = r.data?.follower
+        }
+        if signedIn, let r = try? await APIClient.shared.send(UserRelationEndpoint(mid: mid)), r.code == 0, ownerMID == mid {
+            ownerFollowing = r.data?.isFollowing
+        }
+    }
+
+    /// 返回 nil = 成功；否则是错误提示。
+    func setFollowing(_ follow: Bool) async -> String? {
+        guard let mid = ownerMID, !isUpdatingFollow else { return nil }
+        isUpdatingFollow = true
+        defer { isUpdatingFollow = false }
+        let error = await FollowService.set(mid: mid, follow: follow)
+        if error == nil, ownerMID == mid {
+            ownerFollowing = follow
+            ownerFollowers = ownerFollowers.map { max(0, $0 + (follow ? 1 : -1)) }
+        }
+        return error
     }
 
     func retryLoad() async {
@@ -171,7 +220,10 @@ final class VideoPageModel: ObservableObject {
 
     func play(pageIndex index: Int, resumeAt: Double? = nil, keepPlaying: Bool? = nil, rate keepRate: Float? = nil) async {
         guard let detail, detail.pages.indices.contains(index) else { return }
+        // 换过视频后，上一个视频还没走完的取流到这里作废。
+        let requested = bvid
         pageIndex = index
+        upNext = nil; hasReachedEnd = false
         if let notice = detail.chargeNotice { errorMessage = notice; return }
         isPreparing = true; errorMessage = nil
         defer { isPreparing = false }
@@ -228,6 +280,7 @@ final class VideoPageModel: ObservableObject {
                 catch let e as URLError where e.code == .cancelled { throw e }
                 catch { lastError = error }
             }
+            guard requested == bvid else { return }
             guard let master else { throw lastError ?? APIError.server(code: -1, message: "没有可用的播放地址") }
             let wasFullscreen = playback?.isFullscreen ?? isFullscreen
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
@@ -239,11 +292,8 @@ final class VideoPageModel: ObservableObject {
             playback?.pause()
             playback?.tearDown()
             if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
-            if seasonID != nil {
-                // 番剧：一集播完接下一集。
-                endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.playNextEpisode() }
-                }
+            endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handlePlaybackEnded() }
             }
             let next = AVPlayer(playerItem: item)
             let state = PlaybackState(player: next, fallbackDuration: TimeInterval(detail.pages[index].duration),
@@ -260,8 +310,17 @@ final class VideoPageModel: ObservableObject {
                 state?.commands = commands
             }
             state.previewSource = (bvid, cid)
+            upNextObserver = state.$currentTime.sink { [weak self, weak state] time in
+                guard let self, let state else { return }
+                self.updateUpNext(at: time, duration: state.duration)
+            }
             state.fastStart = true          // 点播：快速起播（见 PlaybackState.fastStart）
             state.onFullscreenChange = { [weak self] fullscreen in self?.setFullscreen(fullscreen) }
+            state.watchStream(live: false) { [weak self, weak state] in
+                guard let self, let state, !self.isPreparing else { return }
+                await self.play(pageIndex: self.pageIndex, resumeAt: max(state.currentTime, 0),
+                                keepPlaying: true, rate: state.rate)
+            }
             // 加载中已经横屏全屏、拿到流才知道是竖屏视频：退出来，按竖屏视频的布局放。
             if playback == nil, isFullscreen, isPortraitVideo { setFullscreen(false) }
             else if wasFullscreen || (wantsFullscreen && !isPortraitVideo) { state.isFullscreen = true }
@@ -274,7 +333,9 @@ final class VideoPageModel: ObservableObject {
             danmaku.start(bvid: bvid, cid: cid, duration: TimeInterval(detail.pages[index].duration), player: next)
             state.configureNowPlaying(title: bangumiTitle ?? detail.title, artist: detail.owner.name, artworkURL: URL(string: detail.pic.hasPrefix("//") ? "https:\(detail.pic)" : detail.pic.replacingOccurrences(of: "http://", with: "https://")))
             state.applyInitialRate(keepRate ?? Float(MobileSettings.shared.defaultSpeed))
-            if keepPlaying ?? MobileSettings.shared.autoplay { state.playAfterBuffering(seconds: MobileSettings.shared.bufferSeconds) }
+            let autoplay = forcesPlay || MobileSettings.shared.autoplay
+            forcesPlay = false
+            if keepPlaying ?? autoplay { state.playAfterBuffering(seconds: MobileSettings.shared.bufferSeconds) }
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。
         } catch let error as URLError where error.code == .cancelled {
@@ -300,34 +361,124 @@ final class VideoPageModel: ObservableObject {
 
     var currentEpisodeIndex: Int? { episodes.firstIndex { $0.bvid == bvid } }
 
-    private func playNextEpisode() {
-        guard let i = currentEpisodeIndex, episodes.indices.contains(i + 1) else { return }
-        Task { await switchEpisode(episodes[i + 1]) }
+    // MARK: 接下来播放
+
+    /// 接下来播什么：番剧下一集 / 分 P / 合集的下一个 → 否则（非番剧）第一个相关推荐。
+    private var upNextTarget: (title: String, cover: URL?, play: () -> Void)? {
+        if seasonID != nil {
+            guard let i = currentEpisodeIndex, episodes.indices.contains(i + 1) else { return nil }
+            let episode = episodes[i + 1]
+            let title = episode.showTitle.isEmpty ? "第\(episode.number)话 \(episode.longTitle)" : episode.showTitle
+            return (title, nil, { [weak self] in self?.switchEpisode(episode) })
+        }
+        guard let detail, detail.pages.indices.contains(pageIndex) else { return nil }
+        if let next = PlaybackPlaylist.make(from: detail, currentBVID: bvid)?
+            .next(afterBVID: bvid, cid: detail.pages[pageIndex].cid) {
+            return (next.title, nil, { [weak self] in self?.play(entry: next) })
+        }
+        guard let video = related.first(where: { $0.bvid != bvid }) else { return nil }
+        return (video.title, video.thumbnailURL, { [weak self] in self?.switchVideo(to: video) })
+    }
+
+    /// 最后 30 秒弹出提示；取消后本集不再弹，也不再续播。
+    private func updateUpNext(at time: Double, duration: Double) {
+        guard isPageVisible else { return }
+        let remaining = duration - time
+        // 退出最后 30 秒的区间（拖回去、重新播放）就重新武装。
+        if duration > 60, remaining > 31 { upNextCancelled = false; hasAdvanced = false; hasReachedEnd = false }
+        var info: UpNextInfo?
+        if duration > 60, !upNextCancelled, !hasReachedEnd, !MobileSettings.shared.pauseAfterEnd,
+           SleepTimer.shared.option != .endOfItem, time > 0,
+           remaining > 0, remaining <= 30, let target = upNextTarget {
+            info = UpNextInfo(title: target.title, cover: target.cover, seconds: Int(remaining.rounded(.up)))
+        }
+        if upNext != info { upNext = info }
+    }
+
+    private func handlePlaybackEnded() {
+        hasReachedEnd = true
+        upNext = nil
+        guard !hasAdvanced else { return }
+        hasAdvanced = true
+        // 定时关闭选了「播完本集」：停在这里，用过就关。
+        if SleepTimer.shared.option == .endOfItem { SleepTimer.shared.select(.off); return }
+        guard isPageVisible, !upNextCancelled, !MobileSettings.shared.pauseAfterEnd else { return }
+        // 正在写评论 / 弹幕时不换视频，换了就把写的东西丢了。
+        guard !comments.isWriting, playback?.isComposing != true else { return }
+        upNextTarget?.play()
+    }
+
+    func acceptUpNext() {
+        guard let target = upNextTarget else { return }
+        hasAdvanced = true
+        // 点下去到真正换掉之间旧画面还在走，不压住的话提示会立刻又弹出来。
+        upNextCancelled = true
+        upNext = nil
+        target.play()
+    }
+
+    func cancelUpNext() {
+        upNextCancelled = true
+        upNext = nil
+    }
+
+    /// 队列里的下一项：分 P 在本稿件里换，合集换到另一个稿件。
+    private func play(entry: PlaylistEntry) {
+        if entry.bvid == bvid {
+            guard let index = detail?.pages.firstIndex(where: { $0.cid == entry.cid }) else { return }
+            forcesPlay = true
+            Task { await play(pageIndex: index) }
+        } else {
+            replaceVideo(bvid: entry.bvid, placeholder: Video(id: entry.bvid, title: entry.title, creator: detail?.owner.name ?? "",
+                                                             views: "", published: "", duration: "", thumbnailURL: nil, ownerID: detail?.owner.mid),
+                         keepsSeason: false)
+        }
     }
 
     /// 番剧选集：就地换集（同一个视频页，不再往导航栈里压新页面）。
-    func switchEpisode(_ episode: BangumiEpisode) async {
+    func switchEpisode(_ episode: BangumiEpisode) {
         guard episode.bvid != bvid else { return }
+        replaceVideo(bvid: episode.bvid, placeholder: nil, keepsSeason: true)
+    }
+
+    /// 就地换成另一个视频（自动连播、笔记本姿态下屏的推荐）。
+    func switchVideo(to video: Video) {
+        guard video.bvid != bvid else { return }
+        if let aspect = video.aspect { aspectRatio = Self.clampedAspect(CGFloat(aspect)) }
+        replaceVideo(bvid: video.bvid, placeholder: video, keepsSeason: false)
+    }
+
+    private func replaceVideo(bvid newID: String, placeholder: Video?, keepsSeason: Bool) {
+        switchTask?.cancel()
+        isSwitching = true
+        forcesPlay = true
         reporter?.stop(); reporter = nil
         danmaku.stop()
+        upNextObserver = nil; upNext = nil
         playback?.pause()
         playback?.tearDown()
         playback = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
-        bvid = episode.bvid
+        bvid = newID
+        switched = placeholder
         resumeSeconds = nil
+        if !keepsSeason { seasonID = nil; season = nil; episodes = [] }
         detail = nil
         related = []
         pageIndex = 0
         errorMessage = nil
         comments = MobileCommentsModel()
-        isLiked = false; isFavorited = false
-        await load()
+        isLiked = false; isFavorited = false; userCoinCount = 0
+        switchTask = Task {
+            await load()
+            if !Task.isCancelled { isSwitching = false }
+        }
     }
 
     /// 离开页面（切标签、被盖住）：暂停并记住"刚才在播"，回来时自动接着播。
     func pause() {
         // 进全屏会让下面的页面触发 onDisappear：那不是离开页面，不能暂停。
+        if playback?.isFullscreen != true { isPageVisible = false }
         guard let playback, !playback.isFullscreen else { return }
         reporter?.flush()
         shouldResume = playback.isPlaying
@@ -405,6 +556,8 @@ final class VideoPageModel: ObservableObject {
     func exitLoadingFullscreen() { setAutoFullscreen(false) }
 
     private func setFullscreen(_ fullscreen: Bool) {
+        // 正在写评论时转成了全屏：键盘一起收掉（草稿留着）。
+        if fullscreen { dismissKeyboard() }
         if !DeviceLayout.isSmallPhone || isPortraitVideo {
             // 竖屏视频手动全屏不转屏：没有系统转屏动画，自己做"原位置 → 铺满"的布局动画。
             withAnimation(.easeInOut(duration: 0.35)) { isFullscreen = fullscreen }
@@ -442,6 +595,7 @@ final class VideoPageModel: ObservableObject {
     }
 
     func resume() {
+        isPageVisible = true
         // 从别的视频页返回：按本页视频重新设定是否锁竖屏。
         if UIDevice.current.userInterfaceIdiom == .phone, playback != nil { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
         guard shouldResume else { return }
@@ -450,6 +604,8 @@ final class VideoPageModel: ObservableObject {
     }
 
     func stop() {
+        isPageVisible = false
+        switchTask?.cancel(); upNext = nil
         reporter?.stop(); reporter = nil
         danmaku.stop()
         playback?.pause()
@@ -491,33 +647,10 @@ final class VideoPageModel: ObservableObject {
         if let relation = try? await fetchRelation(aid: aid) { apply(relation) }
     }
 
-    func toggleFavorite(user: AuthenticatedUser) async throws -> Bool {
-        guard let aid = detail?.aid else { throw APIError.invalidResponse }
-        let csrf = try await AuthService.shared.authenticatedCSRFToken()
-        let foldersResponse = try await APIClient.shared.send(FavoriteFoldersEndpoint(mid: user.id, rid: aid))
-        guard foldersResponse.code == 0, let folders = foldersResponse.data?.list else {
-            throw APIError.server(code: foldersResponse.code, message: foldersResponse.message)
-        }
-        let selectedFolderIDs = folders.filter { $0.favState == 1 }.map(\.id)
-        if !selectedFolderIDs.isEmpty {
-            let response = try await APIClient.shared.send(
-                RemoveFromFavoriteFoldersEndpoint(aid: aid, folderIDs: selectedFolderIDs, csrf: csrf)
-            )
-            guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
-            isFavorited = false
-            favoriteCount = max(0, favoriteCount - 1)
-        } else {
-            guard let folder = folders.first else {
-                throw APIError.server(code: -1, message: "没有可用的收藏夹")
-            }
-            let response = try await APIClient.shared.send(
-                AddToFavoriteEndpoint(aid: aid, folderID: folder.id, csrf: csrf)
-            )
-            guard response.code == 0 else { throw APIError.server(code: response.code, message: response.message) }
-            isFavorited = true
-            favoriteCount += 1
-        }
-        return isFavorited
+    /// 「收藏到」提交成功后：按钮状态和数量跟着改。
+    func favoritesChanged(was: Bool, now: Bool) {
+        isFavorited = now
+        if was != now { favoriteCount = max(0, favoriteCount + (now ? 1 : -1)) }
     }
 
     /// 一键三连：只补齐未完成的（点赞 + 投币 2 枚/不足退 1 枚 + 收藏），三步互相独立。
@@ -566,7 +699,9 @@ final class VideoPageModel: ObservableObject {
 
         if relation?.favorite != true {
             do {
-                _ = try await toggleFavorite(user: user)
+                try await FavoriteService.addToDefaultFolder(aid: aid, mid: user.id)
+                isFavorited = true
+                favoriteCount += 1
                 favorited = true
             } catch {
                 errors.append("收藏失败：\(error.localizedDescription)")
@@ -625,6 +760,8 @@ struct VideoScreen: View {
     /// Duo 笔记本姿态时铰链占的区域。
     @State private var fold: CGRect?
     private var laptopFold: CGRect? { model.isAudioOnly ? nil : fold }
+    /// 详情回来前的占位：就地换过视频就用换到的那个。
+    private var shownVideo: Video { model.switched ?? video }
 
     init(video: Video) {
         self.video = video
@@ -787,15 +924,21 @@ struct VideoScreen: View {
         .persistentSystemOverlays(model.isFullscreen ? .hidden : .automatic)
         .background(LaptopFoldReader(fold: $fold))
         .overlay {
-            if let laptopFold, let playback = model.playback {
-                LaptopStage(playback: playback, danmaku: model.danmaku, fold: laptopFold,
-                            title: model.detail?.title ?? "", qualityMenu: qualityMenu) { model.stop(); dismiss() }
+            if let laptopFold, model.playback != nil || model.isSwitching {
+                LaptopStage(playback: model.playback, danmaku: model.danmaku, fold: laptopFold,
+                            title: model.bangumiTitle ?? model.detail?.title ?? shownVideo.title,
+                            subtitle: model.detail.map { "\($0.owner.name) · \(Formatters.count($0.stat.view))播放" } ?? shownVideo.creator,
+                            qualityMenu: qualityMenu,
+                            upNext: AnyView(UpNextOverlay(model: model, sharesScreenWithControls: false)),
+                            shelf: laptopShelf,
+                            errorMessage: model.errorMessage) { model.stop(); dismiss() }
                     .background { LightStatusBar() }
             }
         }
         .sideControls($sideBar, isFullscreen: model.isFullscreen, isFolded: laptopFold != nil, playback: model.playback,
                       canFullscreen: !model.isAudioOnly) { model.stop(); dismiss() }
         .task { await model.load() }
+        .task(id: "\(model.detail?.owner.mid ?? 0)-\(session.user?.id ?? 0)") { await model.loadOwner(signedIn: session.user != nil) }
         #if DEBUG
         .onAppear {
             // 调试：`-debugSwipeTab` —— 8 秒后用与滑动手势相同的入口切到评论，再 4 秒后切回。
@@ -815,6 +958,16 @@ struct VideoScreen: View {
         .onSectionChange { if $0 { model.resume() } else { model.pause() } }
     }
 
+    /// 笔记本姿态下屏底部：番剧放选集，其它放相关推荐。
+    private var laptopShelf: AnyView {
+        if model.seasonID != nil {
+            return AnyView(EpisodeStrip(items: episodeItems, currentID: currentEpisodeID,
+                                        onShowAll: { showsAllEpisodes = true }, onSelect: selectEpisode)
+                .padding(.horizontal, 16))
+        }
+        return AnyView(LaptopRelated(videos: model.related, isLoading: model.related.isEmpty && !model.relatedFailed) { model.switchVideo(to: $0) })
+    }
+
     private var infoBlock: some View {
         VStack(alignment: .leading, spacing: Self.infoSpacing) {
             titleBlock
@@ -823,7 +976,7 @@ struct VideoScreen: View {
     }
 
     private var detailBlock: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Self.infoSpacing) {
             authorBlock
             if !failedToOpen { actionBar }
             let items = episodeItems
@@ -839,6 +992,7 @@ struct VideoScreen: View {
         URL(string: "https://www.bilibili.com/video/\(model.bvid)")!
     }
 
+    /// 四个等宽的格子，数字只占一行、放不下就缩小：不会换行，也挤不到旁边。长按点赞是一键三连。
     private var actionBar: some View {
         HStack(spacing: 0) {
             LikeTripleButton(
@@ -859,13 +1013,13 @@ struct VideoScreen: View {
                     }
                 }
             )
-            .frame(maxWidth: .infinity)
 
             actionItem(
                 asset: model.userCoinCount > 0 ? "IconActionCoinFill" : "IconActionCoin",
                 ring: tripleProgress,
                 ringDone: tripleDone,
                 label: model.coinCount > 0 ? Formatters.count(model.coinCount) : "投币",
+                name: "投币",
                 active: model.userCoinCount > 0
             ) {
                 guard session.user != nil else {
@@ -880,69 +1034,42 @@ struct VideoScreen: View {
                 ring: tripleProgress,
                 ringDone: tripleDone,
                 label: model.favoriteCount > 0 ? Formatters.count(model.favoriteCount) : "收藏",
+                name: "收藏",
                 active: model.isFavorited
             ) {
-                performAction { user in
-                    let favorited = try await model.toggleFavorite(user: user)
-                    return favorited ? "已添加到收藏" : "已取消收藏"
+                guard session.user != nil else {
+                    showToast("请先登录后再收藏")
+                    return
+                }
+                FavoriteSheets.pick(bvid: model.bvid, aid: model.detail?.aid) { was, now in
+                    model.favoritesChanged(was: was, now: now)
                 }
             }
 
             ShareLink(
                 item: shareURL,
-                subject: Text(model.bangumiTitle ?? model.detail?.title ?? video.title),
-                message: Text(model.bangumiTitle ?? model.detail?.title ?? video.title)
+                subject: Text(model.bangumiTitle ?? model.detail?.title ?? shownVideo.title),
+                message: Text(model.bangumiTitle ?? model.detail?.title ?? shownVideo.title)
             ) {
-                VStack(spacing: 2) {
-                    ActionIcon(name: "IconActionShare")
-                    Text(model.shareCount > 0 ? Formatters.count(model.shareCount) : "转发")
-                        .font(.caption2.monospacedDigit())
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
+                ActionLabel(asset: "IconActionShare", text: model.shareCount > 0 ? Formatters.count(model.shareCount) : "转发")
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-
-            actionItem(
-                icon: (model.isLiked && model.userCoinCount > 0 && model.isFavorited) ? "sparkles" : "sparkles",
-                label: "三连",
-                active: model.isLiked && model.userCoinCount > 0 && model.isFavorited
-            ) {
-                performAction { user in
-                    try await model.tripleAction(user: user)
-                }
-            }
+            .accessibilityLabel("转发")
         }
-        .padding(.vertical, 4)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .disabled(model.detail == nil)
     }
 
-    private func actionItem(icon: String = "", asset: String? = nil, ring: CGFloat = 0, ringDone: Bool = false, label: String, active: Bool,
+    private func actionItem(asset: String, ring: CGFloat, ringDone: Bool, label: String, name: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Group {
-                    if let asset {
-                        ActionIcon(name: asset)
-                    } else {
-                        Image(systemName: icon).font(.system(size: 19, weight: .medium))
-                    }
-                }
-                // 图标区和圆环一样高：圆环不会压到下面的数字。
-                .frame(height: TripleRing.size)
-                .overlay { TripleRing(progress: ring, done: ringDone) }
-                Text(label)
-                    .font(.caption2.monospacedDigit())
-                    .lineLimit(1)
-            }
-            .foregroundStyle(active ? Color("AccentColor") : .secondary)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+            ActionLabel(asset: asset, text: label, ring: ring, ringDone: ringDone)
+                .foregroundStyle(active ? Color("AccentColor") : .secondary)
         }
         .buttonStyle(.plain)
         .disabled(model.isPerformingAction)
+        .accessibilityLabel("\(name)，\(label)")
     }
 
     private func performAction(_ work: @escaping (AuthenticatedUser) async throws -> String) {
@@ -1111,6 +1238,7 @@ struct VideoScreen: View {
                            qualityMenu: qualityMenu, isAudioOnly: model.isAudioOnly, audioTopInset: model.isAudioOnly && !model.isFullscreen ? safeTop : 0,
                            coverURL: model.detail.flatMap { URL(string: $0.pic.hasPrefix("//") ? "https:\($0.pic)" : $0.pic.replacingOccurrences(of: "http://", with: "https://")) },
                            onToggleAudio: { Task { await model.setAudioOnly(!model.isAudioOnly) } })
+                UpNextOverlay(model: model)
             }
             // 播放器一旦存在，加载 / 缓冲就由播放器自己的控制层表现（占用播放按钮的位置），这里不再叠第二个指示。
             if model.playback == nil, model.errorMessage == nil {
@@ -1141,17 +1269,23 @@ struct VideoScreen: View {
         return PlayerStatusView(kind: .message(symbol: "exclamationmark.circle", text: message, action: retry))
     }
 
-    /// 标题和简介。单独成段：吸顶页头里简介展开时，下面的内容由 UIKit 整块推开（见 `StickyPagedTabs`）。
+    /// 标题、数据和简介。单独成段：吸顶页头里简介展开时，下面的内容由 UIKit 整块推开（见 `StickyPagedTabs`）。
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: Self.infoSpacing) {
-            let title = model.bangumiTitle ?? model.detail?.title ?? video.title
+        VStack(alignment: .leading, spacing: 4) {
+            let title = model.bangumiTitle ?? model.detail?.title ?? shownVideo.title
             if title.isEmpty, isPending { SkeletonLine(.title3, width: 260).skeleton() }
-            else { Text(title).font(.title3.weight(.semibold)) }
-            // 简介：标题下面只占一行，放不下才出现折叠箭头；没有简介就不显示。
-            if let desc = model.detail?.desc.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty, desc != "-" {
-                ExpandableText(text: desc)
+            else { PageTitle(title) }
+            if let detail = model.detail {
+                let desc = detail.desc.trimmingCharacters(in: .whitespacesAndNewlines)
+                VideoSummary(meta: [
+                    "\(Formatters.count(detail.stat.view))播放", "\(Formatters.count(detail.stat.danmaku))弹幕",
+                    Formatters.relativeDate(detail.pubdate)
+                ].filter { !$0.isEmpty }.joined(separator: " · "), desc: desc == "-" ? "" : desc)
+                .id(detail.bvid)
             } else if isPending {
-                SkeletonLine(ExpandableText.font, width: 230).skeleton()
+                SkeletonLine(VideoSummary.font, width: 230).skeleton()
+            } else {
+                Text(shownVideo.statsLine).font(VideoSummary.font).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
@@ -1160,28 +1294,71 @@ struct VideoScreen: View {
     /// 详情还没到（也没失败）：标题、简介、UP 主没有现成文字的地方用骨架占位。
     private var isPending: Bool { model.detail == nil && !failedToOpen }
 
+    /// 头像、名字、粉丝数和关注按钮。按钮按自己的宽度，名字放不下就截断。
     private var authorBlock: some View {
-        VStack(alignment: .leading, spacing: Self.infoSpacing) {
-            HStack(spacing: 8) {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
                 if let face = model.detail.flatMap({ URL(string: $0.owner.face.replacingOccurrences(of: "http://", with: "https://")) }) {
                     CachedImage(url: face, placeholder: Color.secondary.opacity(0.2))
-                        .frame(width: 28, height: 28).clipShape(Circle())
+                        .frame(width: 36, height: 36).clipShape(Circle())
                 } else if isPending {
-                    SkeletonCircle(size: 28).skeleton()
+                    SkeletonCircle(size: 36).skeleton()
                 }
-                let name = model.detail?.owner.name ?? video.creator
-                if name.isEmpty, isPending { SkeletonLine(.subheadline, width: 90).skeleton() }
-                else { Text(name).font(.subheadline) }
+                let name = model.detail?.owner.name ?? shownVideo.creator
+                VStack(alignment: .leading, spacing: 1) {
+                    if name.isEmpty, isPending { SkeletonLine(.subheadline, width: 90).skeleton() }
+                    else { Text(name).font(.subheadline.weight(.semibold)).lineLimit(1) }
+                    Text(model.ownerFollowers.map { "\(Formatters.count($0))粉丝" } ?? " ")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
-            .opensUserPage(model.detail?.owner.mid ?? video.ownerID)
-            if let stat = model.detail?.stat {
-                Text("\(Formatters.count(stat.view))播放 · \(Formatters.count(stat.danmaku))弹幕 · \(Formatters.count(stat.reply))评论")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if isPending {
-                SkeletonLine(.caption, width: 190).skeleton()
+            .opensUserPage(model.detail?.owner.mid ?? shownVideo.ownerID)
+            Spacer(minLength: 8)
+            // 番剧：这个位置放追番，投稿账号是官方号。
+            if let seasonID = model.seasonID, let seasonType = model.seasonType {
+                BangumiFollowButton(seasonID: seasonID, seasonType: seasonType, onMessage: showToast) { title, followed in
+                    followPill(title, filled: !followed)
+                }
             } else {
-                Text(video.statsLine).font(.caption).foregroundStyle(.secondary)
+                followButton
             }
+        }
+        .frame(minHeight: 40)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var followButton: some View {
+        if let owner = model.detail?.owner.mid, session.user?.id != owner {
+            if session.user == nil {
+                Button { showToast("请先登录后再关注") } label: { followPill("关注", filled: true) }
+                    .buttonStyle(.plain)
+            } else if model.ownerFollowing == true {
+                Menu {
+                    Button("取消关注", role: .destructive) { follow(false) }
+                } label: { followPill("已关注", filled: false) }
+                .disabled(model.isUpdatingFollow)
+            } else if model.ownerFollowing == false {
+                Button { follow(true) } label: { followPill("关注", filled: true) }
+                    .buttonStyle(.plain)
+                    .disabled(model.isUpdatingFollow)
+            }
+        }
+    }
+
+    private func followPill(_ title: String, filled: Bool) -> some View {
+        Text(title).font(.footnote.weight(.semibold)).lineLimit(1)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(.horizontal, 16).frame(minWidth: 68, minHeight: 32)
+            .foregroundStyle(filled ? Color.white : Color.secondary)
+            .background(filled ? Color("AccentColor") : Color.secondary.opacity(0.14), in: Capsule())
+            .fixedSize()
+            .frame(minHeight: 40).contentShape(Rectangle())
+    }
+
+    private func follow(_ follow: Bool) {
+        Task {
+            if let error = await model.setFollowing(follow) { showToast(error) }
+            else { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         }
     }
 
@@ -1201,7 +1378,7 @@ struct VideoScreen: View {
     private func selectEpisode(_ item: EpisodeItem) {
         guard item.id != currentEpisodeID else { return }
         if let episode = model.episodes.first(where: { $0.id == item.id }) {
-            Task { await model.switchEpisode(episode) }
+            model.switchEpisode(episode)
         } else if let index = model.detail?.pages.firstIndex(where: { Int64($0.page) == item.id }) {
             Task { await model.play(pageIndex: index) }
         }
@@ -1212,7 +1389,7 @@ struct VideoScreen: View {
 /// 弹幕控制（与 Mac 端同一套图标和顺序）：开关 · 设置 · 发送。关掉弹幕时只剩开关。
 struct DanmakuControls: View {
     @ObservedObject var danmaku: DanmakuSession
-    /// nil = 这里不能发（直播间）。
+    /// nil = 这里不能发。
     var onCompose: (() -> Void)?
 
     var body: some View {
@@ -1616,92 +1793,81 @@ extension EnvironmentValues {
     }
 }
 
-/// 简介：平时只占一行，放不下才有折叠箭头；点按展开 / 收起。
-struct ExpandableText: View {
-    let text: String
+/// 标题下的一行数据，有简介时行尾是「展开」，点开在下面显示整段简介。
+struct VideoSummary: View {
+    let meta: String
+    let desc: String
     @State private var expanded = false
     /// 文字的淡入淡出单独一个状态：外层负责裁切时，高度要立刻到位，只有透明度和箭头走动画。
     @State private var showsFull = false
     @Environment(\.revealsByClipping) private var revealsByClipping
-    @State private var fullHeight: CGFloat = 0
-    @State private var oneLineHeight: CGFloat = 0
+    @State private var rowHeight: CGFloat = 18
+    @State private var descHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let font: Font = .footnote
     /// 与 `StickyPagedTabsController` 的推开动画同时长、同曲线。
     static let duration = 0.28
 
-    /// 一行放不下 = 需要折叠。用一份不限行数 / 一份限一行的隐藏文本比高度（`Text` 不直接告诉你是否被截断）。
-    private var isTruncated: Bool { fullHeight > oneLineHeight + 1 }
-
     var body: some View {
-        Button {
-            toggle()
-        } label: {
-            HStack(alignment: .top, spacing: 6) {
-                content.frame(maxWidth: .infinity, alignment: .leading)
-                if isTruncated {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(showsFull ? 180 : 0))
-                        .frame(width: 22, height: 18)
+        if desc.isEmpty {
+            row
+        } else {
+            Button(action: toggle) {
+                VStack(alignment: .leading, spacing: 0) {
+                    row.background(height($rowHeight))
+                    // 整段一直按完整高度排好，只改露出多少。
+                    Text(desc).font(Self.font).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        .padding(.top, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(height($descHeight))
+                        .opacity(showsFull ? 1 : 0)
                 }
+                .modifier(revealsByClipping ? AnyReveal.fixed(shown) : .animated(shown))
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(meta)，\(expanded ? "收起简介" : "展开简介")")
+            .accessibilityValue(expanded ? desc : "")
         }
-        .buttonStyle(.plain)
-        .background(measure)
-        .accessibilityLabel(expanded ? "收起简介" : "展开简介")
-        .accessibilityValue(text)
-        .accessibilityHint(isTruncated ? "双击切换" : "")
+    }
+
+    private var shown: CGFloat { expanded ? rowHeight + descHeight : rowHeight }
+
+    private var row: some View {
+        HStack(spacing: 8) {
+            Text(meta).font(Self.font).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+            if !desc.isEmpty {
+                HStack(spacing: 2) {
+                    Text(expanded ? "收起" : "展开").font(Self.font)
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(showsFull ? 180 : 0))
+                }
+                .foregroundStyle(.primary)
+                .fixedSize()
+            }
+            Spacer(minLength: 0)
+        }
+        // 一行里放得下为止；下面的简介正文照常随系统字号放大。
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        // 收起时外层按一行的高度裁切：不固定高度的话，系统会缩小字号去迁就它。
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func height(_ value: Binding<CGFloat>) -> some View {
+        GeometryReader { geo in
+            Color.clear
+                .onAppear { value.wrappedValue = geo.size.height }
+                .onChange(of: geo.size.height) { value.wrappedValue = $0 }
+        }
     }
 
     private func toggle() {
-        guard isTruncated else { return }
         let open = !expanded
         let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: Self.duration)
         if revealsByClipping { expanded = open }
         withAnimation(animation) { expanded = open; showsFull = open }
-    }
-
-    /// 整段文字一直按完整高度排好，只改露出多少；第一行与带省略号的单行版本交叉淡化。
-    @ViewBuilder private var content: some View {
-        if isTruncated {
-            let height = expanded ? fullHeight : oneLineHeight
-            ZStack(alignment: .topLeading) {
-                line.fixedSize(horizontal: false, vertical: true).opacity(showsFull ? 1 : 0)
-                line.lineLimit(1).opacity(showsFull ? 0 : 1)
-            }
-            .modifier(revealsByClipping ? AnyReveal.fixed(height) : .animated(height))
-        } else {
-            line.lineLimit(1)
-        }
-    }
-
-    private var line: some View {
-        Text(text).font(Self.font).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-    }
-
-    /// 测量用（不可见）：整段高度 vs 一行高度，宽度和正文一致（扣掉箭头位置）。
-    private var measure: some View {
-        ZStack {
-            Text(text).font(Self.font).fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [0: $0.size.height]) })
-            Text(text).font(Self.font).lineLimit(1)
-                .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: [1: $0.size.height]) })
-        }
-        .padding(.trailing, 28)
-        .hidden()
-        .onPreferenceChange(HeightKey.self) { values in
-            fullHeight = values[0] ?? 0
-            oneLineHeight = values[1] ?? 0
-        }
-    }
-
-    private struct HeightKey: PreferenceKey {
-        static let defaultValue: [Int: CGFloat] = [:]
-        static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) { value.merge(nextValue()) { $1 } }
     }
 }
 
@@ -1734,14 +1900,25 @@ private struct TripleRing: View {
     }
 }
 
-/// 互动栏图标，与 Mac 端同一套（24 格、2 线宽）；占的高度和圆环一样，圆环不会压到下面的数字。
-private struct ActionIcon: View {
-    let name: String
+/// 互动栏的一格：图标（与 Mac 端同一套，24 格、2 线宽）+ 数字。图标框和圆环一样大，圆环不会压到数字。
+private struct ActionLabel: View {
+    let asset: String
+    let text: String
+    var ring: CGFloat = 0
+    var ringDone = false
+    var burst = 0
 
     var body: some View {
-        Image(name).renderingMode(.template).resizable().scaledToFit()
-            .frame(width: 23, height: 23)
-            .frame(height: TripleRing.size)
+        HStack(spacing: 0) {
+            Image(asset).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 23, height: 23)
+                .frame(width: TripleRing.size, height: TripleRing.size)
+                .overlay { TripleRing(progress: ring, done: ringDone) }
+                .overlay { if burst > 0 { ConfettiBurst().id(burst) } }
+            Text(text).font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 
@@ -1798,16 +1975,8 @@ private struct LikeTripleButton: View {
     @State private var burst = 0
 
     var body: some View {
-        VStack(spacing: 2) {
-            ActionIcon(name: isLiked ? "IconActionLikeFill" : "IconActionLike")
-                .overlay { TripleRing(progress: progress, done: done) }
-                .overlay {
-                    if burst > 0 { ConfettiBurst().id(burst) }
-                }
-            Text(countText)
-                .font(.caption2.monospacedDigit())
-                .lineLimit(1)
-        }
+        ActionLabel(asset: isLiked ? "IconActionLikeFill" : "IconActionLike", text: countText,
+                    ring: progress, ringDone: done, burst: burst)
         .foregroundStyle(isLiked ? Color("AccentColor") : .secondary)
         .opacity(isDisabled ? 0.5 : 1)
         .overlay {
@@ -1992,7 +2161,7 @@ private struct AmbientGlow: View {
                                                  .init(color: .black.opacity(0.45), location: 0.35),
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
-                    .opacity(showsSpill ? (scheme == .dark ? 0.55 : 0.32) : 0)
+                    .opacity(showsSpill ? (scheme == .dark ? 0.38 : 0.22) : 0)
                     .animation(.easeInOut(duration: 0.25), value: showsSpill)
                     .offset(y: top + playerHeight)
             }

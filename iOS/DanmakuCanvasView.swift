@@ -206,7 +206,7 @@ final class DanmakuCanvasView: UIView {
         else if DanmakuMode.isScroll(m.mode) { kind = .scroll }
         else { return }
 
-        let own = DanmakuMarks.isOwn(m, cid: cid)
+        let own = m.isOwn || DanmakuMarks.isOwn(m, cid: cid)
         if own, items.contains(where: { $0.message.id == m.id }) { return }
         let image = self.image(for: m, own: own)
         let size = image.size
@@ -226,6 +226,15 @@ final class DanmakuCanvasView: UIView {
         layer.bounds = CGRect(origin: .zero, size: size)
         layer.anchorPoint = .zero
         self.layer.addSublayer(layer)
+        // 表情图还没下载到：位置先空着，到了换一张同样大小的图。
+        let missing = m.emotes.values.filter { m.text.contains("[") && DanmakuEmotes.image($0) == nil }
+        if !missing.isEmpty {
+            Task { [weak self, weak layer] in
+                await DanmakuEmotes.load(Array(missing))
+                guard let self, let layer, layer.superlayer != nil else { return }
+                layer.contents = self.image(for: m, own: own).cgImage
+            }
+        }
         items.append(Item(message: m, own: own, layer: layer, kind: kind, start: time, width: size.width, track: track, duration: duration))
     }
 
@@ -361,7 +370,7 @@ final class DanmakuCanvasView: UIView {
     private var bubbleToken = 0
 
     private func image(for m: DanmakuMessage, own: Bool) -> UIImage {
-        Self.render(m.text, color: m.color, fontSize: fontSize, lineHeight: lineHeight,
+        Self.render(m.text, emotes: m.emotes, color: m.color, fontSize: fontSize, lineHeight: lineHeight,
                     hot: m.isHighLiked, liked: DanmakuMarks.isLiked(m.id), own: own)
     }
 
@@ -506,17 +515,27 @@ final class DanmakuCanvasView: UIView {
 
     // MARK: 渲染（描边文字位图，按 文字+颜色+字号 缓存）
 
-    private static func render(_ text: String, color: UInt32, fontSize: CGFloat, lineHeight: CGFloat,
+    private static func render(_ text: String, emotes: [String: URL], color: UInt32, fontSize: CGFloat, lineHeight: CGFloat,
                                hot: Bool, liked: Bool, own: Bool) -> UIImage {
         let scale = UIScreen.main.scale
-        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))|\(hot)|\(liked)|\(own)" as NSString
+        let runs = DanmakuRun.split(text, emotes: emotes)
+        let urls = runs.compactMap { if case .emote(let url) = $0 { return url } else { return nil } }
+        let loaded = urls.filter { DanmakuEmotes.image($0) != nil }.count
+        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))|\(hot)|\(liked)|\(own)|\(urls.count).\(loaded)" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
         let fill = UIColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                            blue: CGFloat(color & 255) / 255, alpha: 1)
         let outline: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: UIColor.black.withAlphaComponent(0.85), .strokeWidth: 5]
         let body: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fill]
-        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        var textSize = (text as NSString).size(withAttributes: [.font: font])
+        let side = floor(textSize.height)
+        // 有表情时按段量宽度；表情占一个和文字等高的方格。
+        let widths: [CGFloat] = runs.map {
+            if case .text(let piece) = $0 { return ceil((piece as NSString).size(withAttributes: [.font: font]).width) }
+            return side + 2
+        }
+        if !urls.isEmpty { textSize.width = widths.reduce(0, +) }
         // 高赞弹幕：文字前加一个带描边的火焰图标（点赞手势容易被看成“我赞过”）。
         let thumb = hot ? UIImage(systemName: "flame.fill",
                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)) : nil
@@ -551,8 +570,19 @@ final class DanmakuCanvasView: UIView {
                     .draw(at: CGPoint(x: 2 + pad + lead + ceil(textSize.width) + 5, y: (lineHeight - mine.size.height) / 2))
             }
             let origin = CGPoint(x: 2 + pad + lead, y: (lineHeight - textSize.height) / 2)
-            (text as NSString).draw(at: origin, withAttributes: outline)
-            (text as NSString).draw(at: origin, withAttributes: body)
+            var x = origin.x
+            for (run, width) in zip(runs, widths) {
+                switch run {
+                case .text(let piece):
+                    (piece as NSString).draw(at: CGPoint(x: x, y: origin.y), withAttributes: outline)
+                    (piece as NSString).draw(at: CGPoint(x: x, y: origin.y), withAttributes: body)
+                case .emote(let url):
+                    if let image = DanmakuEmotes.image(url) {
+                        UIImage(cgImage: image).draw(in: CGRect(x: x + 1, y: (lineHeight - side) / 2, width: side, height: side))
+                    }
+                }
+                x += width
+            }
         }
         imageCache.setObject(image, forKey: key)
         return image

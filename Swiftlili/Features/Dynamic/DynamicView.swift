@@ -13,7 +13,7 @@ struct DynamicView: View {
     @State private var repostTarget: DynamicItem?
     @ObservedObject private var reposts = DynamicReposts.shared
 
-    private let columnWidth: CGFloat = 680
+    private let columnWidth: CGFloat = 640
 
     var body: some View {
         Group {

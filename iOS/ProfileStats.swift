@@ -51,9 +51,10 @@ struct MyDynamicsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openVideo) private var openVideo
     @Environment(\.openUser) private var openUser
+    @Environment(\.openArticle) private var openArticle
 
     var body: some View {
-        // 不用系统导航栏：`DynamicScreen` 会把它隐藏掉，「完成」就跟着没了。
+        // 弹层里没有导航栈，「完成」自己画。
         VStack(spacing: 0) {
             ZStack {
                 Text("我的动态").font(.headline)
@@ -71,6 +72,9 @@ struct MyDynamicsScreen: View {
                 }
                 .environment(\.openUser) { id in
                     Task { @MainActor in await leave(); openUser(id) }
+                }
+                .environment(\.openArticle) { ref in
+                    Task { @MainActor in await leave(); openArticle(ref) }
                 }
                 .clipped()
         }

@@ -1551,6 +1551,7 @@ struct BangumiDetailScreen: View {
                 Text(categories(s)).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
             }
             playButton(s).padding(.top, 2)
+            followButton(s)
             VStack(alignment: .leading, spacing: 12) {
                 synopsis(s)
                 specs(s)
@@ -1590,7 +1591,10 @@ struct BangumiDetailScreen: View {
                 Text(s.title).font(.largeTitle.weight(.heavy)).lineLimit(2).minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)
                 Text(categories(s)).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                playButton(s)
+                HStack(spacing: 12) {
+                    playButton(s)
+                    followButton(s)
+                }
                 synopsis(s)
                 specs(s)
             }
@@ -1622,6 +1626,16 @@ struct BangumiDetailScreen: View {
     private func categories(_ s: BangumiSeason) -> String {
         let kind = [2: "电影", 3: "纪录片", 4: "国创", 5: "电视剧"][s.type] ?? "番剧"
         return ([kind] + s.styles.prefix(2)).joined(separator: " · ")
+    }
+
+    private func followButton(_ s: BangumiSeason) -> some View {
+        BangumiFollowButton(seasonID: s.seasonID, seasonType: s.type) { title, followed in
+            Label(title, systemImage: followed ? "checkmark" : "plus")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                .padding(.horizontal, 22).frame(minHeight: 40)
+                .background(.white.opacity(0.16), in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
     }
 
     @ViewBuilder private func playButton(_ s: BangumiSeason) -> some View {

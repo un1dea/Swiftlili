@@ -48,7 +48,7 @@ struct LibraryView: View {
                 await model.silentRefresh(user: appState.user)
             }
         }
-        .onChange(of: appState.refreshTick) { _ in Task { await model.load(user: appState.user) } }
+        .onChange(of: appState.refreshTick) { _ in Task { await model.refresh(user: appState.user) } }
         .onChange(of: model.historyFilter) { _ in Task { await model.load(user: appState.user) } }
         .onChange(of: model.selectedFolderID) { _ in Task { await model.load(user: appState.user) } }
     }

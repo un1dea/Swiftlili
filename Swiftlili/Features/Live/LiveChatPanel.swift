@@ -26,6 +26,8 @@ struct LiveChatCard: View {
             statusLine
             Divider().opacity(0.5)
             messageList
+            Divider().opacity(0.5)
+            LiveChatComposer(chat: chat)
         }
     }
 
@@ -55,9 +57,10 @@ struct LiveChatCard: View {
     private var messageList: some View {
         RowList<LiveChatRowView>(
             items: chat.items.map { item in
-                var icon: URL?
-                if case .gift(let gift) = item.kind { icon = chat.giftIcons[gift.giftID] }
-                return LiveChatRow(item: item, giftIcon: icon)
+                var icon: URL?, wealth: URL?
+                if case .gift(let gift) = item.kind { icon = gift.imageURL ?? chat.giftIcons[gift.giftID] }
+                if case .danmaku(let m) = item.kind { wealth = chat.wealthIcons[m.wealthLevel] }
+                return LiveChatRow(item: item, giftIcon: icon, wealthIcon: wealth)
             },
             horizontalPadding: 12,
             header: AnyView(Color.clear.frame(height: 10)),
@@ -105,6 +108,108 @@ struct LiveChatCard: View {
             guard let lastID else { return }
             if isReading { unread += chat.items.reversed().prefix { $0.id > seenID }.count }
             seenID = lastID
+        }
+    }
+}
+
+/// 消息列表下面的发送框。发出去的弹幕由消息连接推回来，出现在列表和画面上。
+private struct LiveChatComposer: View {
+    @ObservedObject var chat: LiveChatModel
+    @EnvironmentObject private var appState: AppState
+    @StateObject private var draft = ComposerModel()
+    @StateObject private var editor = ComposerEditorController()
+    @State private var showsEmotes = false
+    @State private var isSending = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if appState.user == nil {
+                Button("登录后发弹幕") { appState.isShowingLogin = true }
+                    .buttonStyle(.pill)
+                    .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 8) {
+                    field
+                    Button("发送", action: send)
+                        .buttonStyle(.pillProminent)
+                        .disabled(!canSend)
+                }
+                if let error {
+                    Text(error).font(.system(size: 11.5)).foregroundStyle(.red)
+                } else if draft.text.count > chat.danmakuLimit {
+                    Text("\(draft.text.count)/\(chat.danmakuLimit)").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.red)
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .onChange(of: draft.text) { _ in error = nil }
+        .onChange(of: showsEmotes) { editor.isPicking = $0 }
+    }
+
+    /// 外形同 `AppTextField`，右端是表情。
+    private var field: some View {
+        HStack(spacing: 0) {
+            ComposerTextEditor(text: $draft.text, model: draft, controller: editor, placeholder: "发个弹幕…",
+                               label: "弹幕", isEditable: chat.canSend, onSubmit: send)
+            Button { showsEmotes.toggle() } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 30, height: AppTextField.height)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).pointerCursor()
+            .disabled(!chat.canSend)
+            .help("表情").accessibilityLabel("表情")
+            .popover(isPresented: $showsEmotes, arrowEdge: .top) {
+                EmotePicker(loader: { try await chat.emoticonPackages() }, choose: pick).glassPopover()
+            }
+        }
+        .frame(height: AppTextField.height)
+        .background(Color.glassFill, in: ControlShape())
+        .overlay(ControlShape().strokeBorder(Color.glassHighlight, lineWidth: 1.5).opacity(editor.isFocused ? 1 : 0))
+        .clipShape(ControlShape())
+    }
+
+    /// 小黄脸插进输入框；大表情点了就发。
+    private func pick(_ emote: EmotePackage.Emote, isImage: Bool) {
+        if let lock = emote.lock {
+            showsEmotes = false
+            error = "这个表情\(lock)"
+        } else if let unique = emote.unique {
+            showsEmotes = false
+            perform { try await chat.sendEmoticon(unique) }
+        } else {
+            draft.noteEmote(emote.text, url: emote.url)
+            editor.insertEmote(emote.text, url: emote.url)
+        }
+    }
+
+    private var message: String {
+        draft.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    private var canSend: Bool {
+        chat.canSend && !isSending && !message.isEmpty && message.count <= chat.danmakuLimit
+    }
+
+    private func send() {
+        guard canSend else { return }
+        let text = message, sent = draft.text
+        perform {
+            try await chat.send(text)
+            if draft.text == sent { draft.text = "" }
+        }
+    }
+
+    private func perform(_ action: @escaping () async throws -> Void) {
+        guard !isSending else { return }
+        isSending = true
+        error = nil
+        Task {
+            do { try await action() } catch { self.error = error.localizedDescription }
+            isSending = false
         }
     }
 }

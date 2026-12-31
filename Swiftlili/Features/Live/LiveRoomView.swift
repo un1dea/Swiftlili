@@ -138,20 +138,11 @@ struct LiveRoomView: View {
             anchorRow(info)
                 .padding(.top, 18)
 
-            if !info.description.isEmpty {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("直播间简介")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                    Text(plainText(info.description))
-                        .font(.system(size: 14))
-                        .foregroundStyle(AppTheme.secondaryText)
-                        .lineSpacing(5)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.top, 18)
+            // 和视频页的简介是同一个组件：不套框，两行，「更多」展开。
+            if let description = VideoDescription(plainText(info.description)) {
+                description
+                    .id(info.roomID)
+                    .padding(.top, 16)
             }
         }
     }
@@ -210,11 +201,15 @@ struct LiveRoomView: View {
         return "开播于 \(info.liveTime)"
     }
 
-    /// 简介里偶尔带 HTML 换行等残留，做一次最小清理。
+    /// 简介是网页富文本：换行和段落变成换行，其余标签去掉（只剩空段落的房间就没有简介）。
     private func plainText(_ value: String) -> String {
         value
-            .replacingOccurrences(of: "<br>", with: "\n")
-            .replacingOccurrences(of: "<br/>", with: "\n")
+            .replacingOccurrences(of: "<br\\s*/?>|</p>", with: "\n", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 }

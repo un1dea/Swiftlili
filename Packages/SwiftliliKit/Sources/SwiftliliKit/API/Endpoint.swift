@@ -17,6 +17,28 @@ public protocol BiliEndpoint: Sendable {
     ///
     /// 动态点赞这类接口要求 JSON 正文，而原来 `APIClient` 只会发表单编码。
     var jsonBody: String? { get }
+    /// 传文件用的 `multipart/form-data` 正文。
+    var multipart: MultipartForm? { get }
+}
+
+public struct MultipartForm: Sendable {
+    public let fields: [(String, String)]
+    public let fileField: String
+    public let fileName: String
+    public let mimeType: String
+    public let fileData: Data
+
+    func body(boundary: String) -> Data {
+        var data = Data()
+        func append(_ string: String) { data.append(Data(string.utf8)) }
+        for (name, value) in fields {
+            append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(fileName)\"\r\nContent-Type: \(mimeType)\r\n\r\n")
+        data.append(fileData)
+        append("\r\n--\(boundary)--\r\n")
+        return data
+    }
 }
 
 extension BiliEndpoint {
@@ -26,6 +48,7 @@ extension BiliEndpoint {
     public var sendsCookies: Bool { true }
     public var signedItems: [String: String]? { nil }
     public var jsonBody: String? { nil }
+    public var multipart: MultipartForm? { nil }
 }
 
 public enum APIError: LocalizedError {
@@ -35,6 +58,13 @@ public enum APIError: LocalizedError {
     case server(code: Int, message: String)
     /// 番剧在当前地区没有版权。
     case regionLocked
+    /// 稿件查不到：已删除和当前地区没有版权，接口回的都是「-404 啥都木有」，分不开。
+    case videoUnavailable
+
+    /// 稿件详情接口（`/x/web-interface/view`）的报错。
+    public static func video(code: Int, message: String) -> APIError {
+        code == -404 ? .videoUnavailable : .server(code: code, message: message)
+    }
 
     public static func isRegionLocked(_ error: Error) -> Bool {
         if case APIError.regionLocked = error { return true }
@@ -49,6 +79,7 @@ public enum APIError: LocalizedError {
         case let .httpStatus(status): "服务器返回 HTTP \(status)"
         case let .server(_, message): message
         case .regionLocked: "因版权限制，该内容在你所在的地区无法播放。"
+        case .videoUnavailable: "该视频已失效，或因版权限制在你所在的地区无法观看。"
         }
     }
 }

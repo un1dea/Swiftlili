@@ -57,12 +57,14 @@ private enum MeLibraryTab: Int, CaseIterable, Identifiable {
     case history = 0
     case watchLater = 1
     case favorites = 2
+    case follows = 3
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .history: "历史记录"
         case .watchLater: "稍后再看"
         case .favorites: "我的收藏"
+        case .follows: "追番"
         }
     }
 }
@@ -103,6 +105,41 @@ private final class MobileLibraryModel: ObservableObject {
         case .history: return historyVideos
         case .watchLater: return watchLaterVideos
         case .favorites: return favoriteVideos
+        case .follows: return []       // 海报列表，数据在 `BangumiFollowListModel`。
+        }
+    }
+
+    private var user: AuthenticatedUser?
+    private var favoritesObserver: NSObjectProtocol?
+
+    init() {
+        favoritesObserver = NotificationCenter.default.addObserver(forName: FavoriteService.didChange, object: nil, queue: .main) { [weak self] note in
+            guard let change = note.userInfo?["change"] as? FavoriteChange else { return }
+            Task { @MainActor in await self?.favoritesChanged(change) }
+        }
+    }
+
+
+    /// 收藏有改动：收藏夹列表在本地直接套用；当前这个夹子只在内容变了时动。
+    private func favoritesChanged(_ change: FavoriteChange) async {
+        guard let user, !folders.isEmpty else { return }
+        if let adjusted = folders.applying(change) {
+            folders = adjusted
+        } else {
+            guard let list = try? await FavoriteService.folders(mid: user.id) else { return }
+            folders = list
+        }
+        if !folders.contains(where: { $0.id == selectedFolderID }) {
+            selectedFolderID = folders.first?.id
+            await reload(.favorites, user: user, keepFolders: true)
+        } else if let selected = selectedFolderID {
+            if change.added.contains(selected) {
+                await reload(.favorites, user: user, keepFolders: true, isRefresh: true)
+            } else if change.removed.contains(selected), let aid = change.aid {
+                favoriteVideos.removeAll { $0.favoriteResource?.hasPrefix("\(aid):") == true }
+                // 后面的条目往前挪了：下一次翻页重取当前这一页，靠去重接上。
+                favoritePage = max(0, favoritePage - 1)
+            }
         }
     }
 
@@ -116,6 +153,8 @@ private final class MobileLibraryModel: ObservableObject {
     /// 进入某个标签：没加载过就正常加载；**再次进入**（第 2 次起）静默刷新——旧列表原样留在屏幕上，
     /// 新数据回来后原地换：没有骨架、没有转圈、不回到顶部，也不丢掉已经翻出来的后续页。
     func enter(_ tab: MeLibraryTab, user: AuthenticatedUser) async {
+        self.user = user
+        if tab == .follows { await BangumiFollowListModel.shared.appear(mid: user.id); return }
         guard !loadingTabs.contains(tab) else { return }
         guard loadedTabs.contains(tab) else { await reload(tab, user: user); return }
         if let last = lastRefreshed[tab], Date().timeIntervalSince(last) < 3 { return }
@@ -126,6 +165,7 @@ private final class MobileLibraryModel: ObservableObject {
         lastRefreshed[tab] = Date()
         switch tab {
         case .history: await silentRefreshHistory()
+        case .follows: break
         case .watchLater, .favorites:
             // 稍后再看 / 收藏夹：整页替换式刷新（reload 在 isRefresh 下本来就保留旧内容到新数据回来）。
             await reload(tab, user: user, keepFolders: tab == .favorites, isRefresh: true)
@@ -174,6 +214,8 @@ private final class MobileLibraryModel: ObservableObject {
 
     /// `isRefresh`：下拉刷新时保留旧内容直到新的第一页回来（不先清空列表，避免闪一下空白 / 触发取消）。
     func reload(_ tab: MeLibraryTab, user: AuthenticatedUser, keepFolders: Bool = false, isRefresh: Bool = false) async {
+        self.user = user
+        if tab == .follows { await BangumiFollowListModel.shared.reload(); return }
         guard !loadingTabs.contains(tab) else { return }
         loadingTabs.insert(tab)
         errors.removeValue(forKey: tab)
@@ -224,6 +266,7 @@ private final class MobileLibraryModel: ObservableObject {
                 if !isRefresh { favoriteVideos = [] }
                 hasMoreTabs[.favorites] = true
                 try await fetchFavoritesPage()
+            case .follows: break
             }
             loadedTabs.insert(tab)
         } catch is CancellationError {
@@ -246,6 +289,7 @@ private final class MobileLibraryModel: ObservableObject {
             case .history: try await fetchHistoryPage()
             case .favorites: try await fetchFavoritesPage()
             case .watchLater: hasMoreTabs[.watchLater] = false
+            case .follows: break
             }
         } catch {
             hasMoreTabs[tab] = false
@@ -321,7 +365,7 @@ private final class MobileLibraryModel: ObservableObject {
         }
         let medias = data.medias ?? []
         let mapped = medias.map { item in
-            Video(
+            var video = Video(
                 id: item.bvid,
                 title: item.title,
                 creator: item.upper.name,
@@ -332,6 +376,8 @@ private final class MobileLibraryModel: ObservableObject {
                 ownerID: item.upper.mid,
                 danmaku: item.cntInfo.danmaku
             )
+            video.favoriteResource = "\(item.id):\(item.type)"
+            return video
         }
         if nextPage == 1 { favoriteVideos = [] }
         var known = Set(favoriteVideos.map(\.id))
@@ -417,7 +463,21 @@ private struct ProfileView: View {
         }
     }
 
-    private func tabPage(_ tab: MeLibraryTab) -> some View {
+    /// 整块毛玻璃的下沿：头像行（44）、数据栏，手机上再加一行切换器，行距 10，下面留 10；各页一样高。
+    private var frostedBottom: CGFloat {
+        SafeInsets.barTop(height: 44) + 44 + 10 + ProfileStatsRow.height + (isWide ? 0 : 10 + TabSwitcherView.height) + 10
+    }
+
+    @ViewBuilder private func tabPage(_ tab: MeLibraryTab) -> some View {
+        if tab == .follows {
+            BangumiFollowList(topInset: ProfileStatsRow.height + 10 + SafeInsets.top + (isWide ? 60 : Self.stripTopInset),
+                              frostedBottom: frostedBottom)
+        } else {
+            videoPage(tab)
+        }
+    }
+
+    private func videoPage(_ tab: MeLibraryTab) -> some View {
         let videos = library.videos(for: tab)
         let isLoading = library.loadingTabs.contains(tab)
         let isLoadingMore = library.loadingMoreTabs.contains(tab)
@@ -460,11 +520,10 @@ private struct ProfileView: View {
             // 历史记录只从列表里拿掉这一条：整页刷新会丢掉已经翻出来的后续页。
             onRemoved: { video in
                 if tab == .history { library.removeHistory(video) }
-                else { Task { await library.reload(tab, user: user, isRefresh: true) } }
+                // 收藏页由 `FavoriteService.didChange` 处理；这里再整页重取会拿到旧的数量盖回来。
+                else if tab != .favorites { Task { await library.reload(tab, user: user, isRefresh: true) } }
             },
-            // 头像行（44）、数据栏，手机上再加一行切换器，行距 10，下面留 10；三页一样高。
-            frostedBottom: SafeInsets.barTop(height: 44) + 44 + 10 + ProfileStatsRow.height
-                + (isWide ? 0 : 10 + TabSwitcherView.height) + 10
+            frostedBottom: frostedBottom
         )
         .ignoresSafeArea()
     }
@@ -494,12 +553,7 @@ private struct ProfileView: View {
                         .font(.headline)
                         .lineLimit(1)
                     if let level = nav?.levelInfo?.currentLevel {
-                        Text("LV\(level)")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Color(red: 0.95, green: 0.25, blue: 0.2), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .accessibilityLabel("等级 \(level)")
+                        LevelBadge(level: level, isSeniorMember: nav?.isSeniorMember == true, height: 14)
                     }
                 }
                 // 会员：粉底胶囊（与 Mac 端一致）；普通用户仍是灰字。
@@ -521,7 +575,7 @@ private struct ProfileView: View {
             .contentShape(Rectangle())
             .onTapGesture { showEditProfile = true }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if isWide {
                 // iPad（`toolbars.md`）：头像昵称在左、标签切换在右，同一行，省下一整行竖向空间给内容。
@@ -529,37 +583,42 @@ private struct ProfileView: View {
                     .fixedSize()
             }
 
-            Menu {
-                Button {
-                    Task { await library.reload(currentTab, user: user) }
+            // 两个图标挨在一起，窄屏上给昵称留出位置。
+            HStack(spacing: 0) {
+                MessagesButton()
+
+                Menu {
+                    Button {
+                        Task { await library.reload(currentTab, user: user) }
+                    } label: {
+                        Label("刷新列表", systemImage: "arrow.clockwise")
+                    }
+                    Button { showEditProfile = true } label: {
+                        Label("编辑资料", systemImage: "square.and.pencil")
+                    }
+                    Button { showFollowings = true } label: {
+                        Label("我的关注", systemImage: "person.2")
+                    }
+                    Button { onSettings() } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        showLogoutConfirm = true
+                    } label: {
+                        Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
                 } label: {
-                    Label("刷新列表", systemImage: "arrow.clockwise")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                Button { showEditProfile = true } label: {
-                    Label("编辑资料", systemImage: "square.and.pencil")
-                }
-                Button { showFollowings = true } label: {
-                    Label("我的关注", systemImage: "person.2")
-                }
-                Button { onSettings() } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    showLogoutConfirm = true
-                } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                // 菜单默认按强调色（粉）着色，叠在 secondary 上就发淡；顶栏控件保持单色、对比足够（`liquid-glass.md`：标签保持单色）。
+                .tint(.primary)
+                .accessibilityLabel("账号操作")
             }
-            // 菜单默认按强调色（粉）着色，叠在 secondary 上就发淡；顶栏控件保持单色、对比足够（`liquid-glass.md`：标签保持单色）。
-            .tint(.primary)
-            .accessibilityLabel("账号操作")
         }
         .padding(.leading, 14)
         .padding(.trailing, 12)
@@ -569,7 +628,8 @@ private struct ProfileView: View {
     /// 列表头：左边一行安静的说明文字，右边一个下拉菜单按钮（`pull-down-buttons.md`：用菜单承载"同一列表的筛选"，
     /// 而不是再摆一排胶囊——那样会和上面的标签切换器抢同一种视觉形式）。
     private func listHeader<Option: Hashable>(
-        caption: String, current: String, options: [(Option, String)], selected: Option, choose: @escaping (Option) -> Void
+        caption: String, current: String, options: [(Option, String)], selected: Option, accessory: AnyView? = nil,
+        choose: @escaping (Option) -> Void
     ) -> some View {
         HStack(spacing: 8) {
             Text(caption).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
@@ -589,6 +649,7 @@ private struct ProfileView: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("筛选")
+            if let accessory { accessory }
         }
         .padding(.horizontal, 14)
         // 列表头高度固定为 `listHeaderHeight`（比 36 的内容矮 7pt，让行内文字上下各约 10pt）。
@@ -597,7 +658,7 @@ private struct ProfileView: View {
         .frame(height: Self.listHeaderHeight, alignment: .top)
     }
 
-    static let listHeaderHeight: CGFloat = 29
+    static let listHeaderHeight = ProfileListHeader.height
     /// 列表头文字上方（到标签切换器）的空隙要和文字下方（到第一行封面）一样大：
     /// 下方 ≈ 24pt、上方原本 ≈ 12pt，所以整体下移 12pt（列表头和封面一起下移，下方空隙不变）。
     static let stripTopInset: CGFloat = 96 + 12
@@ -624,9 +685,35 @@ private struct ProfileView: View {
     private var folderStrip: some View {
         let options = library.folders.map { ($0.id, "\($0.title)（\($0.mediaCount)）") }
         let current = options.first { $0.0 == library.selectedFolderID }?.1 ?? "选择收藏夹"
-        return listHeader(caption: "收藏夹", current: current, options: options, selected: library.selectedFolderID ?? 0) { value in
+        return listHeader(caption: "收藏夹", current: current, options: options, selected: library.selectedFolderID ?? 0,
+                          accessory: AnyView(folderMenu)) { value in
             Task { await library.selectFolder(value, user: user) }
         }
+    }
+
+    /// 收藏夹本身的管理。默认收藏夹不能改名、删除。
+    private var folderMenu: some View {
+        let current = library.folders.first { $0.id == library.selectedFolderID }
+        let locked = current?.isDefault ?? true
+        return Menu {
+            Button {
+                FavoriteSheets.edit(nil) { folder in Task { await library.selectFolder(folder.id, user: user) } }
+            } label: { Label("新建收藏夹…", systemImage: "folder.badge.plus") }
+            Button { if let current { FavoriteSheets.edit(current) } } label: { Label("编辑当前收藏夹…", systemImage: "pencil") }
+                .disabled(locked)
+            Button(role: .destructive) { if let current { FavoriteSheets.confirmDelete(current) } } label: {
+                Label("删除当前收藏夹…", systemImage: "trash")
+            }
+            .disabled(locked)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: 32, height: 36)
+                .contentShape(Rectangle())
+        }
+        .tint(.primary)
+        .accessibilityLabel("管理收藏夹")
     }
 
     private func emptyIcon(for tab: MeLibraryTab) -> String {
@@ -634,6 +721,7 @@ private struct ProfileView: View {
         case .history: return "clock"
         case .watchLater: return "play.square.stack"
         case .favorites: return "star"
+        case .follows: return "heart"
         }
     }
 
@@ -642,6 +730,7 @@ private struct ProfileView: View {
         case .history: return "还没有观看记录"
         case .watchLater: return "稍后再看列表为空"
         case .favorites: return "这个收藏夹还没有视频"
+        case .follows: return ""
         }
     }
 }
@@ -988,5 +1077,38 @@ private struct SMSLoginFlow: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: sms.code)
+    }
+}
+
+/// 「我的」页头上的消息入口，有未读时带数字。
+private struct MessagesButton: View {
+    @ObservedObject private var model = MessageCenterModel.shared
+    @Environment(\.openMessages) private var openMessages
+    @EnvironmentObject private var session: SessionModel
+
+    var body: some View {
+        Button { openMessages() } label: {
+            Image(systemName: "envelope")
+                .font(.system(size: 20))
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 44)
+                .overlay(alignment: .topTrailing) {
+                    if model.unreadTotal > 0 {
+                        Text(model.unreadTotal > 99 ? "99+" : "\(model.unreadTotal)")
+                            .font(.system(size: 11, weight: .bold)).monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
+                            .background(Color("AccentColor"), in: Capsule())
+                            .offset(x: 2, y: 3)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("消息")
+        .accessibilityValue(model.unreadTotal > 0 ? "\(model.unreadTotal) 条未读" : "")
+        .task(id: session.user?.id) { model.setUser(session.user?.id); await model.refreshUnread() }
+        .onAppear { Task { await model.refreshUnread() } }
+        .onSectionChange { if $0 { Task { await model.refreshUnread() } } }
     }
 }

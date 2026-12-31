@@ -2,15 +2,30 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// 画面层：一个 `AVPlayerLayer`，上面叠弹幕画布。内联和全屏各有一个 surface，共用同一个播放器和画布。
+/// 画面层：下面是 `AVPlayerLayer`，上面叠弹幕画布。内联和全屏各有一个 surface，共用同一个播放器和画布。
+///
+/// 画面和弹幕必须是两个平级的视图。弹幕挂在 `AVPlayerLayer` 里面当子图层的话，从画中画返回时系统会重新插入
+/// 它自己的画面图层，盖到弹幕上面。
 struct PlayerSurface: UIViewRepresentable {
     let playback: PlaybackState
     let overlay: UIView
     var attachesPiP = false
 
-    final class SurfaceView: UIView {
+    final class VideoView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    final class SurfaceView: UIView {
+        private let video = VideoView()
+        var playerLayer: AVPlayerLayer { video.layer as! AVPlayerLayer }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            video.backgroundColor = .black
+            video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(video)
+        }
+        required init?(coder: NSCoder) { fatalError() }
     }
 
     func makeUIView(context: Context) -> SurfaceView {

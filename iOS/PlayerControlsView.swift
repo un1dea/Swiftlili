@@ -16,10 +16,12 @@ extension PlayerControlsView {
 
 extension PlayerControlsView {
     /// 页面已经用系统工具栏提供返回时，画面里不再放第二个。
-    /// 控制面板形态（Duo 笔记本姿态）：控件常驻，不压暗，不放全屏键。
-    func asPanel() -> PlayerControlsView {
+    /// 控制面板形态（Duo 笔记本姿态）：控件常驻，另有版式（`PlayerControlsPanel.swift`）。
+    func asPanel(title: String, subtitle: String) -> PlayerControlsView {
         var view = self
         view.isPanel = true
+        view.panelTitle = title
+        view.panelSubtitle = subtitle
         return view
     }
 
@@ -39,17 +41,26 @@ struct PlayerControlsView: View {
     var topInset: CGFloat = 0
     var hidesLeading = false
     var isPanel = false
+    var panelTitle = ""
+    var panelSubtitle = ""
     private var shown: Bool { isPanel || playback.controlsVisible || playback.isScrubbing }
     /// 画面伸到侧边状态栏 / 摄像头下面时（iPhone Duo），顶栏按钮向内让开这么多。
     var topBarTrailing: CGFloat = 0
     /// 直播：没有进度条 / 快进后退 / 倍速 / 发弹幕，底栏显示「直播」标记和清晰度菜单。
     var isLive = false
+    /// 直播间的发弹幕入口（点播直接用 `playback.isComposing`，会暂停；直播不暂停）。
+    var onCompose: (() -> Void)?
     var qualityMenu: AnyView?
     /// 听视频（纯音频）开关；nil = 不显示（直播）。
     var isAudioOnly = false
     var onToggleAudio: (() -> Void)?
     @State private var topBarHeight: CGFloat = 0
     @State private var bottomBarHeight: CGFloat = 0
+    /// 底栏宽度：传统版按它决定时间和发送框放不放得进按钮行。
+    @State var bottomBarWidth: CGFloat = 0
+    @AppStorage(PlayerControlStyle.key) private var style = PlayerControlStyle.glass
+    /// 传统版只换排版。笔记本姿态的控制面板不压在画面上，保持原样。
+    var isClassic: Bool { style == .classic && !isPanel }
 
     var body: some View {
         ZStack {
@@ -58,52 +69,61 @@ struct PlayerControlsView: View {
 
             PlayerHUDView(playback: playback)
 
-            // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
-            // 两者永远不会同时出现、也不会叠在一起。
-            if playback.isBuffering, !shown {
-                PlayerSpinner(size: 40)
-                    .overlay(alignment: .bottom) { if !isLive { NetworkSpeedText().offset(y: 24) } }
-                    .allowsHitTesting(false).transition(.opacity)
-            }
+            if isPanel {
+                panelBody
+            } else {
+                // 控制层隐藏时的缓冲：单独显示在正中。控制层显示时，转圈就占用中间播放按钮的位置（见 `centerButtons`），
+                // 两者永远不会同时出现、也不会叠在一起。
+                if playback.isBuffering, !shown || isClassic {
+                    PlayerSpinner(size: 40)
+                        .overlay(alignment: .bottom) { if !isLive { NetworkSpeedText().offset(y: 24) } }
+                        .allowsHitTesting(false).transition(.opacity)
+                }
 
-            // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
-            LinearGradient(colors: [PlayerTheme.scrimTop, .clear, .clear, PlayerTheme.scrimBottom],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .opacity(shown && !isPanel ? 1 : 0)
-                .allowsHitTesting(false)
+                // 渐变压暗层必须铺满整个画面（含刘海 / 灵动岛两侧），不能跟着按钮一起避开安全区。
+                LinearGradient(colors: [PlayerTheme.scrimTop, .clear, .clear, PlayerTheme.scrimBottom],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                    .opacity(shown ? 1 : 0)
+                    .allowsHitTesting(false)
 
-            VStack(spacing: 0) {
-                topBar.foregroundStyle(.white)
-                    // 摄像头在角上时：顶栏与摄像头同一条水平中线（距屏幕边 48pt），两端按钮也距屏幕边 48pt；
-                    // 左端是摄像头时，返回按钮排在它右侧。顶部右端没有遮挡，不需要让整段安全区。
-                    .padding(.leading, topLead)
-                    .padding(.trailing, topTrail)
-                    .padding(.top, isFullscreen ? (cornerCamera ? 24 : SafeInsets.top) : 0)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
-                Spacer(minLength: 0)
-                // 底栏铺满整个宽度；只有摄像头落在右下角的那个横屏方向，右端才让开它。
-                bottomBar.foregroundStyle(.white)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
-                    .padding(.leading, bottomLead)
-                    .padding(.trailing, bottomTrail)
-                    .padding(.bottom, isFullscreen ? safe.bottom : 0)
-            }
-            .opacity(shown ? 1 : 0)
-            .allowsHitTesting(shown)
-
-            // 快退 / 播放 / 快进单独一层：全屏时对准画面正中，不受不对称的安全区和上下两栏高度影响；
-            // 内联画面矮，仍放在顶栏和底栏之间。
-            // 内联时也对准画面正中：底栏（时间 + 进度条 + 按钮行）比顶栏高得多，按「顶栏和底栏之间」居中，
-            // 三键会明显偏上。按钮只有 44pt 高，画面中线到底栏的时间文字之间放得下。
-            centerButtons
-                // Duo 合上非全屏：右侧被系统按钮占着，三键在剩下的左侧区域里居中。
-                .padding(.trailing, hidesLeading ? topBarTrailing : 0)
-                // 内联画面矮：有章节时信息行会伸到中间，三键上移让开章节名。
-                .offset(y: !isFullscreen && !isPanel && !playback.chapters.isEmpty ? -16 : 0)
+                VStack(spacing: 0) {
+                    topBar.foregroundStyle(.white)
+                        // 摄像头在角上时：顶栏与摄像头同一条水平中线（距屏幕边 48pt），两端按钮也距屏幕边 48pt；
+                        // 左端是摄像头时，返回按钮排在它右侧。顶部右端没有遮挡，不需要让整段安全区。
+                        .padding(.leading, topLead)
+                        .padding(.trailing, topTrail)
+                        .padding(.top, isFullscreen ? (cornerCamera ? 24 : SafeInsets.top) : 0)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
+                    Spacer(minLength: 0)
+                    // 底栏铺满整个宽度；只有摄像头落在右下角的那个横屏方向，右端才让开它。
+                    bottomBar.foregroundStyle(.white)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bottomBarWidth = $0 }
+                        .padding(.leading, bottomLead)
+                        .padding(.trailing, bottomTrail)
+                        .padding(.bottom, isFullscreen ? safe.bottom : 0)
+                }
                 .opacity(shown ? 1 : 0)
                 .allowsHitTesting(shown)
+
+                // 快退 / 播放 / 快进单独一层：全屏时对准画面正中，不受不对称的安全区和上下两栏高度影响；
+                // 内联画面矮，仍放在顶栏和底栏之间。
+                // 内联时也对准画面正中：底栏（时间 + 进度条 + 按钮行）比顶栏高得多，按「顶栏和底栏之间」居中，
+                // 三键会明显偏上。按钮只有 44pt 高，画面中线到底栏的时间文字之间放得下。
+                // 传统版的播放键在左下角；快进快退用双击和横滑。
+                if !isClassic {
+                centerButtons
+                    // Duo 合上非全屏：右侧被系统按钮占着，三键在剩下的左侧区域里居中。
+                    .padding(.trailing, hidesLeading ? topBarTrailing : 0)
+                    // 内联画面矮：有章节时信息行会伸到中间，三键上移让开章节名。
+                    .offset(y: !isFullscreen && !playback.chapters.isEmpty ? -16 : 0)
+                    .opacity(shown ? 1 : 0)
+                    .allowsHitTesting(shown)
+                }
+            }
         }
+        .environment(\.isClassicControls, isClassic)
         .onAppear { StatusBarStyleCenter.shared.setControlsShown(shown) }
         .onChange(of: shown) { StatusBarStyleCenter.shared.setControlsShown($0) }
         // 换成听视频后控件常驻，状态栏也一直在。
@@ -170,6 +190,7 @@ struct PlayerControlsView: View {
                     .buttonStyle(PlayerPressStyle())
                     .accessibilityLabel("听视频")
                 }
+                sleepTimerButton
                 AirPlayButton().frame(width: 44, height: 44)
                     .background(Color.clear.frame(width: 44, height: 44).modifier(PlayerGlassChip()).allowsHitTesting(false))
             }
@@ -177,6 +198,17 @@ struct PlayerControlsView: View {
         // 玻璃外观与热区同为 44pt：视觉边距 12，和底栏一致。
         .padding(.horizontal, 12)
         .padding(.top, topInset + 8)
+    }
+
+    /// 定时关闭。开着时图标换成主题色的月亮。
+    var sleepTimerButton: some View {
+        SleepTimerMenu(isLive: isLive, onOpen: { playback.holdControls() }) { active in
+            Image(systemName: active ? "moon.zzz.fill" : "moon.zzz")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(active ? Color("AccentColor") : .white)
+                .frame(width: 44)
+                .modifier(PlayerGlassChip())
+        }
     }
 
     // MARK: 中间
@@ -207,7 +239,7 @@ struct PlayerControlsView: View {
         .animation(.easeOut(duration: 0.15), value: playback.isScrubbing)
     }
 
-    private func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+    func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
         UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 
@@ -228,11 +260,11 @@ struct PlayerControlsView: View {
     // MARK: 底栏
 
     @ViewBuilder private var bottomBar: some View {
-        if isLive { liveBottomBar } else { vodBottomBar }
+        if isClassic { classicBottomBar } else if isLive { liveBottomBar } else { vodBottomBar }
     }
 
     /// 字幕菜单：只有这个视频有外挂字幕时才出现；默认关闭，有非 AI 的中文字幕时自动打开。
-    @ViewBuilder private var subtitleMenu: some View {
+    @ViewBuilder var subtitleMenu: some View {
         if !isLive, !playback.subtitleOptions.isEmpty {
             Menu {
                 Picker("字幕", selection: Binding(get: { playback.selectedSubtitle ?? -1 },
@@ -257,10 +289,10 @@ struct PlayerControlsView: View {
             }
             .padding(.horizontal, 12)
             .modifier(PlayerGlassChip())
-            barGroup { DanmakuControls(danmaku: danmaku) }
+            barGroup { DanmakuControls(danmaku: danmaku, onCompose: onCompose) }
             Spacer(minLength: 0)
             if let qualityMenu { barSolo { qualityMenu } }
-            if !isPanel { barSolo(circle: true) { fullscreenButton } }
+            barSolo(circle: true) { fullscreenButton }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
@@ -271,25 +303,7 @@ struct PlayerControlsView: View {
     /// 进度条在按钮上方：按钮行贴近拇指和 Home 指示条，进度条留在画面里便于拖动。
     private var vodBottomBar: some View {
         VStack(spacing: 0) {
-            // 时间（有章节时接当前章节名）不占按钮行：贴在进度条左上方。
-            HStack(spacing: 6) {
-                Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
-                    .monospacedDigit()
-                    .allowsHitTesting(false)
-                if let current = playback.chapters.chapter(at: playback.currentTime) {
-                    Text("·").opacity(0.5).accessibilityHidden(true)
-                    chapterMenu(current)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .frame(height: playback.chapters.isEmpty ? nil : 28)
-            .padding(.horizontal, 12)
-            .padding(.top, 2)
-            // 进度条热区上下有留白，往下收一点让文字靠近轨道。
-            .padding(.bottom, -8)
-            .opacity(playback.isScrubbing ? 0 : 1)
+            timeLine
             Scrubber(playback: playback)
                 .overlay(alignment: .top) { SeekPreviewCard(playback: playback, maxWidth: isFullscreen ? 224 : 152) }
                 .padding(.horizontal, 12)
@@ -300,7 +314,7 @@ struct PlayerControlsView: View {
                 if let qualityMenu { barSolo { qualityMenu } }
                 if !playback.subtitleOptions.isEmpty { barSolo(circle: true) { subtitleMenu } }
                 barSolo(circle: true) { rateMenu }
-                if !isPanel { barSolo(circle: true) { fullscreenButton } }
+                barSolo(circle: true) { fullscreenButton }
             }
             .padding(.horizontal, 12)
             // 拖动时按钮行让位给预览卡（只隐藏、不移除，进度条位置不动）。
@@ -310,6 +324,32 @@ struct PlayerControlsView: View {
         .padding(.bottom, 8)
         // Duo 合上时画面顶到右沿，系统工具栏按钮浮在右下角，整个底栏（含进度条）向左让开。
         .padding(.trailing, hidesLeading ? topBarTrailing : 0)
+    }
+
+    /// 时间（有章节时接当前章节名）不占按钮行：贴在进度条左上方。
+    var timeLine: some View {
+        HStack(spacing: 6) {
+            timeLabel
+            if let current = playback.chapters.chapter(at: playback.currentTime) {
+                Text("·").opacity(0.5).accessibilityHidden(true)
+                chapterMenu(current)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption.weight(.semibold))
+        .lineLimit(1)
+        .frame(height: playback.chapters.isEmpty ? nil : 28)
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        // 进度条热区上下有留白，往下收一点让文字靠近轨道。
+        .padding(.bottom, -8)
+        .opacity(playback.isScrubbing ? 0 : 1)
+    }
+
+    var timeLabel: some View {
+        Text("\(timeText(playback.isScrubbing ? playback.scrubTime : playback.currentTime)) / \(timeText(playback.duration))")
+            .monospacedDigit()
+            .allowsHitTesting(false)
     }
 
     /// 单个操作的独立玻璃按钮（外观 34pt，热区 44pt）：`circle` 是正圆（纯图标），否则是胶囊（带文字，如画质）。
@@ -352,7 +392,7 @@ struct PlayerControlsView: View {
             )
     }
 
-    private var rateMenu: some View {
+    var rateMenu: some View {
         Menu {
             Picker("倍速", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
                 ForEach(PlaybackState.rates, id: \.self) { Text(rateText($0)).tag($0) }
@@ -371,13 +411,13 @@ struct PlayerControlsView: View {
         .accessibilityLabel("倍速")
     }
 
-    @ViewBuilder private var fullscreenButton: some View {
-        if !isPanel { barButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                  label: isFullscreen ? "退出全屏" : "全屏") { playback.isFullscreen.toggle() } }
+    @ViewBuilder var fullscreenButton: some View {
+        barButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  label: isFullscreen ? "退出全屏" : "全屏") { playback.isFullscreen.toggle() }
     }
 
     /// 胶囊组里的图标按钮：等宽热区、16pt 半粗图标。
-    private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .semibold))
@@ -400,7 +440,7 @@ struct PlayerControlsView: View {
     }
 
     /// 当前章节名，点开选章节跳转。
-    private func chapterMenu(_ current: VideoChapter) -> some View {
+    func chapterMenu(_ current: VideoChapter) -> some View {
         Menu {
             ForEach(playback.chapters) { chapter in
                 Button {
@@ -426,7 +466,7 @@ struct PlayerControlsView: View {
         .accessibilityLabel("章节：\(current.title)")
     }
 
-    private func timeText(_ seconds: Double) -> String {
+    func timeText(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let s = Int(seconds)
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
@@ -439,7 +479,7 @@ struct PlayerControlsView: View {
 }
 
 /// 拖动进度时跟着手指走的缩略图卡：和其它控件同一种玻璃包边。时间看中间的提示，这里只放画面。
-private struct SeekPreviewCard: View {
+struct SeekPreviewCard: View {
     @ObservedObject var playback: PlaybackState
     @ObservedObject private var preview = SeekPreviewStore.shared
     let maxWidth: CGFloat
@@ -496,8 +536,9 @@ private struct ChapterTrackShape: Shape {
 }
 
 /// 进度条：轨道 + 已播放 + 缓冲无关的简洁样式；整条 44pt 高的热区，按住拖动。
-private struct Scrubber: View {
+struct Scrubber: View {
     @ObservedObject var playback: PlaybackState
+    @Environment(\.isClassicControls) private var isClassic
     @State private var haptics = ScrubHaptics()
 
     var body: some View {
@@ -505,8 +546,9 @@ private struct Scrubber: View {
             let duration = max(playback.duration, 0.001)
             let value = playback.isScrubbing ? playback.scrubTime : playback.currentTime
             let fraction = CGFloat(min(max(value / duration, 0), 1))
-            // 和系统播放器一样：平时是一条圆头粗轨道、没有滑块，按住时整条变粗。
-            let height: CGFloat = playback.isScrubbing ? 11 : 5
+            // 和系统播放器一样：平时是一条圆头粗轨道、没有滑块，按住时整条变粗。传统版是细线加圆点。
+            let height: CGFloat = isClassic ? (playback.isScrubbing ? 5 : 3) : (playback.isScrubbing ? 11 : 5)
+            let knob: CGFloat = playback.isScrubbing ? 18 : 12
             ZStack(alignment: .leading) {
                 Rectangle().fill(PlayerTheme.track)
                 Rectangle().fill(Color.white.opacity(0.35))
@@ -516,6 +558,13 @@ private struct Scrubber: View {
             .frame(height: height)
             .clipShape(ChapterTrackShape(starts: playback.chapters.map { $0.start / duration }))
             .frame(height: 32)
+            .overlay(alignment: .leading) {
+                if isClassic {
+                    Circle().fill(Color.white).frame(width: knob, height: knob)
+                        .shadow(color: .black.opacity(0.35), radius: 2)
+                        .offset(x: geo.size.width * fraction - knob / 2)
+                }
+            }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -543,14 +592,22 @@ private struct Scrubber: View {
 /// 系统的 AirPlay 路由按钮。
 /// 播放器右上角的玻璃按钮外观：单个图标是圆，带文字是胶囊；热区至少 44pt。
 struct PlayerGlassChip: ViewModifier {
+    @Environment(\.isClassicControls) private var isClassic
+
     func body(content: Content) -> some View {
-        content
-            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
-            // 亮画面上也要看得清：玻璃下面垫一层淡黑。
-            .background(Color.black.opacity(0.28), in: Capsule())
-            .modifier(FloatingGlassCapsule(interactive: true, clear: true))
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+        let sized = content.frame(minWidth: 44, minHeight: 44, maxHeight: 44)
+        Group {
+            if isClassic {
+                sized.shadow(color: .black.opacity(0.4), radius: 2)
+            } else {
+                sized
+                    // 亮画面上也要看得清：玻璃下面垫一层淡黑。
+                    .background(Color.black.opacity(0.28), in: Capsule())
+                    .modifier(FloatingGlassCapsule(interactive: true, clear: true))
+            }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

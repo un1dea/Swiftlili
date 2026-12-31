@@ -41,8 +41,9 @@ import SwiftliliKit
 /// ## 为什么不需要"是否是文本框"这类判断
 ///
 /// 视频页自己的**搜索框**就是 `NSTextView`（SwiftUI 的 TextField 背后是它）。
-/// 只要第一响应者是文本视图就整体让路，方向键还给光标移动 —— 这比去问
+/// 第一响应者是**可编辑**的文本视图时整体让路，按键还给打字和光标移动 —— 这比去问
 /// `AppState` 要状态可靠，因为这里读的就是真正吃到键盘的那个对象。
+/// 只读的可选中文字（标题、简介）选中后第一响应者也是 `NSTextView`，不能让路。
 @MainActor
 final class PlayerKeyMonitor: ObservableObject {
     static let shared = PlayerKeyMonitor()
@@ -77,7 +78,7 @@ final class PlayerKeyMonitor: ObservableObject {
     }
 
     /// 本层**真正接管**的键：← →（按住加速 / 快按跳转）、↑ ↓（音量）、
-    /// 空格（播放/暂停）、M（静音）、F（全屏）。
+    /// 空格（播放/暂停）、M（静音）、F（全屏）、D（弹幕开关）、[ ]（减速 / 加速）。
     ///
     /// 只有这些键的事件才会被消费掉；其余一律放行给菜单快捷键。
     /// 早先这里没有白名单、末尾无条件 `return nil`，把**所有无修饰键**都吞了 ——
@@ -95,7 +96,10 @@ final class PlayerKeyMonitor: ObservableObject {
         125,   // ↓ 音量 −
         49,    // 空格：播放 / 暂停
         46,    // M：静音
-        3      // F：全屏
+        3,     // F：全屏
+        2,     // D：弹幕开关
+        33,    // [：减速
+        30     // ]：加速
     ]
 
     private var heldArrowKeys: Set<ArrowKey> = []
@@ -140,8 +144,8 @@ final class PlayerKeyMonitor: ObservableObject {
         guard isInstalled, session.bvid != nil else { return event }
         // 图片浏览层打开时，方向键属于浏览层（切换图片），不能让视频跟着快进。
         if AppState.shared.lightbox != nil { return event }
-        // 正在文本框里打字（搜索框、弹幕输入框、屏蔽词编辑器）：方向键属于光标。
-        if window?.firstResponder is NSTextView { return event }
+        // 正在文本框里打字（搜索框、弹幕输入框、屏蔽词编辑器）：按键属于输入框。
+        if let text = window?.firstResponder as? NSTextView, text.isEditable { return event }
         // 回车 / 小键盘回车：唤起控制栏并聚焦弹幕输入框。只在视频页或全屏、且输入框可用时接管。
         if event.keyCode == 36 || event.keyCode == 76 {
             guard event.type == .keyDown, !event.isARepeat, canComposeDanmaku(event, session: session) else { return event }
@@ -172,7 +176,7 @@ final class PlayerKeyMonitor: ObservableObject {
         if case .video = AppState.shared.selection { onPlayerPage = true }
         // 弹窗、面板、表单里的回车是它们自己的默认按钮。
         return onPlayerPage && event.window === window && window?.attachedSheet == nil && window?.sheetParent == nil && !(window is NSPanel)
-            && !session.isLive && session.danmakuEnabled && session.canSendDanmaku && AppState.shared.user != nil
+            && session.danmakuEnabled && session.canSendDanmaku && AppState.shared.user != nil
     }
 
     private func handleKeyDown(_ keyCode: UInt16, isRepeat: Bool, session: PlaybackController) {
@@ -214,6 +218,13 @@ final class PlayerKeyMonitor: ObservableObject {
         case 3:
             PlaybackTrace.log("key -> F：全屏")
             session.toggleFullScreen()
+        case 2:
+            PlaybackTrace.log("key -> D：弹幕开关")
+            session.danmakuEnabled.toggle()
+        case 33:
+            if !session.isLive { session.stepRate(by: -1) }
+        case 30:
+            if !session.isLive { session.stepRate(by: 1) }
         default: break
         }
     }

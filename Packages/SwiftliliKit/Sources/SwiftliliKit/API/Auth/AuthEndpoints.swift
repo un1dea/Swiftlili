@@ -86,6 +86,9 @@ public struct CurrentUserPayload: Decodable, Sendable {
         public enum CodingKeys: String, CodingKey { case bcoinBalance = "bcoin_balance" }
     }
     public let levelInfo: LevelInfo?
+    /// 硬核会员：1 是。
+    public let seniorMember: Int?
+    public var isSeniorMember: Bool { seniorMember == 1 }
     public let wallet: Wallet?
 
     public enum CodingKeys: String, CodingKey {
@@ -94,6 +97,7 @@ public struct CurrentUserPayload: Decodable, Sendable {
         case vipStatus, vipType, vipDueDate
         case money, wallet
         case levelInfo = "level_info"
+        case seniorMember = "is_senior_member"
     }
 }
 

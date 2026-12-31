@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftliliKit
 
-/// 分段控件：一块选中底色在各段之间平移，文字颜色同步渐变；可按住拖动切换（与原生分段控件一致）。
+/// 分段控件：一块选中底色在各段之间平移，文字颜色随它过渡。按住拖动只挪滑块，松手才切换（画法和手势在 `SegmentStrip`）。
 ///
 /// 原来用 `NSSegmentedControl` 保证撑满宽度，但它的底色是瞬间跳变的；这里用 SwiftUI 自绘。
 struct FullWidthSegmented<Value: Hashable>: View {
@@ -21,9 +21,6 @@ struct FullWidthSegmented<Value: Hashable>: View {
 
     @State private var overflowOpen = false
     @State private var overflowClosedAt = Date.distantPast
-    @State private var pressing = false
-    /// 滑块实际画在的位置；重建后先在旧位置，出现后再用弹簧滑到新位置。
-    @State private var drawnIndex: Int?
 
     private let inset: CGFloat = 2
     private var index: Int { options.firstIndex { $0.value == selection } ?? 0 }
@@ -39,10 +36,6 @@ struct FullWidthSegmented<Value: Hashable>: View {
         self.height = height
         self.fontSize = fontSize
         self.memoryKey = memoryKey
-        let current = options.firstIndex { $0.value == selection.wrappedValue } ?? 0
-        if let memoryKey, let from = FullWidthSegmentedMemory.take(memoryKey), from != current {
-            self._drawnIndex = State(initialValue: from)
-        }
     }
 
     private func textWidth(_ title: String) -> CGFloat {
@@ -82,60 +75,15 @@ struct FullWidthSegmented<Value: Hashable>: View {
 
     var body: some View {
         let layout = overflow
-        // 选中项被收起时，滑块停在「更多」上。
-        let drawn = min(drawnIndex ?? index, layout.shown)
-        let collapsed = layout.more != nil
+        var titles = options.prefix(layout.shown).map(\.title)
+        if layout.more != nil { titles.append(index >= layout.shown ? options[index].title : "更多") }
         return GeometryReader { geo in
-            let widths = segments(in: geo.size.width)
-            ZStack(alignment: .leading) {
-                // 滑动的选中底色
-                Capsule()
-                    .fill(Color.glassHighlight)
-                    .frame(width: widths.indices.contains(drawn) ? widths[drawn] : 0, height: geo.size.height - inset * 2)
-                    .scaleEffect(pressing ? 0.97 : 1)
-                    .offset(x: inset + widths.prefix(drawn).reduce(0, +))
-                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-
-                HStack(spacing: 0) {
-                    ForEach(0..<layout.shown, id: \.self) { i in
-                        Text(options[i].title)
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .lineLimit(1)
-                            .foregroundStyle(i == drawn ? Color.glassOnHighlight : Color.glassPrimary)
-                            .frame(width: widths[i])
-                    }
-                    if let more = layout.more {
-                        HStack(spacing: 4) {
-                            Text(index >= layout.shown ? options[index].title : "更多")
-                                .font(.system(size: fontSize, weight: .semibold))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).opacity(0.6)
-                        }
-                        .foregroundStyle(drawn == layout.shown ? Color.glassOnHighlight : Color.glassPrimary)
-                        .frame(width: more)
-                    }
-                }
-                .padding(.horizontal, inset)
-                .allowsHitTesting(false)
-            }
+            SegmentStrip(titles: titles, widths: segments(in: geo.size.width),
+                         // 选中项被收起时，滑块停在「更多」上。
+                         selected: min(index, layout.shown), more: layout.more == nil ? nil : layout.shown,
+                         fontSize: fontSize, inset: inset, memoryKey: memoryKey) { pick($0, shown: layout.shown) }
             .frame(width: geo.size.width, height: geo.size.height)
-            .background(showsTrack ? Color.glassFill : Color.clear, in: Capsule())
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        pressing = true
-                        let i = segment(at: value.location.x, in: widths)
-                        if i < layout.shown, options.indices.contains(i), options[i].value != selection { selection = options[i].value }
-                    }
-                    .onEnded { value in
-                        pressing = false
-                        guard collapsed, segment(at: value.startLocation.x, in: widths) == layout.shown,
-                              segment(at: value.location.x, in: widths) == layout.shown else { return }
-                        // 弹层在鼠标按下时先自己关，紧接着的这次点击不要再把它打开。
-                        if Date().timeIntervalSince(overflowClosedAt) > 0.25 { overflowOpen.toggle() }
-                    }
-            )
+            .background(showsTrack ? Color.glassFill : Color.clear, in: ControlShape())
             .overlay(Group {
                 if let more = layout.more {
                     Color.clear.frame(width: more)
@@ -150,14 +98,6 @@ struct FullWidthSegmented<Value: Hashable>: View {
                 }
             }, alignment: .trailing)
             .onChange(of: overflowOpen) { if !$0 { overflowClosedAt = Date() } }
-            // 与原生一致：略带回弹的弹簧；文字颜色用较短的渐变。
-            .animation(.interpolatingSpring(stiffness: 420, damping: 30), value: index)
-            .animation(.interpolatingSpring(stiffness: 420, damping: 30), value: drawnIndex)
-            .onAppear {
-                guard drawnIndex != nil else { return }
-                DispatchQueue.main.async { drawnIndex = nil }
-            }
-            .animation(.easeOut(duration: 0.18), value: pressing)
         }
         .frame(width: fitsContent ? segments(in: 0).reduce(0, +) + inset * 2 : nil, height: height + inset * 2)
         .accessibilityElement(children: .ignore)
@@ -165,9 +105,13 @@ struct FullWidthSegmented<Value: Hashable>: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    private func segment(at x: CGFloat, in widths: [CGFloat]) -> Int {
-        var edge = inset
-        return widths.firstIndex { edge += $0; return x < edge } ?? widths.count - 1
+    private func pick(_ i: Int, shown: Int) {
+        if i < shown {
+            if options.indices.contains(i), options[i].value != selection { selection = options[i].value }
+        } else if Date().timeIntervalSince(overflowClosedAt) > 0.25 {
+            // 弹层在鼠标按下时先自己关，紧接着的这次点击不要再把它打开。
+            overflowOpen.toggle()
+        }
     }
 }
 
@@ -176,7 +120,20 @@ struct FullWidthSegmented<Value: Hashable>: View {
 enum FullWidthSegmentedMemory {
     private static var notes: [String: (index: Int, at: Date)] = [:]
 
+    private static var releases: [String: (from: CGRect, to: Int, velocity: CGFloat, began: CFTimeInterval)] = [:]
+
     static func note(_ key: String, from index: Int) { notes[key] = (index, Date()) }
+
+    /// 松手后滑块已经在飞：记下起点和时刻，重建出来的实例接着同一段动画走，不从头再来。
+    static func noteRelease(_ key: String, from: CGRect, to: Int, velocity: CGFloat) {
+        releases[key] = (from, to, velocity, CACurrentMediaTime())
+    }
+
+    static func takeRelease(_ key: String) -> (from: CGRect, to: Int, velocity: CGFloat, began: CFTimeInterval)? {
+        defer { releases[key] = nil }
+        guard let release = releases[key], CACurrentMediaTime() - release.began < 0.6 else { return nil }
+        return release
+    }
 
     static func take(_ key: String) -> Int? {
         defer { notes[key] = nil }

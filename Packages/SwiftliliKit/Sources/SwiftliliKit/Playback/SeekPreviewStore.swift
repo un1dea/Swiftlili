@@ -36,11 +36,10 @@ public final class SeekPreviewStore: ObservableObject {
             load(number, of: shot)
             return nil
         }
-        let width = CGFloat(sheet.width) / CGFloat(shot.columns)
-        let height = width * CGFloat(shot.cellHeight) / CGFloat(max(shot.cellWidth, 1))
+        let size = shot.cellPixelSize(sheetWidth: sheet.width, sheetHeight: sheet.height)
         let cell = frame % perSheet
-        return sheet.cropping(to: CGRect(x: CGFloat(cell % shot.columns) * width, y: CGFloat(cell / shot.columns) * height,
-                                         width: width, height: height))
+        return sheet.cropping(to: CGRect(x: CGFloat(cell % shot.columns) * size.width, y: CGFloat(cell / shot.columns) * size.height,
+                                         width: size.width, height: size.height))
     }
 
     private func load(_ number: Int, of shot: VideoShot) {

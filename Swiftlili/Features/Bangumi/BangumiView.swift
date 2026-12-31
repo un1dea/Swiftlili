@@ -61,13 +61,19 @@ private final class BangumiPinState: ObservableObject {
 }
 
 /// 页面一滚动就给工具栏那一条铺上毛玻璃，和其它页面一致。
+/// macOS 26 以前一直铺着：工具栏按钮没有自己的玻璃，深色轮播图顶到工具栏下面时看不清。
 private struct BangumiDiscoverBar: View {
     @ObservedObject var state: BangumiPinState
     let height: CGFloat
 
+    private var visible: Bool {
+        if #available(macOS 26.0, *) { return state.pinned }
+        return true
+    }
+
     var body: some View {
         Color.clear.frame(height: height)
-            .glassSurface(.bar, in: .rectangle, visible: state.pinned)
+            .glassSurface(.bar, in: .rectangle, visible: visible)
             .animation(.easeOut(duration: 0.15), value: state.pinned)
             .allowsHitTesting(false)
     }
@@ -79,16 +85,17 @@ struct BangumiTabBar: View {
 
     var body: some View {
         // macOS 26+ 的工具栏自己给控件铺玻璃，再铺一层会出现双圈；旧系统才用自己的表面。
+        // 表面本身就是轨道：分段控件不再垫灰底，否则会把毛玻璃盖成纯灰。
         if #available(macOS 26.0, *) {
-            tabs(height: 32, showsTrack: false)
+            tabs(height: 32)
         } else {
-            tabs(height: 28, showsTrack: true).glassSurface(.control, in: .capsule)
+            tabs(height: 28).glassSurface(.control, in: .control(height: 32))
         }
     }
 
-    private func tabs(height: CGFloat, showsTrack: Bool) -> some View {
+    private func tabs(height: CGFloat) -> some View {
         FullWidthSegmented(options: BangumiViewModel.Tab.allCases.map { ($0.title, $0) }, selection: $model.tab,
-                           height: height, showsTrack: showsTrack)
+                           height: height, showsTrack: false)
             .frame(width: 288)
     }
 }
@@ -146,7 +153,8 @@ private struct BangumiHero: View {
     let swipes: HeroSwipe
 
     @EnvironmentObject private var appState: AppState
-    @State private var index = 0
+    /// 一直累加，对总数取余得到当前是哪一部：首尾相接就是普通的下一张，不用倒着滑回去。
+    @State private var position = 0
     @State private var drag: CGFloat = 0
     @State private var hovering = false
     @State private var dragging = false
@@ -155,55 +163,79 @@ private struct BangumiHero: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let timer = Timer.publish(every: 8, on: .main, in: .common).autoconnect()
 
+    private var index: Int { wrapped(position) }
+    private func wrapped(_ slot: Int) -> Int { cards.isEmpty ? 0 : ((slot % cards.count) + cards.count) % cards.count }
+    /// 画着的几个位置：当前和左右各两张。
+    private var slots: [Int] { cards.count > 1 ? Array(position - 2 ... position + 2) : [position] }
+
     var body: some View {
         // 高度跟托管视图走：顶部回弹时会比 `height` 高，画面随之放大填满。
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
             let height = max(geo.size.height, 1)
+            // 渐变每一页都一样，固定不动，只有画面和文字在滑：macOS 12 上跟着滑的渐变会和图片错开。
             ZStack(alignment: .topLeading) {
-                ForEach(cards.indices, id: \.self) { i in
-                    page(cards[i], width: width, height: height)
-                        .offset(x: CGFloat(i - index) * width + drag)
-                        .accessibilityHidden(i != index)
-                }
+                sliding(width: width) { artwork($0, width: width, height: height) }
+                scrim
+                sliding(width: width) { caption($0, width: width, height: height) }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .onReceive(swipes.events) { swipe(dx: $0.dx, ended: $0.ended, stride: width) }
             .clipped()
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 6)
-                .onChanged { v in dragging = true; drag = rubber(v.translation.width) }
+                .onChanged { v in dragging = true; drag = cards.count > 1 ? v.translation.width : 0 }
                 .onEnded { v in finish(predicted: v.predictedEndTranslation.width, stride: width) })
-            .overlay(alignment: .leading) { arrow("chevron.left", "上一部", show: hovering && index > 0) { go(index - 1) } }
-            .overlay(alignment: .trailing) { arrow("chevron.right", "下一部", show: hovering && index < cards.count - 1) { go(index + 1) } }
+            .overlay(alignment: .leading) { arrow("chevron.left", "上一部", show: hovering && cards.count > 1) { go(by: -1) } }
+            .overlay(alignment: .trailing) { arrow("chevron.right", "下一部", show: hovering && cards.count > 1) { go(by: 1) } }
             .overlay(alignment: .bottomTrailing) { dots }
             // 箭头不动，跟着当前这一页的图片变。
             .glassImage(cards.indices.contains(index) ? lumas[cards[index].seasonID] : nil, size: CGSize(width: width, height: height))
         }
         .focusable()
         .onMoveCommand { direction in
-            if direction == .left { go(index - 1) } else if direction == .right { go(index + 1) }
+            if direction == .left { go(by: -1) } else if direction == .right { go(by: 1) }
         }
         .onHover { hovering = $0 }
         .onReceive(timer) { _ in
             guard !hovering, !dragging, !reduceMotion, cards.count > 1 else { return }
-            go((index + 1) % cards.count)
+            go(by: 1)
         }
     }
 
-    private func page(_ card: BangumiCard, width: CGFloat, height: CGFloat) -> some View {
+    private func sliding<Content: View>(width: CGFloat, @ViewBuilder content: @escaping (BangumiCard) -> Content) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(slots, id: \.self) { slot in
+                content(cards[wrapped(slot)])
+                    .offset(x: CGFloat(slot - position) * width + drag)
+                    .accessibilityHidden(slot != position)
+                    .transition(.identity)
+            }
+        }
+    }
+
+    private func artwork(_ card: BangumiCard, width: CGFloat, height: CGFloat) -> some View {
+        Color(white: 0.14)
+            .frame(width: width, height: height)
+            .overlay { CachedAsyncImage(url: card.horizontalCover ?? card.cover, maximumPixelSize: 2200, onLuma: { lumas[card.seasonID] = $0 }) }
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture { appState.openBangumi(card.seasonID) }
+            .accessibilityHidden(true)
+    }
+
+    private var scrim: some View {
+        ZStack {
+            LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .clear, location: 0.3),
+                                   .init(color: .black.opacity(0.75), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .leading, endPoint: .center)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func caption(_ card: BangumiCard, width: CGFloat, height: CGFloat) -> some View {
         ZStack(alignment: .bottomLeading) {
-            Color(white: 0.14)
-                .frame(width: width, height: height)
-                .overlay { CachedAsyncImage(url: card.horizontalCover ?? card.cover, maximumPixelSize: 2200, onLuma: { lumas[card.seasonID] = $0 }) }
-                .clipped()
-                .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .clear, location: 0.3),
-                                                .init(color: .black.opacity(0.75), location: 1)],
-                                        startPoint: .top, endPoint: .bottom))
-                .overlay(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .leading, endPoint: .center))
-                .contentShape(Rectangle())
-                .onTapGesture { appState.openBangumi(card.seasonID) }
-                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 10) {
                 Text(card.title)
                     .font(.system(size: 34, weight: .heavy))
@@ -243,6 +275,7 @@ private struct BangumiHero: View {
             .padding(.leading, BangumiLayout.inset)
             .padding(.bottom, 28)
         }
+        .frame(width: width, height: height, alignment: .bottomLeading)
         .glassImage(lumas[card.seasonID], size: CGSize(width: width, height: height))
     }
 
@@ -257,7 +290,7 @@ private struct BangumiHero: View {
     private var dots: some View {
         HStack(spacing: 8) {
             ForEach(cards.indices, id: \.self) { i in
-                Button { go(i) } label: {
+                Button { go(to: i) } label: {
                     Circle().fill(Color.white.opacity(i == index ? 0.95 : 0.35))
                         .frame(width: 7, height: 7)
                         .frame(width: 10, height: 20).contentShape(Rectangle())
@@ -286,31 +319,31 @@ private struct BangumiHero: View {
 
     // MARK: 翻页
 
-    /// 到头了再拽就加阻尼。
-    private func rubber(_ x: CGFloat) -> CGFloat {
-        let blocked = (x > 0 && index == 0) || (x < 0 && index == cards.count - 1)
-        // 通栏画面到头时不让开缝。
-        return blocked ? 0 : x
+    private func go(by delta: Int) {
+        let target = position + (cards.count > 1 ? delta : 0)
+        if reduceMotion { position = target; drag = 0 }
+        else { withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { position = target; drag = 0 } }
     }
 
-    private func go(_ i: Int) {
-        let target = min(max(i, 0), cards.count - 1)
-        if reduceMotion { index = target; drag = 0 }
-        else { withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { index = target; drag = 0 } }
+    /// 指示点：走近的那一边。
+    private func go(to i: Int) {
+        var delta = wrapped(i - index)
+        if delta > cards.count / 2 { delta -= cards.count }
+        go(by: delta)
     }
 
     private func finish(predicted: CGFloat, stride: CGFloat) {
         dragging = false
         let moved = drag
-        if moved < -stride * 0.15 || (moved < 0 && predicted < -stride * 0.4) { go(index + 1) }
-        else if moved > stride * 0.15 || (moved > 0 && predicted > stride * 0.4) { go(index - 1) }
-        else { go(index) }
+        if moved < -stride * 0.15 || (moved < 0 && predicted < -stride * 0.4) { go(by: 1) }
+        else if moved > stride * 0.15 || (moved > 0 && predicted > stride * 0.4) { go(by: -1) }
+        else { go(by: 0) }
     }
 
     private func swipe(dx: CGFloat, ended: Bool, stride: CGFloat) {
         if ended { if dragging { finish(predicted: drag * 2, stride: stride) }; return }
         dragging = true
-        drag = rubber(drag + dx)
+        drag = cards.count > 1 ? drag + dx : 0
     }
 }
 
@@ -345,7 +378,7 @@ private struct BangumiIndexTab: View {
                         }
                     } else if model.indexCards.isEmpty, model.indexError == nil {
                         HStack(spacing: 8) {
-                            ForEach(0..<7, id: \.self) { _ in SkeletonBar(width: 84, height: 30, radius: 15) }
+                            ForEach(0..<7, id: \.self) { _ in SkeletonBar(width: 84, height: 30, radius: ControlCorner.radius(30)) }
                         }
                         .skeletonShimmer()
                     }

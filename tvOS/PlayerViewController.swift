@@ -84,6 +84,17 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         if isBeingDismissed { heartbeat() }
     }
 
+    private var watchdog: PlaybackWatchdog?
+
+    /// 长时间断网后在原位置重新装载（见 `PlaybackWatchdog`）。
+    private func watchStream() {
+        guard watchdog == nil, let player else { return }
+        watchdog = PlaybackWatchdog(player: player, isLive: { false }) { [weak self] in
+            guard let self, let time = self.player?.currentTime().seconds, time.isFinite else { return }
+            load(page: pageIndex, resumeAt: time, exact: true)
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         guard isBeingDismissed else { return }
@@ -93,6 +104,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         if let timeObserver { player?.removeTimeObserver(timeObserver); self.timeObserver = nil }
         player?.pause()
         player?.replaceCurrentItem(with: nil)
+        watchdog?.stop(); watchdog = nil
         LocalHLSBridge.shared.cancelAllPending()
     }
 
@@ -185,6 +197,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         player?.pause()
         LocalHLSBridge.shared.setPrefetchEnabled(false)
         LocalHLSBridge.shared.cancelAllPending()
+        watchStream()
         loadTask = Task {
             do {
                 let streams = try await PlaybackService.shared.streamCandidates(bvid: video.bvid, cid: cid, quality: preferredQuality)

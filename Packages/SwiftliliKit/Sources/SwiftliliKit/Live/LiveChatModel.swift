@@ -31,10 +31,17 @@ public final class LiveChatModel: ObservableObject {
     @Published public private(set) var onlineCount: Int?
     @Published public private(set) var state: ConnectionState = .idle
     @Published public private(set) var giftIcons: [Int: URL] = [:]
+    /// 荣耀等级 → 勋章图。所有直播间一样，取到一次就留着。
+    @Published public private(set) var wealthIcons: [Int: URL] = LiveChatModel.cachedWealthIcons
+    private static var cachedWealthIcons: [Int: URL] = [:]
     /// 服务端通知"开播 / 下播"时回调。
     public var onRoomStatusChange: ((Bool) -> Void)?
-    /// 每个刷新周期里到达的弹幕文字（纯文字弹幕），用来在画面上滚动显示。
-    public var onDanmakuTexts: (([String]) -> Void)?
+    /// 每个刷新周期里到达的弹幕，用来在画面上滚动显示。大表情弹幕只取文字。
+    public var onDanmaku: (([LiveDanmakuMessage]) -> Void)?
+    /// 当前账号在这个直播间一条弹幕最多几个字。
+    @Published public private(set) var danmakuLimit = 20
+    private var roomID: Int64?
+    private var viewerUID: Int64 = 0
 
     public init() {}
 
@@ -55,8 +62,13 @@ public final class LiveChatModel: ObservableObject {
     public func start(roomID: Int64, uid: Int64) {
         stop()
         state = .connecting
+        self.roomID = roomID
+        viewerUID = uid
+        danmakuLimit = 20
         startFlushTimer()
+        if uid > 0 { Task { await loadDanmakuLimit(roomID: roomID) } }
         Task { await loadGiftIcons(roomID: roomID) }
+        Task { await loadWealthIcons() }
         connectionTask = Task { [weak self] in
             var attempt = 0
             while !Task.isCancelled {
@@ -89,7 +101,60 @@ public final class LiveChatModel: ObservableObject {
         flushTimer?.invalidate()
         flushTimer = nil
         pending.removeAll()
+        roomID = nil
         state = .idle
+    }
+
+    // MARK: - 发弹幕
+
+    private var emoticonCache: (roomID: Int64, packages: [EmotePackage])?
+
+    public var canSend: Bool { roomID != nil }
+
+    /// 发出去的弹幕会由服务器经消息连接推回来，这里不自己插一条。
+    public func send(_ text: String) async throws {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { throw APIError.server(code: -1, message: "弹幕内容不能为空") }
+        guard message.count <= danmakuLimit else { throw APIError.server(code: -1, message: "弹幕不能超过 \(danmakuLimit) 个字") }
+        try await post(message, isEmoticon: false)
+    }
+
+    /// 大表情单独成一条弹幕。
+    public func sendEmoticon(_ unique: String) async throws { try await post(unique, isEmoticon: true) }
+
+    /// 这个直播间能用的表情包；同一个房间只取一次。
+    public func emoticonPackages() async throws -> [EmotePackage] {
+        guard let roomID else { throw APIError.server(code: -1, message: "直播间还没连上") }
+        if let cached = emoticonCache, cached.roomID == roomID { return cached.packages }
+        let response = try await APIClient.shared.send(LiveEmoticonsEndpoint(roomID: roomID))
+        guard response.code == 0, let data = response.data else {
+            throw APIError.server(code: response.code, message: response.message)
+        }
+        let packages = data.packages
+        emoticonCache = (roomID, packages)
+        return packages
+    }
+
+    private func post(_ message: String, isEmoticon: Bool) async throws {
+        guard let roomID else { throw APIError.invalidResponse }
+        let cookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.domain.hasSuffix("bilibili.com") }
+        guard cookies.contains(where: { $0.name == "SESSDATA" }),
+              let csrf = cookies.first(where: { $0.name == "bili_jct" })?.value else {
+            throw APIError.server(code: -1, message: "请先登录后再发送弹幕")
+        }
+        let response = try await APIClient.shared.send(SendLiveDanmakuEndpoint(roomID: roomID, message: message, csrf: csrf, isEmoticon: isEmoticon))
+        let note = response.message ?? response.msg ?? ""
+        guard response.code == 0 else { throw APIError.server(code: response.code, message: note) }
+        // 被屏蔽词拦下时接口仍返回成功，只在说明里给一个字母。
+        if note == "f" { throw APIError.server(code: -1, message: "弹幕含屏蔽词，没有发出") }
+        if note == "k" { throw APIError.server(code: -1, message: "弹幕含主播设置的屏蔽词，没有发出") }
+    }
+
+    private func loadDanmakuLimit(roomID: Int64) async {
+        guard let response = try? await APIClient.shared.send(LiveDanmuLimitEndpoint(roomID: roomID)),
+              response.code == 0, let length = response.data?.property.danmu.length, length > 0,
+              self.roomID == roomID else { return }
+        danmakuLimit = length
     }
 
     // MARK: - 连接
@@ -175,6 +240,14 @@ public final class LiveChatModel: ObservableObject {
         giftIcons = icons
     }
 
+    private func loadWealthIcons() async {
+        guard wealthIcons.isEmpty,
+              let response = try? await APIClient.shared.send(LiveWealthAssetsEndpoint()),
+              response.code == 0, let content = response.data?.content else { return }
+        wealthIcons = LiveWealthAssetsEndpoint.icons(in: content)
+        Self.cachedWealthIcons = wealthIcons
+    }
+
     // MARK: - 缓冲与刷新
 
     private func startFlushTimer() {
@@ -193,12 +266,13 @@ public final class LiveChatModel: ObservableObject {
 
         var appended: [Item] = []
         var lowPriority = 0
-        var overlayTexts: [String] = []
+        var overlay: [LiveDanmakuMessage] = []
         for event in events {
             switch event {
-            case .danmaku(let message):
+            case .danmaku(var message):
+                message.isOwn = viewerUID > 0 && message.userID == viewerUID
                 appended.append(make(.danmaku(message)))
-                if message.stickerURL == nil, !message.text.isEmpty { overlayTexts.append(message.text) }
+                if !message.text.isEmpty { overlay.append(message) }
             case .gift(let gift): appended.append(make(.gift(gift)))
             case .superChat(let sc): appended.append(make(.superChat(sc)))
             case .guardBuy(let name, let gift): appended.append(make(.guardBuy(name, gift)))
@@ -218,7 +292,7 @@ public final class LiveChatModel: ObservableObject {
                 onRoomStatusChange?(false)
             }
         }
-        if !overlayTexts.isEmpty { onDanmakuTexts?(overlayTexts) }
+        if !overlay.isEmpty { onDanmaku?(overlay) }
         guard !appended.isEmpty else { return }
         var next = items + appended
         if next.count > Self.maximumItems { next.removeFirst(next.count - Self.maximumItems) }
@@ -234,7 +308,7 @@ public final class LiveChatModel: ObservableObject {
             case 3: pending.append(.superChat(.init(userName: "测试用户\(n)", text: "这是一条比较长的醒目留言，用来看换行之后卡片高度对不对，第 \(n) 条", price: 30, medal: .init(name: "测试牌", level: 12, color: 0x5D7B9E))))
             case 5: pending.append(.enter(userName: "测试用户\(n)"))
             case 6: pending.append(.guardBuy(userName: "测试用户\(n)", giftName: "舰长"))
-            default: pending.append(.danmaku(.init(userID: 1, userName: "测试用户\(n)", text: n % 3 == 0 ? "第 \(n) 条，长一点的弹幕文字，看两行的时候行高和行距有没有问题，会不会被截断" : "第 \(n) 条", userLevel: n % 40, medal: n % 2 == 0 ? .init(name: "测试牌", level: 7, color: 0xC85DC4) : nil, stickerURL: nil, emotes: [:])))
+            default: pending.append(.danmaku(.init(userID: 1, userName: "测试用户\(n)", text: n % 3 == 0 ? "第 \(n) 条，长一点的弹幕文字，看两行的时候行高和行距有没有问题，会不会被截断" : "第 \(n) 条", guardLevel: n % 5 < 4 ? n % 5 : 0, guardIconURL: LiveChatParser.defaultGuardIcons[n % 5].flatMap(URL.init(string:)), wealthLevel: n % 40, medal: n % 2 == 0 ? .init(name: "测试牌", level: 7, color: 0xC85DC4) : nil, stickerURL: nil, emotes: [:])))
             }
         }
     }

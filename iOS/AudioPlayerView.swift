@@ -97,6 +97,15 @@ struct AudioStage: View {
             }
             .buttonStyle(MetalKeyStyle())
             .accessibilityLabel("切回看视频")
+            SleepTimerMenu { active in
+                Image(systemName: active ? "moon.zzz.fill" : "moon.zzz")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(active ? Color("AccentColor") : .white)
+                    .frame(width: 40, height: 34)
+                    .background(MetalKey(down: false))
+                    .padding(.bottom, 4)
+                    .frame(minHeight: 44)
+            }
             AirPlayButton()
                 .frame(width: 40, height: 34)
                 .background(MetalKey(down: false))

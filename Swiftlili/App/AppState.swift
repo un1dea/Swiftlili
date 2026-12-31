@@ -15,7 +15,7 @@ enum SearchKind: String, CaseIterable, Identifiable {
 }
 
 enum AppDestination: String, CaseIterable, Identifiable {
-    case home, popular, search, video, user, dynamic, live, liveRoom, bangumi, bangumiDetail, profile, watchLater, favorites, history, following, fans
+    case home, popular, search, video, user, dynamic, live, liveRoom, bangumi, bangumiDetail, profile, watchLater, favorites, history, following, fans, follows, messages, article
 
     var id: String { rawValue }
 
@@ -33,10 +33,13 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .bangumiDetail: "番剧详情"
         case .watchLater: "稍后再看"
         case .favorites: "收藏"
+        case .follows: "追番"
         case .history: "历史"
         case .following: "关注"
         case .fans: "我的粉丝"
         case .profile: "个人中心"
+        case .messages: "消息"
+        case .article: "专栏"
         }
     }
 
@@ -53,9 +56,12 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .bangumi, .bangumiDetail: "tv"
         case .watchLater: "clock"
         case .favorites: "star"
+        case .follows: "heart"
         case .history: "clock.arrow.circlepath"
         case .following, .fans: "person.2"
         case .profile: "person.crop.circle"
+        case .messages: "envelope"
+        case .article: "doc.richtext"
         }
     }
 
@@ -70,18 +76,20 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .profile: "SidebarProfile"
         case .watchLater: "SidebarWatchLater"
         case .favorites: "SidebarFavorites"
+        case .follows: "SidebarFollowBangumi"
         case .history: "SidebarHistory"
         case .following: "SidebarFollowing"
+        case .messages: "SidebarMessages"
         default: nil
         }
     }
 
     var appearsInSidebar: Bool {
         switch self {
-        case .home, .popular, .live, .bangumi, .profile, .watchLater, .favorites, .history, .following:
+        case .home, .popular, .live, .bangumi, .profile, .watchLater, .favorites, .follows, .history, .following, .messages:
             true
         // 「动态」已并入「关注」页。
-        case .search, .video, .user, .liveRoom, .bangumiDetail, .dynamic, .fans:
+        case .search, .video, .user, .liveRoom, .bangumiDetail, .dynamic, .fans, .article:
             false
         }
     }
@@ -147,6 +155,8 @@ final class AppState: ObservableObject {
     @Published var selectedUserMID: Int64?
     /// 当前直播间。直播间是**独立于视频页**的一个页面（`.liveRoom`）。
     @Published var selectedLiveRoomID: Int64?
+    /// 当前阅读的专栏 / 图文（`.article`）。
+    @Published var selectedArticle: ArticleRef?
     /// 当前番剧详情页的 season_id（`.bangumiDetail`）。
     @Published var selectedBangumiSeasonID: Int64?
     /// 当前视频页播放的是哪一部番剧（决定右侧"选集"用番剧的分集）。普通视频为 nil。
@@ -174,6 +184,7 @@ final class AppState: ObservableObject {
         var liveRoomID: Int64?
         var bangumiSeasonID: Int64?
         var seasonID: Int64?
+        var article: ArticleRef?
         var sidebarUser: SidebarUser?
     }
 
@@ -215,6 +226,7 @@ final class AppState: ObservableObject {
             liveRoomID: selectedLiveRoomID,
             bangumiSeasonID: selectedBangumiSeasonID,
             seasonID: selectedSeasonID,
+            article: selectedArticle,
             sidebarUser: currentSidebarUser
         )
     }
@@ -230,6 +242,7 @@ final class AppState: ObservableObject {
         selectedLiveRoomID = entry.liveRoomID
         selectedBangumiSeasonID = entry.bangumiSeasonID
         selectedSeasonID = entry.seasonID
+        selectedArticle = entry.article
         sidebarUser = entry.sidebarUser
         if entry.selection == .video { videoPresentationID += 1 }
         if entry.selection == .liveRoom { liveRoomPresentationID += 1 }
@@ -316,6 +329,13 @@ final class AppState: ObservableObject {
         selectedLiveRoomID = roomID
         liveRoomPresentationID += 1
         selection = .liveRoom
+    }
+
+    func openArticle(_ ref: ArticleRef) {
+        guard selection != .article || selectedArticle != ref else { return }
+        navigationHistory.append(snapshot())
+        selectedArticle = ref
+        selection = .article
     }
 
     func openBangumi(_ seasonID: Int64) {
