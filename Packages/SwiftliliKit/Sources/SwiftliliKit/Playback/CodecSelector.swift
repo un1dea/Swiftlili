@@ -2,11 +2,15 @@ import Foundation
 import AVFoundation
 import VideoToolbox
 import SwiftliliKit
+#if os(macOS)
+import AppKit
+#endif
 
 public enum CodecSelector {
     /// 设置里的「最佳画质」：不指定档位，取账号和视频给得出的最高一档。
     public static let bestQuality = 0
 
+    @MainActor
     public static func video(from streams: [DASHStream], quality: Int) -> DASHStream? {
         // 本机呈现不了的动态范围一律不选（清晰度菜单里也不列）。
         let presentable = streams.filter { canPresent(quality: $0.id) }
@@ -26,12 +30,25 @@ public enum CodecSelector {
 
     /// 档位的动态范围本机能不能正常呈现：杜比视界（126）要能硬解且能以 HDR 显示；
     /// HDR（125）/ HDR Vivid（129）只要能以 HDR 显示。清晰度菜单用它过滤档位。
+    @MainActor
     public static func canPresent(quality: Int) -> Bool {
         switch quality {
-        case 126: return AVPlayer.eligibleForHDRPlayback && VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC)
-        case 125, 129: return AVPlayer.eligibleForHDRPlayback
+        case 126: return showsHDR && VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC)
+        case 125, 129: return showsHDR
         default: return true
         }
+    }
+
+    /// 能否以 HDR 显示。Mac mini 接外接 HDR 屏有「系统开关为否、HDR 档位整个消失」的反馈，所以 macOS 上再认一下屏幕
+    /// 自己报的能力。这种情况下 `LocalHLSBridge` 仍按系统开关、不声明 HDR（声明了系统会拒绝整条流）。
+    @MainActor
+    private static var showsHDR: Bool {
+        if AVPlayer.eligibleForHDRPlayback { return true }
+        #if os(macOS)
+        return NSScreen.screens.contains { $0.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 }
+        #else
+        return false
+        #endif
     }
 
     public static func audio(from streams: [DASHStream]) -> DASHStream? {

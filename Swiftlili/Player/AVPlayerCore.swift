@@ -41,8 +41,19 @@ final class AVPlayerCore {
     /// 画面视图（`AVPlayerLayer`）。
     let surface = AVPlayerSurfaceView()
     let player = AVPlayer()
-    /// 全屏过渡动画用的第二个画面图层（同一个播放器）。
-    func makePlayerLayer() -> AVPlayerLayer { AVPlayerLayer(player: player) }
+    /// 全屏过渡用的第二份画面，见 `PlayerMirror`。取帧口刚挂上时首帧要等 0.1～0.2 秒，
+    /// 所以第一次用到才挂，之后跟着这个播放项留着：没全屏过就没有开销，退出和再次进入不用等。
+    func makeMirror() -> PlayerMirror? {
+        guard let item = player.currentItem else { return nil }
+        if let output = mirrorOutput, mirrorItem === item { return PlayerMirror(output: output) }
+        let output = PlayerMirror.makeOutput()
+        item.add(output)
+        mirrorItem = item
+        mirrorOutput = output
+        return PlayerMirror(output: output)
+    }
+    private weak var mirrorItem: AVPlayerItem?
+    private var mirrorOutput: AVPlayerItemVideoOutput?
     /// 控制条上各控件身后画面的明暗。
     private(set) lazy var backdrop = BackdropSampler(player: player, layer: surface.playerLayer)
 

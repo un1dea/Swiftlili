@@ -753,10 +753,11 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     private func prepareTransition(for window: NSWindow, backdrop: CGRect, cornerRadius: CGFloat = 0) -> Bool {
-        guard let screen = window.screen, let videoRect = screenRect(ofVideoIn: videoSurface) else { return false }
+        guard let screen = window.screen, let videoRect = screenRect(ofVideoIn: videoSurface),
+              let mirror = Self.core.makeMirror() else { return false }
         flight.cancel()
         armTransitionWatchdog(window)
-        transition.prepare(Self.core.makePlayerLayer(), on: screen, videoRect: videoRect, backdropRect: backdrop,
+        transition.prepare(mirror, on: screen, videoRect: videoRect, backdropRect: backdrop,
                            cornerRadius: cornerRadius)
         return true
     }
@@ -903,8 +904,11 @@ final class PlaybackController: NSObject, ObservableObject {
         window.alphaValue = 1
         guard transition.isActive else { return }
         window.displayIfNeeded()
-        // 主窗口的画面上屏之后再撤，中间不会空一下。
-        after(0.06, token, window) { controller, _ in controller.transition.cancel() }
+        // 主窗口的画面上屏之后先把过渡窗口变透明，晚点再撤：直接撤掉铺满屏幕的窗口，屏幕会暗一帧。
+        after(0.06, token, window) { controller, window in
+            controller.transition.hide()
+            controller.after(0.06, token, window) { controller, _ in controller.transition.cancel() }
+        }
     }
 
     /// 系统回调没来齐时的兜底：绝不能把主窗口留在透明状态。

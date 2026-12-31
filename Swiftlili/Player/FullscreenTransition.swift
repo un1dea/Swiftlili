@@ -4,14 +4,15 @@ import AVFoundation
 /// 进出视频全屏的过渡动画。
 ///
 /// 系统默认的全屏动画缩放的是窗口快照，画面会停住。这里接管它：一个盖在最上面的透明过渡窗口里，
-/// 用**另一个** `AVPlayerLayer`（同一个播放器）和一块黑底做动画，主窗口在下面隐藏着重新排版。
+/// 用播放画面的另一份（`PlayerMirror`）和一块黑底做动画，主窗口在下面隐藏着重新排版。
 /// 画布本身不能跨窗口搬：搬过去要重新出画，会黑一两帧。
 /// 时机与状态切换在 `PlaybackController`，这里只管过渡窗口。
 @MainActor
 final class FullscreenTransition {
     private(set) var window: NSWindow?
     private let backdrop = CALayer()
-    private var video: AVPlayerLayer?
+    private var mirror: PlayerMirror?
+    private var video: AVSampleBufferDisplayLayer? { mirror?.layer }
     /// 进出共用：缓起缓停。一上来就冲的减速曲线显得急，退出时起步几帧系统还在切桌面空间，也会跳。
     private let timing = CAMediaTimingFunction(controlPoints: 0.35, 0, 0.15, 1)
 
@@ -22,7 +23,7 @@ final class FullscreenTransition {
 
 
     /// 建好过渡窗口：画面原地盖在现在的画面上，黑底此时看不见。`videoRect`、`backdropRect` 是屏幕坐标。
-    func prepare(_ layer: AVPlayerLayer, on screen: NSScreen, videoRect: CGRect, backdropRect: CGRect,
+    func prepare(_ mirror: PlayerMirror, on screen: NSScreen, videoRect: CGRect, backdropRect: CGRect,
                  cornerRadius: CGFloat) {
         cancel()
         let window = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -39,7 +40,8 @@ final class FullscreenTransition {
         content.wantsLayer = true
         window.contentView = content
         self.window = window
-        video = layer
+        self.mirror = mirror
+        let layer = mirror.layer
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         backdrop.backgroundColor = NSColor.black.cgColor
@@ -58,16 +60,16 @@ final class FullscreenTransition {
 
     /// 画面图层出画之后回调；最多等 0.4 秒。
     func whenReady(_ action: @escaping @MainActor () -> Void) {
-        if video?.isReadyForDisplay == true { action() } else { poll(video, tries: 0, action) }
+        if mirror?.hasFrame == true { action() } else { poll(mirror, tries: 0, action) }
     }
 
-    private func poll(_ layer: AVPlayerLayer?, tries: Int, _ action: @escaping @MainActor () -> Void) {
-        guard let layer, layer === video else { return }
-        if layer.isReadyForDisplay || tries >= 40 {
+    private func poll(_ waiting: PlayerMirror?, tries: Int, _ action: @escaping @MainActor () -> Void) {
+        guard let waiting, waiting === mirror else { return }
+        if waiting.hasFrame || tries >= 40 {
             // 再让一帧：出画标记置位时这一帧可能还没提交到屏幕。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { if layer === self.video { action() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { if waiting === self.mirror { action() } }
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.poll(layer, tries: tries + 1, action) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.poll(waiting, tries: tries + 1, action) }
         }
     }
 
@@ -106,10 +108,14 @@ final class FullscreenTransition {
         CATransaction.commit()
     }
 
+    /// 看不见了但还在屏幕上。
+    func hide() { window?.alphaValue = 0 }
+
     func cancel() {
-        video?.player = nil
+        video?.removeAllAnimations()
         video?.removeFromSuperlayer()
-        video = nil
+        mirror?.stop()
+        mirror = nil
         backdrop.removeAllAnimations()
         backdrop.removeFromSuperlayer()
         window?.orderOut(nil)
