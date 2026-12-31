@@ -613,6 +613,7 @@ final class VideoDetailViewModel: ObservableObject {
         } else {
             availableQualities = Array(zip(payload.acceptQuality, payload.acceptDescription)).map { ($0.0, $0.1) }
         }
+        availableQualities.removeAll { !CodecSelector.canPresent(quality: $0.0) }
         let serverVIPQualities = payload.supportFormats?
             .filter { $0.needVIP == true }
             .map(\.quality) ?? []

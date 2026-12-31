@@ -205,7 +205,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 quality = chosen?.id ?? streams.payload.quality
                 let present = Set(streams.payload.dash.video.map(\.id))
                 qualities = zip(streams.payload.acceptQuality, streams.payload.acceptDescription)
-                    .filter { present.contains($0.0) }.map { (qn: $0.0, title: $0.1) }
+                    .filter { present.contains($0.0) && CodecSelector.canPresent(quality: $0.0) }.map { (qn: $0.0, title: $0.1) }
                 // 有 HEVC 硬解时同一清晰度优先用 HEVC（更省带宽）；没有这一路就沿用默认的 AVC。
                 var videoURLs = streams.video
                 if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),

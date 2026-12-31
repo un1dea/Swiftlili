@@ -1,8 +1,9 @@
 import SwiftUI
 import SwiftliliKit
 
-/// 设置页（「我的」里进入；未登录也能进）。分区与 macOS 版一致：通用 / 播放 / 弹幕 / 缓存。
+/// 设置页（「我的」里进入；未登录也能进）。分区与 macOS 版一致：通用 / 播放 / 弹幕 / 缓存 / 关于。
 struct MobileSettingsScreen: View {
+    var showsAbout = false
     @EnvironmentObject private var settings: MobileSettings
     @Environment(\.dismiss) private var dismiss
     @State private var cacheBytes = 0
@@ -89,6 +90,12 @@ struct MobileSettingsScreen: View {
                         .disabled(cacheBytes == 0)
                 } header: { Text("缓存") } footer: {
                     Text("缓存的封面和头像可以随时清除，之后会按需重新下载。")
+                }
+
+                if showsAbout {
+                    Section {
+                        NavigationLink("关于") { AboutScreen() }
+                    }
                 }
             }
             .scrollDismissesKeyboard(.immediately)

@@ -355,6 +355,7 @@ final class VideoPageModel: ObservableObject {
         } else {
             list = zip(payload.acceptQuality, payload.acceptDescription).map { QualityOption(qn: $0.0, title: $0.1) }
         }
+        list.removeAll { !CodecSelector.canPresent(quality: $0.qn) }
         let real = list.filter { present.contains($0.qn) }
         return real.isEmpty ? list : real
     }

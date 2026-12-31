@@ -11,9 +11,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<!-- 图片大图长按保存：只申请「写入」，不读相册。 -->
+	<!-- 图片大图长按保存、关于页保存收款码：只申请「写入」，不读相册。 -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于把你长按选择的图片保存到相册。</string>
+	<string>用于把你选择保存的图片写入相册。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

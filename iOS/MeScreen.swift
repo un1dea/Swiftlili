@@ -37,7 +37,8 @@ struct MeScreen: View {
                     }
             }
         }
-        .sheet(isPresented: $showSettings) { MobileSettingsScreen() }
+        // 登录后「关于」在右上角的更多菜单里；登录页没有这个菜单，从设置里进。
+        .sheet(isPresented: $showSettings) { MobileSettingsScreen(showsAbout: session.user == nil || Self.debugForceLogin) }
         .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
         .toolbar(sideBar ? .visible : .hidden, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -407,6 +408,7 @@ private struct ProfileView: View {
     @StateObject private var tabProgress = PagerProgress()
     @State private var showLogoutConfirm = false
     @State private var showFollowings = false
+    @State private var showAbout = false
     @State private var showEditProfile = false
     @State private var showFans = false
     @State private var showDynamics = false
@@ -457,6 +459,7 @@ private struct ProfileView: View {
         }
         .sheet(isPresented: $showFollowings, onDismiss: { Task { await loadStats() } }) { FollowingsScreen(mid: user.id) }
         .sheet(isPresented: $showEditProfile) { EditProfileScreen().environmentObject(session) }
+        .sheet(isPresented: $showAbout) { AboutSheet() }
         .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { session.logOut() }
             Button("取消", role: .cancel) {}
@@ -601,6 +604,9 @@ private struct ProfileView: View {
                     }
                     Button { onSettings() } label: {
                         Label("设置", systemImage: "gearshape")
+                    }
+                    Button { showAbout = true } label: {
+                        Label("关于", systemImage: "info.circle")
                     }
                     Divider()
                     Button(role: .destructive) {

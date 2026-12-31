@@ -92,8 +92,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
         var info = "#EXT-X-STREAM-INF:BANDWIDTH=\(max(bandwidth, 100_000)),AUDIO=\"aud\",CLOSED-CAPTIONS=NONE"
         if !subtitles.isEmpty { info += ",SUBTITLES=\"sub\"" }
         var videoCodec = vCodec
-        #if os(iOS)
-        // HDR / 杜比视界要在 master 里声明，否则系统按 SDR 处理，画面亮度不对。
+        // HDR / 杜比视界要在 master 里声明（三端一样）：不声明，iOS 按 SDR 处理、亮度不对，macOS 直接打不开（-12927）。
         var hdr = ""
         if AVPlayer.eligibleForHDRPlayback {
             let range = Self.dynamicRange(in: vi.initData)
@@ -102,12 +101,11 @@ public final class LocalHLSBridge: @unchecked Sendable {
             if let value = range.range { hdr += ",VIDEO-RANGE=\(value)" }
         }
         info += hdr
-        // 带 HDR 声明的条目必须同时写分辨率和帧率，缺了真机会整条丢弃，报「不支持的 URL」。
+        // 带 HDR 声明的条目必须同时写分辨率和帧率，缺了会整条丢弃，报「不支持的 URL」。
         if !hdr.isEmpty {
             let size = resolution ?? (1920, 1080)
             info += ",RESOLUTION=\(size.0)x\(size.1)" + String(format: ",FRAME-RATE=%.3f", frameRate ?? 30)
         }
-        #endif
         if let videoCodec, let aCodec { info += ",CODECS=\"\(videoCodec),\(aCodec)\"" }
         if let resolution, !info.contains(",RESOLUTION=") { info += ",RESOLUTION=\(resolution.0)x\(resolution.1)" }
         master += info + "\nv.m3u8\n"

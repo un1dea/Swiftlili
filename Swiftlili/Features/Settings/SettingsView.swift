@@ -3,11 +3,11 @@ import SwiftliliKit
 
 /// 设置窗口（⌘,）。标准的分组表单：一组相关的选项一个分区，说明文字放在分区脚注里，
 /// 开关就是开关，不再有"启用"按钮。按主题分成几页，窗口不用滚很长。
-/// 设置窗口里的四个页面。窗口本身是 AppKit 的工具栏式标签（`SettingsWindowController`），
+/// 设置窗口里的五个页面。窗口本身是 AppKit 的工具栏式标签（`SettingsWindowController`），
 /// 每个标签是一个独立的表单；这样没有 SwiftUI `TabView` 那种灰色标签盒子，
 /// 窗口也能按每页的内容高度调整。
 enum SettingsPane: CaseIterable {
-    case general, playback, danmaku, account
+    case general, playback, danmaku, account, about
 
     var title: String {
         switch self {
@@ -15,6 +15,7 @@ enum SettingsPane: CaseIterable {
         case .playback: "播放"
         case .danmaku: "弹幕"
         case .account: "账号与缓存"
+        case .about: "关于"
         }
     }
 
@@ -24,6 +25,7 @@ enum SettingsPane: CaseIterable {
         case .playback: "play.rectangle"
         case .danmaku: "text.bubble"
         case .account: "person.crop.circle"
+        case .about: "info.circle"
         }
     }
 }
@@ -37,6 +39,7 @@ struct SettingsView: View {
     @State private var cacheBytes: Int64 = 0
     @ObservedObject private var blockList = DanmakuBlockList.shared
     @State private var showsBlockList = false
+    @State private var copiedLink = false
 
     var body: some View {
         Group {
@@ -45,6 +48,7 @@ struct SettingsView: View {
             case .playback: playback
             case .danmaku: danmaku
             case .account: account
+            case .about: about
             }
         }
         .environment(\.isMeasuringSettings, measuring)
@@ -236,6 +240,65 @@ struct SettingsView: View {
                 Text("缓存的封面和头像可以随时清除，之后会按需重新下载。")
             }
         }
+    }
+
+    // MARK: 关于
+
+    private static let repository = URL(string: "https://github.com/un1dea/Swiftlili")!
+    private static let telegram = URL(string: "https://t.me/+VkeW6BCuUh5kNDQ5")!
+
+    private var about: some View {
+        SettingsForm {
+            SettingsGroup {
+                HStack(spacing: 12) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Swiftlili").font(.headline)
+                        Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("GitHub") { NSWorkspace.shared.open(Self.repository) }.buttonStyle(.pill)
+                }
+            } footer: {
+                Text("非官方第三方哔哩哔哩客户端。")
+            }
+            SettingsGroup {
+                HStack(alignment: .top, spacing: 0) {
+                    qrCode("QRTelegram", title: "Telegram 群组") {
+                        HStack(spacing: 8) {
+                            Button("加入群组") { NSWorkspace.shared.open(Self.telegram) }.buttonStyle(.pillProminent)
+                            Button(copiedLink ? "已复制" : "复制链接") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(Self.telegram.absoluteString, forType: .string)
+                                copiedLink = true
+                            }
+                            .buttonStyle(.pill)
+                        }
+                    }
+                    qrCode("QRWeChat", title: "赞助支持") {
+                        Text("用微信扫一扫").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 28)
+                    }
+                }
+                .padding(.vertical, 4)
+            } footer: {
+                Text("赞助完全自愿，不影响任何功能。")
+            }
+        }
+    }
+
+    private func qrCode<Actions: View>(_ image: String, title: String, @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(spacing: 10) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            // 二维码固定白底，深色模式下也能扫。
+            Image(image).resizable().scaledToFit().frame(width: 168, height: 168)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+                .accessibilityLabel(title + "二维码")
+            actions()
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// "屏蔽某类弹幕"与存储的"允许某类弹幕"语义相反，直接绑会让界面与行为反着来。

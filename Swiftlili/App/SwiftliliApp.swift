@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainWindowController.shared = MainWindowController(appState: .shared, settings: .shared)
             MainWindowController.shared.show()
             Task { await AppState.shared.restoreSession() }
+            Task { await AppUpdater.shared.checkOnce() }
             #if DEBUG
             DebugCommands.install()
             #endif

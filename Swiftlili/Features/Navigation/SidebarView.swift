@@ -57,6 +57,7 @@ struct SidebarView: View {
         // 设置在列表外面：窗口矮、列表要滚动时，行不会滚到它底下叠在一起。
         VStack(spacing: 0) {
             list
+            SidebarUpdateButton()
             SidebarSettingsButton()
         }
         .task(id: appState.user?.id) {

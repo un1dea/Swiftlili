@@ -8,9 +8,11 @@ public enum CodecSelector {
     public static let bestQuality = 0
 
     public static func video(from streams: [DASHStream], quality: Int) -> DASHStream? {
+        // 本机呈现不了的动态范围一律不选（清晰度菜单里也不列）。
+        let presentable = streams.filter { canPresent(quality: $0.id) }
+        let streams = presentable.isEmpty ? streams : presentable
         // 取最高档时跳过只有 AV1 的档位：不少设备解不了，会直接播放失败。
-        // 自动取最高档时也跳过设备放不好的动态范围（手动选择不受限制）。
-        let decodable = streams.filter { codecRank($0) < 2 && canPresent(quality: $0.id) }
+        let decodable = streams.filter { codecRank($0) < 2 }
         let availableQuality = quality == bestQuality
             ? (decodable.isEmpty ? streams : decodable).map(\.id).max()
             : streams.map(\.id).filter { $0 <= quality }.max()
@@ -23,8 +25,8 @@ public enum CodecSelector {
     }
 
     /// 档位的动态范围本机能不能正常呈现：杜比视界（126）要能硬解且能以 HDR 显示；
-    /// HDR（125）/ HDR Vivid（129）只要能以 HDR 显示。
-    private static func canPresent(quality: Int) -> Bool {
+    /// HDR（125）/ HDR Vivid（129）只要能以 HDR 显示。清晰度菜单用它过滤档位。
+    public static func canPresent(quality: Int) -> Bool {
         switch quality {
         case 126: return AVPlayer.eligibleForHDRPlayback && VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC)
         case 125, 129: return AVPlayer.eligibleForHDRPlayback

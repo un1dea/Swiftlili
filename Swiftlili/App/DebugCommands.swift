@@ -283,7 +283,7 @@ enum DebugCommands {
             controller.debugReport()
         case "login":       // 打开登录 sheet
             state.isShowingLogin = true
-        case "settings":    // arg: 可带页面序号 0–3
+        case "settings":    // arg: 可带页面序号 0–4
             controller.showSettings()
             if let index = Int(arg) {
                 for w in NSApp.windows { (w.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = index }

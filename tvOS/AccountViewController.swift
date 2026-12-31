@@ -15,6 +15,7 @@ final class AccountViewController: UIViewController {
     private let subtitle = UILabel()
     private let vipBadge = VIPBadge()
     private let button = UIButton(type: .system)
+    private let about = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -31,7 +32,9 @@ final class AccountViewController: UIViewController {
         subtitle.font = .preferredFont(forTextStyle: .headline)
         subtitle.textColor = .secondaryLabel
         button.addAction(UIAction { [weak self] _ in self?.primaryAction() }, for: .primaryActionTriggered)
-        let stack = UIStackView(arrangedSubviews: [image, avatar, heading, subtitle, vipBadge, button])
+        about.setTitle("关于 Swiftlili", for: .normal)
+        about.addAction(UIAction { [weak self] _ in self?.present(AboutViewController(), animated: true) }, for: .primaryActionTriggered)
+        let stack = UIStackView(arrangedSubviews: [image, avatar, heading, subtitle, vipBadge, button, about])
         stack.axis = .vertical; stack.alignment = .center; stack.spacing = 30
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)

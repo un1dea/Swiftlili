@@ -40,6 +40,9 @@ private struct RootTabs: UIViewControllerRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { tabs.present(BangumiDetailViewController(seasonID: id), animated: false) }
         }
         if let i = args.firstIndex(of: "-debugTab"), args.indices.contains(i + 1), let n = Int(args[i + 1]) { tabs.selectedIndex = n }
+        if args.contains("-debugAbout") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { tabs.present(AboutViewController(), animated: false) }
+        }
         if let i = args.firstIndex(of: "-debugOpenVideo"), args.indices.contains(i + 1) {
             var video = Video(id: args[i + 1], title: "", creator: "", views: "", published: "", duration: "", thumbnailURL: nil, ownerID: nil)
             if let j = args.firstIndex(of: "-debugSeek"), args.indices.contains(j + 1) { video.resumeSeconds = Int(args[j + 1]) }
