@@ -133,6 +133,12 @@ final class VideoPageModel: ObservableObject {
                 pageIndex = index
                 start = point.seconds
             }
+            #if DEBUG
+            // 调试：`-debugPage 序号`（从 1 起）直接打开这一 P。
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-debugPage"), args.indices.contains(i + 1), let page = Int(args[i + 1]),
+               data.pages.indices.contains(page - 1) { pageIndex = page - 1; start = nil }
+            #endif
             await play(pageIndex: pageIndex, resumeAt: start)
         } catch is CancellationError {
             // 切标签 / 离开页面会取消正在进行的取流：不是错误，回来时 `load()` 会重新开始。

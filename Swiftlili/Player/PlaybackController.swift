@@ -74,6 +74,7 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var danmakuEnabled = true
     @Published var flowingDanmaku = true
     @Published var danmakuMessages: [DanmakuMessage] = []
+    let danmakuFilterCache = DanmakuFilterCache()
     private var liveDanmakuSeq: UInt64 = 0
 
     /// 直播间收到的弹幕：打上稍晚于弹幕时间轴当前位置的时间戳追加到列表。画布追加时只发射时间在它上一帧
@@ -208,6 +209,17 @@ final class PlaybackController: NSObject, ObservableObject {
     /// 进出小窗时画面的飞行动画。
     let flight = VideoFlight()
     private let transition = FullscreenTransition()
+    /// 挂在窗口里的弹幕画布。进出全屏换画布时新旧两个会同时在，先后也不固定，所以都记着，用的时候按状态挑。
+    let danmakuCanvases = NSHashTable<DanmakuCanvasView>.weakObjects()
+    private var danmakuCanvas: DanmakuCanvasView? {
+        danmakuCanvases.allObjects.first { $0.window != nil && $0.isFullscreen == isVideoFullscreen }
+    }
+    /// 正随全屏过渡飞行的弹幕；新画布照它的安排摆放。
+    var danmakuFlight: DanmakuFlight? { transition.danmaku }
+    let specialDanmakuViews = NSHashTable<SpecialDanmakuView>.weakObjects()
+    private var specialDanmakuView: SpecialDanmakuView? {
+        specialDanmakuViews.allObjects.first { $0.window != nil && $0.isFullscreen == isVideoFullscreen }
+    }
     private var pendingAnimatedEnter = false
     private var windowFrameBeforeAnimation: NSRect?
     private var videoAreaBeforeFullscreen = CGRect.zero
@@ -723,7 +735,13 @@ final class PlaybackController: NSObject, ObservableObject {
         if isVideoFullscreen {
             if videoFullscreenChangedWindowMode, windowFrameBeforeAnimation != nil, canAnimateFullscreen(in: window),
                prepareTransition(for: window, backdrop: window.screen?.frame ?? window.frame) {
-                transition.whenReady { [weak window] in window?.toggleFullScreen(nil) }
+                let token = transitionToken
+                transition.whenReady { [weak self, weak window] in
+                    guard let self, let window, self.transitionToken == token else { return }
+                    // 黑底要先上屏再请求退出：系统一开始退出就切回桌面，晚了画面上下会露出桌面。
+                    self.transition.setBackdrop(opacity: 1)
+                    self.after(0.02, token, window) { $1.toggleFullScreen(nil) }
+                }
             } else if videoFullscreenChangedWindowMode {
                 window.toggleFullScreen(nil)
             } else {
@@ -786,11 +804,66 @@ final class PlaybackController: NSObject, ObservableObject {
         guard let screen = window.screen, let videoRect = screenRect(ofVideoIn: videoSurface),
               let mirror = Self.core.makeMirror() else { return false }
         flight.cancel()
+        // 上一次过渡还没收尾就反向时，画布要照着它的安排摆好才能起飞，所以排在撤掉它之前。
+        let danmaku = makeDanmakuFlight(entering: !isVideoFullscreen)
+        let special = makeSpecialDanmakuFlight(entering: !isVideoFullscreen)
+        let canvas: NSView? = danmakuCanvas ?? specialDanmakuView
         armTransitionWatchdog(window)
         transition.prepare(mirror, on: screen, videoRect: videoRect, backdropRect: backdrop,
-                           cornerRadius: cornerRadius)
+                           cornerRadius: cornerRadius, danmaku: danmaku, specialDanmaku: special,
+                           danmakuRect: canvas.map { window.convertToScreen($0.convert($0.bounds, to: nil)) } ?? .zero)
         return true
     }
+
+    /// 带刘海的屏幕，全屏窗口在刘海下面。
+    private static func fullscreenFrame(on screen: NSScreen) -> CGRect {
+        var frame = screen.frame
+        frame.size.height -= screen.safeAreaInsets.top
+        return frame
+    }
+
+    /// 弹幕跟着全屏过渡一起飞。`defaults write life.vae.Swiftlili FullscreenCarriesDanmaku -bool NO` 可关掉。
+    private static var carriesDanmaku: Bool { UserDefaults.standard.object(forKey: "FullscreenCarriesDanmaku") as? Bool ?? true }
+
+    /// 让屏幕上的弹幕跟着画面一起放大 / 缩回。
+    private func makeDanmakuFlight(entering: Bool) -> DanmakuFlight? {
+        guard Self.carriesDanmaku, Self.showsDanmakuInFullscreen,
+              let canvas = danmakuCanvas, let screen = canvas.window?.screen else { return nil }
+        let size = entering ? Self.fullscreenFrame(on: screen).size : videoAreaBeforeFullscreen.size
+        guard let flight = canvas.makeFlight(toFullscreen: entering, size: size) else { return nil }
+        FlightRecorder.log("过渡动画：弹幕 \(flight.summary)")
+        return flight
+    }
+
+    private func makeSpecialDanmakuFlight(entering: Bool) -> SpecialDanmakuFlight? {
+        guard Self.carriesDanmaku, Self.showsDanmakuInFullscreen,
+              let view = specialDanmakuView, let screen = view.window?.screen else { return nil }
+        let size = entering ? Self.fullscreenFrame(on: screen).size : videoAreaBeforeFullscreen.size
+        guard let flight = view.makeFlight(to: size) else { return nil }
+        FlightRecorder.log("过渡动画：高级弹幕 \(flight.count) 条")
+        return flight
+    }
+
+    #if DEBUG
+    /// 走一遍进 / 出全屏的整段动画，只是不请求系统全屏（不切换桌面空间）：检查弹幕起飞、落地接不接得上。
+    func debugTransition(duration: TimeInterval) {
+        guard let window = fullscreenWindow ?? videoSurface.window, let screen = window.screen, canAnimateFullscreen(in: window) else { return }
+        let entering = !isVideoFullscreen
+        guard prepareTransition(for: window, backdrop: screen.frame, cornerRadius: entering ? Self.playerCornerRadius : 0) else { return }
+        if entering {
+            fullscreenWindow = window
+            toolbarWasVisibleBeforeVideoFullscreen = window.toolbar?.isVisible
+            videoFullscreenChangedWindowMode = true
+            windowFrameBeforeAnimation = window.frame
+            videoAreaBeforeFullscreen = window.convertToScreen(videoSurface.convert(videoSurface.bounds, to: nil))
+            pendingAnimatedEnter = true
+        }
+        transition.whenReady { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.startFullscreenAnimation(in: window, entering: entering, duration: duration)
+        }
+    }
+    #endif
 
     /// 系统问全屏动画要动哪些窗口；返回 nil 走系统默认动画。
     func fullscreenAnimationWindows(for window: NSWindow, entering: Bool) -> [NSWindow]? {
@@ -810,14 +883,12 @@ final class PlaybackController: NSObject, ObservableObject {
         guard transition.isActive, let screen = window.screen, let before = windowFrameBeforeAnimation else { return }
         let token = transitionToken
         if entering {
-            // 带刘海的屏幕，全屏窗口在刘海下面。
-            var final = screen.frame
-            final.size.height -= screen.safeAreaInsets.top
+            let final = Self.fullscreenFrame(on: screen)
             // 一段连续的动作：整屏像关灯一样暗下来，暗到一半画面就开始放大。
             // 主窗口等全黑之后才改尺寸、排版，那时画面正在快速移动。
             let dim = 0.2, lead = 0.1, zoom = duration - 0.06
             transition.setBackdrop(opacity: 1, duration: dim)
-            transition.animate(videoRect: Self.fit(videoPictureAspect, in: final), backdropRect: screen.frame,
+            transition.animate(videoRect: Self.fit(videoPictureAspect, in: final), danmakuRect: final, backdropRect: screen.frame,
                                cornerRadius: 0, duration: zoom, delay: lead)
             CATransaction.flush()
             after(dim, token, window) { controller, window in
@@ -829,7 +900,7 @@ final class PlaybackController: NSObject, ObservableObject {
                 controller.after(lead + zoom - dim + 0.02, token, window) { $0.finishTransition($1) }
             }
         } else {
-            transition.whenReady { [weak self, weak window] in
+            transition.whenReady(presented: false) { [weak self, weak window] in
                 guard let self, let window, self.transitionToken == token else { return }
                 self.transition.setBackdrop(opacity: 1)
                 self.after(0.016, token, window) { controller, window in      // 黑底先上屏，再藏主窗口
@@ -851,8 +922,8 @@ final class PlaybackController: NSObject, ObservableObject {
         let slow: Bool
         if #unavailable(macOS 26.0) { slow = true } else { slow = false }
         let shrink = slow ? max(duration - 0.06, 0.66) : duration - 0.06
-        transition.animate(videoRect: target, backdropRect: backdrop, cornerRadius: Self.playerCornerRadius,
-                           duration: shrink, timing: slow ? FullscreenTransition.evenTiming : nil)
+        transition.animate(videoRect: target, danmakuRect: videoAreaBeforeFullscreen, backdropRect: backdrop,
+                           cornerRadius: Self.playerCornerRadius, duration: shrink, timing: slow ? FullscreenTransition.evenTiming : nil)
         CATransaction.flush()
         let arrival = CACurrentMediaTime() + shrink
         // 新系统：灯在画面到位前 0.1 秒开始亮，用时 0.2 秒，和进入时的关灯对应。
@@ -934,10 +1005,25 @@ final class PlaybackController: NSObject, ObservableObject {
         window.alphaValue = 1
         guard transition.isActive else { return }
         window.displayIfNeeded()
+        revealWindow(window, token: token, waited: 0)
+    }
+
+    /// 新画布要等尺寸停稳才摆弹幕，摆好之前留着过渡窗口（里面的画面和弹幕照常在走），最多多等 0.6 秒。
+    private func revealWindow(_ window: NSWindow, token: Int, waited: Double) {
+        let unsettled = transition.danmaku != nil && danmakuCanvas?.isSettled == false
+            || transition.specialDanmaku != nil && specialDanmakuView?.isSettled == false
+        if unsettled, waited < 0.6 {
+            after(0.02, token, window) { $0.revealWindow($1, token: token, waited: waited + 0.02) }
+            return
+        }
+        FlightRecorder.log("过渡动画：露出主窗口，等弹幕 \(Int(waited * 1000))ms")
         // 主窗口的画面上屏之后先把过渡窗口变透明，晚点再撤：直接撤掉铺满屏幕的窗口，屏幕会暗一帧。
         after(0.06, token, window) { controller, window in
             controller.transition.hide()
-            controller.after(0.06, token, window) { controller, _ in controller.transition.cancel() }
+            controller.after(0.06, token, window) { controller, _ in
+                controller.transition.cancel()
+                FlightRecorder.log("过渡动画：过渡窗口已撤")
+            }
         }
     }
 

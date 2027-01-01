@@ -41,9 +41,10 @@ enum DebugCommands {
 
     static func install() {
         startStallMonitor()
-        // 启动参数 `-debugOpenVideo BV…`：只作用于本进程，不走分布式通知（那会同时打到别的实例）。
+        // 启动参数 `-debugOpenVideo BV…`（分 P 再加 `-debugOpenCID cid`）：只作用于本进程，不走分布式通知（那会同时打到别的实例）。
         if let bv = UserDefaults.standard.string(forKey: "debugOpenVideo"), !bv.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { AppState.shared.openVideo(bv, rememberHistory: false) }
+            let cid = Int64(UserDefaults.standard.integer(forKey: "debugOpenCID"))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { AppState.shared.openVideo(bv, cid: cid > 0 ? cid : nil, rememberHistory: false) }
         }
         token = DistributedNotificationCenter.default().addObserver(
             forName: name, object: nil, queue: .main) { note in
@@ -217,6 +218,8 @@ enum DebugCommands {
             if let r = Float(arg) { PlaybackController.shared.setRate(r) }
         case "fullscreen":  // 进入 / 退出视频全屏
             PlaybackController.shared.toggleFullScreen()
+        case "flytest":     // arg: 秒数（系统约 0.5）。走一遍进 / 出全屏的过渡动画，但不请求系统全屏；再发一次就退出
+            PlaybackController.shared.debugTransition(duration: Double(arg) ?? 0.5)
         case "pinch":       // arg: "x,y,每步缩放量,步数"。模拟触控板双指缩放（正数张开）；配合 `-debugPinchDryRun YES` 不真的进出全屏
             let p = arg.split(separator: ",").compactMap { Double($0) }
             guard p.count == 4, p[3] >= 1 else { break }

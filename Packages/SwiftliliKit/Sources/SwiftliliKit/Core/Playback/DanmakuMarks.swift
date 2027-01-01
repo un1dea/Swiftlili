@@ -72,7 +72,17 @@ public enum DanmakuMarks {
     }
 
     /// 弹幕数据里带发送者 mid 的 CRC32；和当前登录账号一致就是自己发的（包括在别的设备上发的）。
+    /// 每条弹幕出场都要问一次，读 Cookie 很慢，隔几秒才重新读。
     private static var myHash: String? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedHash, now - cached.time < 5 { return cached.value }
+        let value = readMyHash()
+        cachedHash = (value, now)
+        return value
+    }
+    private static var cachedHash: (value: String?, time: TimeInterval)?
+
+    private static func readMyHash() -> String? {
         guard let mid = HTTPCookieStorage.shared.cookies?.first(where: {
             $0.name == "DedeUserID" && $0.domain.hasSuffix("bilibili.com")
         })?.value else { return nil }

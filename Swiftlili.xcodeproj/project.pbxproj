@@ -11,7 +11,6 @@
 		A10000000000000000000075 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000076 /* SwiftliliKit */; };
 		B10000000000000000000001 /* SwiftliliKit in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000002 /* SwiftliliKit */; };
 		B10000000000000000000003 /* DanmakuCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* DanmakuCanvasView.swift */; };
-		B10000000000000000000004 /* SpecialDanmaku.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* SpecialDanmaku.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -32,7 +31,6 @@
 		A10000000000000000000070 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000090 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 		B10000000000000000000005 /* DanmakuCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DanmakuCanvasView.swift; path = iOS/DanmakuCanvasView.swift; sourceTree = "<group>"; };
-		B10000000000000000000006 /* SpecialDanmaku.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SpecialDanmaku.swift; path = iOS/SpecialDanmaku.swift; sourceTree = "<group>"; };
 		B10000000000000000000007 /* Swiftlili.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Swiftlili.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -89,7 +87,6 @@
 				A10000000000000000000072 /* iOS */,
 				B10000000000000000000008 /* tvOS */,
 				B10000000000000000000005 /* DanmakuCanvasView.swift */,
-				B10000000000000000000006 /* SpecialDanmaku.swift */,
 				A10000000000000000000090 /* Signing.xcconfig */,
 				A10000000000000000000003 /* Products */,
 			);
@@ -265,7 +262,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000003 /* DanmakuCanvasView.swift in Sources */,
-				B10000000000000000000004 /* SpecialDanmaku.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

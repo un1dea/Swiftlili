@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import SwiftliliKit
 
 /// 进出视频全屏的过渡动画。
 ///
@@ -12,6 +13,8 @@ final class FullscreenTransition {
     private(set) var window: NSWindow?
     private let backdrop = CALayer()
     private var mirror: PlayerMirror?
+    private(set) var danmaku: DanmakuFlight?
+    private(set) var specialDanmaku: SpecialDanmakuFlight?
     private var video: AVSampleBufferDisplayLayer? { mirror?.layer }
     /// 进出共用：缓起缓停。一上来就冲的减速曲线显得急，退出时起步几帧系统还在切桌面空间，也会跳。
     private let timing = CAMediaTimingFunction(controlPoints: 0.35, 0, 0.15, 1)
@@ -22,9 +25,9 @@ final class FullscreenTransition {
     var isActive: Bool { window != nil }
 
 
-    /// 建好过渡窗口：画面原地盖在现在的画面上，黑底此时看不见。`videoRect`、`backdropRect` 是屏幕坐标。
+    /// 建好过渡窗口：画面原地盖在现在的画面上，黑底此时看不见。`videoRect`、`backdropRect`、`danmakuRect`（弹幕画布）是屏幕坐标。
     func prepare(_ mirror: PlayerMirror, on screen: NSScreen, videoRect: CGRect, backdropRect: CGRect,
-                 cornerRadius: CGFloat) {
+                 cornerRadius: CGFloat, danmaku: DanmakuFlight? = nil, specialDanmaku: SpecialDanmakuFlight? = nil, danmakuRect: CGRect = .zero) {
         cancel()
         let window = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -54,20 +57,32 @@ final class FullscreenTransition {
         layer.cornerRadius = cornerRadius          // 盖在页面的播放区上，圆角要对得上
         content.layer?.addSublayer(backdrop)
         content.layer?.addSublayer(layer)
+        if let specialDanmaku {
+            self.specialDanmaku = specialDanmaku
+            specialDanmaku.container.frame = local(danmakuRect)
+            content.layer?.addSublayer(specialDanmaku.container)
+        }
+        if let danmaku {
+            self.danmaku = danmaku
+            danmaku.container.frame = local(danmakuRect)
+            content.layer?.addSublayer(danmaku.container)
+        }
         CATransaction.commit()
         window.orderFrontRegardless()
     }
 
     /// 画面图层出画之后回调；最多等 0.4 秒。
-    func whenReady(_ action: @escaping @MainActor () -> Void) {
-        if mirror?.hasFrame == true { action() } else { poll(mirror, tries: 0, action) }
+    /// 请求系统全屏之前用（`presented`）时，画面已经有了也不能当场回调：过渡窗口要先上屏，再请求系统全屏。同一轮里就请求的话，之后提交的动画
+    /// 有一半几率被压到主窗口排完版才显示，看到的是桌面滑走、画面不动、最后一下跳成全屏。
+    func whenReady(presented: Bool = true, _ action: @escaping @MainActor () -> Void) {
+        if !presented, mirror?.hasFrame == true { action() } else { poll(mirror, tries: 0, action) }
     }
 
     private func poll(_ waiting: PlayerMirror?, tries: Int, _ action: @escaping @MainActor () -> Void) {
         guard let waiting, waiting === mirror else { return }
         if waiting.hasFrame || tries >= 40 {
             // 再让一帧：出画标记置位时这一帧可能还没提交到屏幕。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { if waiting === self.mirror { action() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { if waiting === self.mirror { action() } }
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.poll(waiting, tries: tries + 1, action) }
         }
@@ -83,8 +98,9 @@ final class FullscreenTransition {
     }
 
     /// 图层直接按终点摆好，再从起点的位置和大小变换过来。
+    /// `danmakuRect`：弹幕画布最后的位置。
     /// `delay`：画面和黑底的位移晚这么久出发，之前停在起点。
-    func animate(videoRect: CGRect, backdropRect: CGRect, cornerRadius: CGFloat, duration: CFTimeInterval,
+    func animate(videoRect: CGRect, danmakuRect: CGRect, backdropRect: CGRect, cornerRadius: CGFloat, duration: CFTimeInterval,
                  delay: CFTimeInterval = 0, timing: CAMediaTimingFunction? = nil) {
         guard let video else { return }
         let start = video.frame, goal = local(videoRect)
@@ -105,6 +121,8 @@ final class FullscreenTransition {
         run(backdrop, "position", from: NSValue(point: oldPosition), to: NSValue(point: backdrop.position), duration: duration, delay: delay, timing: timing)
         run(backdrop, "bounds", from: NSValue(rect: oldBounds), to: NSValue(rect: backdrop.bounds), duration: duration, delay: delay, timing: timing)
         run(backdrop, "cornerRadius", from: oldRadius, to: cornerRadius, duration: duration, delay: delay, timing: timing)
+        danmaku?.fly(to: local(danmakuRect), duration: duration, delay: delay, timing: timing ?? self.timing)
+        specialDanmaku?.fly(to: local(danmakuRect), duration: duration, delay: delay, timing: timing ?? self.timing)
         CATransaction.commit()
     }
 
@@ -116,6 +134,10 @@ final class FullscreenTransition {
         video?.removeFromSuperlayer()
         mirror?.stop()
         mirror = nil
+        danmaku?.remove()
+        danmaku = nil
+        specialDanmaku?.remove()
+        specialDanmaku = nil
         backdrop.removeAllAnimations()
         backdrop.removeFromSuperlayer()
         window?.orderOut(nil)
@@ -130,10 +152,9 @@ final class FullscreenTransition {
         animation.duration = duration
         animation.timingFunction = custom ?? timing
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        if delay > 0 {
-            animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-            animation.fillMode = .backwards
-        }
+        // 图层已经摆在终点，动画生效前那一帧要停在起点，不然会闪一下终点的画面。
+        animation.fillMode = .backwards
+        if delay > 0 { animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay }
         layer.add(animation, forKey: keyPath)
     }
 

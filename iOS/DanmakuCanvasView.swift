@@ -34,7 +34,7 @@ final class DanmakuCanvasView: UIView {
 
     private enum Kind { case scroll, top, bottom }
 
-    private final class Item {
+    @MainActor private final class Item {
         let message: DanmakuMessage
         let own: Bool
         /// 被点中停住时的视频时间。
@@ -43,17 +43,19 @@ final class DanmakuCanvasView: UIView {
         let kind: Kind
         var start: Double           // 视频时间；变速 / 暂停时按屏幕上的实际位置微调
         var width: CGFloat
+        /// 现在该显示哪张位图；后台画完时已经换了别的就丢弃。
+        var bitmapKey: NSString
         let track: Int
         let duration: Double        // 视频时间里的停留长度
         /// 正在跑的滚动动画是从哪一刻、哪个进度、什么倍速开始的；nil = 没有动画。
         var anchor: (host: CFTimeInterval, elapsed: Double, rate: Double)?
-        init(message: DanmakuMessage, own: Bool, layer: CALayer, kind: Kind, start: Double, width: CGFloat, track: Int, duration: Double) {
-            self.message = message; self.own = own; self.layer = layer; self.kind = kind; self.start = start; self.width = width; self.track = track; self.duration = duration
+        init(message: DanmakuMessage, own: Bool, layer: CALayer, kind: Kind, start: Double, bitmap: Bitmap, track: Int, duration: Double) {
+            self.message = message; self.own = own; self.layer = layer; self.kind = kind; self.start = start; self.width = bitmap.size.width; self.bitmapKey = bitmap.key; self.track = track; self.duration = duration
         }
     }
 
     private var items: [Item] = []
-    private lazy var special = SpecialDanmakuLayer(host: layer)
+    private lazy var special = SpecialDanmakuStage(host: layer, contentsScale: UIScreen.main.scale)
     /// 高级弹幕（mode 7）：单独一层，每帧按视频时间算位置。
     var specialMessages: [DanmakuMessage] = [] { didSet { special.setMessages(specialMessages) } }
     private var displayLink: CADisplayLink?
@@ -66,8 +68,16 @@ final class DanmakuCanvasView: UIView {
 
     private static let scrollDuration = 8.0     // 一条滚动弹幕从右到左走完的视频秒数
     private static let fixedDuration = 4.0
-    private static let imageCache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>(); c.countLimit = 600; return c
+    private static let imageCache: NSCache<NSString, CGImage> = {
+        let c = NSCache<NSString, CGImage>(); c.countLimit = 600; return c
+    }()
+    /// 画弹幕位图的后台队列。主线程只量文字、排位置：弹幕多的视频大半排不下，不用画；
+    /// 旋转、进出全屏时整屏要重画，放在主线程会卡住动画。
+    private let drawQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount / 3)
+        return queue
     }()
 
     // MARK: 生命周期
@@ -145,10 +155,7 @@ final class DanmakuCanvasView: UIView {
         #if os(iOS)
         syncLikes(at: now)
         #endif
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         special.update(at: now, bounds: bounds)
-        CATransaction.commit()
     }
 
     #if os(iOS)
@@ -174,6 +181,7 @@ final class DanmakuCanvasView: UIView {
         shown = DanmakuMarks.merged(messages, cid: cid)
         closeBubble()
         special.clear()
+        drawQueue.cancelAllOperations()
         items.forEach { $0.layer.removeFromSuperlayer() }
         items.removeAll()
         nextIndex = firstIndex(after: now)
@@ -208,8 +216,8 @@ final class DanmakuCanvasView: UIView {
 
         let own = m.isOwn || DanmakuMarks.isOwn(m, cid: cid)
         if own, items.contains(where: { $0.message.id == m.id }) { return }
-        let image = self.image(for: m, own: own)
-        let size = image.size
+        let bitmap = self.bitmap(for: m, own: own)
+        let size = bitmap.size
         let duration = kind == .scroll ? Self.scrollDuration : Self.fixedDuration
         var free = freeTrack(kind: kind, width: size.width, at: time, duration: duration)
         // 自己发的弹幕轨道满了也要显示：放到弹幕最少的一行。
@@ -221,21 +229,45 @@ final class DanmakuCanvasView: UIView {
         guard let track = free else { return }
 
         let layer = CALayer()
-        layer.contents = image.cgImage
-        layer.contentsScale = image.scale
+        layer.contentsScale = bitmap.scale
         layer.bounds = CGRect(origin: .zero, size: size)
         layer.anchorPoint = .zero
         self.layer.addSublayer(layer)
+        let item = Item(message: m, own: own, layer: layer, kind: kind, start: time, bitmap: bitmap, track: track, duration: duration)
+        items.append(item)
+        draw(bitmap, for: item)
         // 表情图还没下载到：位置先空着，到了换一张同样大小的图。
         let missing = m.emotes.values.filter { m.text.contains("[") && DanmakuEmotes.image($0) == nil }
         if !missing.isEmpty {
-            Task { [weak self, weak layer] in
+            Task { [weak self, weak item] in
                 await DanmakuEmotes.load(Array(missing))
-                guard let self, let layer, layer.superlayer != nil else { return }
-                layer.contents = self.image(for: m, own: own).cgImage
+                guard let self, let item, item.layer.superlayer != nil else { return }
+                let bitmap = self.bitmap(for: m, own: own)
+                item.bitmapKey = bitmap.key
+                self.draw(bitmap, for: item)
             }
         }
-        items.append(Item(message: m, own: own, layer: layer, kind: kind, start: time, width: size.width, track: track, duration: duration))
+    }
+
+    /// 缓存里有就当场换上，没有就在后台画。画好前图层是空的，但位置和动画照常走，画好后直接出现在该在的地方。
+    private func draw(_ bitmap: Bitmap, for item: Item) {
+        if let cached = Self.imageCache.object(forKey: bitmap.key) { show(cached, on: item); return }
+        drawQueue.addOperation { [weak self, weak item] in
+            guard let image = autoreleasepool(invoking: { bitmap.render() }) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.imageCache.setObject(image, forKey: bitmap.key)
+                    guard let self, let item, item.bitmapKey == bitmap.key else { return }
+                    self.show(image, on: item)
+                }
+            }
+        }
+    }
+
+    private func show(_ image: CGImage, on item: Item) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        item.layer.contents = image
+        CATransaction.commit()
     }
 
     private func trackY(_ kind: Kind, _ track: Int) -> CGFloat {
@@ -369,11 +401,6 @@ final class DanmakuCanvasView: UIView {
     private var likeCount: Int?
     private var bubbleToken = 0
 
-    private func image(for m: DanmakuMessage, own: Bool) -> UIImage {
-        Self.render(m.text, emotes: m.emotes, color: m.color, fontSize: fontSize, lineHeight: lineHeight,
-                    hot: m.isHighLiked, liked: DanmakuMarks.isLiked(m.id), own: own)
-    }
-
     #if os(iOS)
     private static let instances = NSHashTable<DanmakuCanvasView>.weakObjects()
 
@@ -451,11 +478,15 @@ final class DanmakuCanvasView: UIView {
     }
 
     private func redraw(_ item: Item) {
-        let image = image(for: item.message, own: item.own)
-        item.width = image.size.width
+        // 只有个别几条，直接画，免得先看到旧图被拉伸。
+        let bitmap = bitmap(for: item.message, own: item.own)
+        guard let image = Self.imageCache.object(forKey: bitmap.key) ?? bitmap.render() else { return }
+        Self.imageCache.setObject(image, forKey: bitmap.key)
+        item.width = bitmap.size.width
+        item.bitmapKey = bitmap.key
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        item.layer.contents = image.cgImage
-        item.layer.bounds = CGRect(origin: .zero, size: image.size)
+        item.layer.contents = image
+        item.layer.bounds = CGRect(origin: .zero, size: bitmap.size)
         CATransaction.commit()
     }
 
@@ -513,79 +544,113 @@ final class DanmakuCanvasView: UIView {
         }
     }
 
-    // MARK: 渲染（描边文字位图，按 文字+颜色+字号 缓存）
+    // MARK: 文字位图（描边文字，按 文字+颜色+字号 缓存）
 
-    private static func render(_ text: String, emotes: [String: URL], color: UInt32, fontSize: CGFloat, lineHeight: CGFloat,
-                               hot: Bool, liked: Bool, own: Bool) -> UIImage {
-        let scale = UIScreen.main.scale
-        let runs = DanmakuRun.split(text, emotes: emotes)
-        let urls = runs.compactMap { if case .emote(let url) = $0 { return url } else { return nil } }
-        let loaded = urls.filter { DanmakuEmotes.image($0) != nil }.count
-        let key = "\(text)|\(color)|\(Int(fontSize * 10))|\(Int(scale))|\(hot)|\(liked)|\(own)|\(urls.count).\(loaded)" as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let fill = UIColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
+    /// 一条弹幕位图的内容和尺寸。尺寸在主线程量好用来排位置，`render` 可以在任意线程执行。
+    private struct Bitmap: @unchecked Sendable {
+        let key: NSString
+        let scale: CGFloat
+        let size: CGSize
+        fileprivate let pieces: [(text: String?, image: CGImage?, width: CGFloat)]
+        fileprivate let font: UIFont
+        fileprivate let fill: UIColor
+        fileprivate let textSize: CGSize
+        fileprivate let flame: UIImage?
+        fileprivate let thumb: UIImage?
+        fileprivate let own: Bool
+
+        private var pad: CGFloat { own ? 8 : 0 }
+
+        init(key: NSString, text: String, runs: [(text: String?, image: CGImage?)], color: UInt32, fontSize: CGFloat, lineHeight: CGFloat,
+             scale: CGFloat, hot: Bool, liked: Bool, own: Bool) {
+            self.key = key; self.scale = scale; self.own = own
+            let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
+            self.font = font
+            fill = UIColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                            blue: CGFloat(color & 255) / 255, alpha: 1)
-        let outline: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: UIColor.black.withAlphaComponent(0.85), .strokeWidth: 5]
-        let body: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fill]
-        var textSize = (text as NSString).size(withAttributes: [.font: font])
-        let side = floor(textSize.height)
-        // 有表情时按段量宽度；表情占一个和文字等高的方格。
-        let widths: [CGFloat] = runs.map {
-            if case .text(let piece) = $0 { return ceil((piece as NSString).size(withAttributes: [.font: font]).width) }
-            return side + 2
+            func width(_ text: String) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
+            var textSize = (text as NSString).size(withAttributes: [.font: font])
+            // 有表情时按段量宽度；表情占一个和文字等高的方格。没有表情时整条就是一段，不用再量一遍。
+            let side = floor(textSize.height)
+            let single = runs.count == 1 && runs[0].text != nil ? ceil(textSize.width) : nil
+            pieces = runs.map { ($0.text, $0.image, single ?? $0.text.map(width) ?? side + 2) }
+            if single == nil { textSize.width = pieces.reduce(0) { $0 + $1.width } }
+            self.textSize = textSize
+            // 高赞弹幕：文字前加一个带描边的火焰图标（点赞手势容易被看成“我赞过”）。
+            flame = hot ? UIImage(systemName: "flame.fill",
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)) : nil
+            // 我点过赞：文字后面加一个粉色点赞手势（和前面的高赞火焰可以同时出现）。
+            thumb = liked ? UIImage(systemName: "hand.thumbsup.fill",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.75, weight: .semibold)) : nil
+            let icons = [flame, thumb].compactMap { $0 }.reduce(0) { $0 + ceil($1.size.width) + 5 }
+            size = CGSize(width: ceil(textSize.width) + 4 + icons + (own ? 16 : 0), height: lineHeight)
         }
-        if !urls.isEmpty { textSize.width = widths.reduce(0, +) }
-        // 高赞弹幕：文字前加一个带描边的火焰图标（点赞手势容易被看成“我赞过”）。
-        let thumb = hot ? UIImage(systemName: "flame.fill",
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)) : nil
-        let lead = thumb.map { ceil($0.size.width) + 5 } ?? 0
-        // 我点过赞：文字后面加一个粉色点赞手势（和前面的高赞火焰可以同时出现）。
-        let mine = liked ? UIImage(systemName: "hand.thumbsup.fill",
-                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize * 0.75, weight: .semibold)) : nil
-        let tail = mine.map { ceil($0.size.width) + 5 } ?? 0
-        let pad: CGFloat = own ? 8 : 0
-        let size = CGSize(width: ceil(textSize.width) + 4 + lead + tail + pad * 2, height: lineHeight)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            if own {
-                // 自己发的：半透明黑底 + 白色圆角描边。
-                let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1),
-                                        cornerRadius: size.height / 2)
-                UIColor.black.withAlphaComponent(0.45).setFill(); path.fill()
-                UIColor.white.setStroke(); path.lineWidth = 1.5; path.stroke()
-            }
-            if let thumb {
-                let at = CGPoint(x: 2 + pad, y: (lineHeight - thumb.size.height) / 2)
-                let edge = thumb.withTintColor(UIColor.black.withAlphaComponent(0.85), renderingMode: .alwaysOriginal)
-                for (dx, dy) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
-                    edge.draw(at: CGPoint(x: at.x + CGFloat(dx), y: at.y + CGFloat(dy)))
+
+        func render() -> CGImage? {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            let lineHeight = size.height, side = floor(textSize.height)
+            let lead = flame.map { ceil($0.size.width) + 5 } ?? 0
+            let outline: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: UIColor.black.withAlphaComponent(0.85), .strokeWidth: 5]
+            let body: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fill]
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                if own {
+                    // 自己发的：半透明黑底 + 白色圆角描边。
+                    let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1),
+                                            cornerRadius: size.height / 2)
+                    UIColor.black.withAlphaComponent(0.45).setFill(); path.fill()
+                    UIColor.white.setStroke(); path.lineWidth = 1.5; path.stroke()
                 }
-                thumb.withTintColor(UIColor(red: 1, green: 149 / 255, blue: 0, alpha: 1),
-                                    renderingMode: .alwaysOriginal).draw(at: at)
-            }
-            if let mine {
-                mine.withTintColor(UIColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1), renderingMode: .alwaysOriginal)
-                    .draw(at: CGPoint(x: 2 + pad + lead + ceil(textSize.width) + 5, y: (lineHeight - mine.size.height) / 2))
-            }
-            let origin = CGPoint(x: 2 + pad + lead, y: (lineHeight - textSize.height) / 2)
-            var x = origin.x
-            for (run, width) in zip(runs, widths) {
-                switch run {
-                case .text(let piece):
-                    (piece as NSString).draw(at: CGPoint(x: x, y: origin.y), withAttributes: outline)
-                    (piece as NSString).draw(at: CGPoint(x: x, y: origin.y), withAttributes: body)
-                case .emote(let url):
-                    if let image = DanmakuEmotes.image(url) {
+                if let flame {
+                    let at = CGPoint(x: 2 + pad, y: (lineHeight - flame.size.height) / 2)
+                    let edge = flame.withTintColor(UIColor.black.withAlphaComponent(0.85), renderingMode: .alwaysOriginal)
+                    for (dx, dy) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                        edge.draw(at: CGPoint(x: at.x + CGFloat(dx), y: at.y + CGFloat(dy)))
+                    }
+                    flame.withTintColor(UIColor(red: 1, green: 149 / 255, blue: 0, alpha: 1), renderingMode: .alwaysOriginal).draw(at: at)
+                }
+                if let thumb {
+                    thumb.withTintColor(UIColor(red: 251 / 255, green: 114 / 255, blue: 153 / 255, alpha: 1), renderingMode: .alwaysOriginal)
+                        .draw(at: CGPoint(x: 2 + pad + lead + ceil(textSize.width) + 5, y: (lineHeight - thumb.size.height) / 2))
+                }
+                var x = 2 + pad + lead
+                for piece in pieces {
+                    if let text = piece.text as NSString? {
+                        let at = CGPoint(x: x, y: (lineHeight - textSize.height) / 2)
+                        text.draw(at: at, withAttributes: outline)
+                        text.draw(at: at, withAttributes: body)
+                    } else if let image = piece.image {
                         UIImage(cgImage: image).draw(in: CGRect(x: x + 1, y: (lineHeight - side) / 2, width: side, height: side))
                     }
+                    x += piece.width
                 }
-                x += width
+            }.cgImage
+        }
+    }
+
+    /// 量过尺寸的弹幕；刷屏的多是同样的文字。
+    private static var measured: [NSString: Bitmap] = [:]
+
+    private func bitmap(for m: DanmakuMessage, own: Bool) -> Bitmap {
+        let fontSize = fontSize, lineHeight = lineHeight, scale = UIScreen.main.scale, liked = DanmakuMarks.isLiked(m.id)
+        var emotes = 0, loaded = 0
+        let runs: [(text: String?, image: CGImage?)] = DanmakuRun.split(m.text, emotes: m.emotes).map {
+            switch $0 {
+            case .text(let text): return (text, nil)
+            case .emote(let url):
+                let image = DanmakuEmotes.image(url)
+                emotes += 1
+                if image != nil { loaded += 1 }
+                return (nil, image)
             }
         }
-        imageCache.setObject(image, forKey: key)
-        return image
+        let key = "\(m.text)|\(m.color)|\(Int(fontSize * 10))|\(Int(scale))|\(m.isHighLiked)|\(liked)|\(own)|\(emotes).\(loaded)" as NSString
+        if let known = Self.measured[key] { return known }
+        let bitmap = Bitmap(key: key, text: m.text, runs: runs, color: m.color, fontSize: fontSize, lineHeight: lineHeight,
+                            scale: scale, hot: m.isHighLiked, liked: liked, own: own)
+        if Self.measured.count > 1500 { Self.measured.removeAll() }
+        Self.measured[key] = bitmap
+        return bitmap
     }
 }
 

@@ -13,17 +13,18 @@ import SwiftliliKit
 /// - 进出全屏整个视图重建（见 `DanmakuOverlay` 的 `.id`），尺寸连续变化时先清空，稳定后再摆放。
 @MainActor
 final class DanmakuCanvasView: NSView {
-    private enum Kind { case scroll, top, bottom }
+    private typealias Kind = DanmakuKind
 
-    @MainActor private final class Item {
+    @MainActor private final class Item: DanmakuSlot {
         let message: DanmakuMessage
         let own: Bool
         /// 被点中停住时的视频时间。
         var heldAt: Double?
         let layer: CALayer
-        let kind: Kind
+        let kind: DanmakuKind
         var start: Double           // 视频时间；变速 / 暂停时按屏幕上的实际位置微调
         var size: CGSize
+        var width: CGFloat { size.width }
         /// 现在该显示哪张位图；后台画完时已经换了别的就丢弃。
         var bitmapKey: NSString
         let track: Int
@@ -37,8 +38,9 @@ final class DanmakuCanvasView: NSView {
     }
 
     weak var controller: PlaybackController?
-    var fontSize: CGFloat = 20 { didSet { if fontSize != oldValue { needsReset = true } } }
+    var fontScale = 1.0 { didSet { if fontScale != oldValue { needsReset = true } } }
     var areaFraction = 0.72 { didSet { if areaFraction != oldValue { needsReset = true } } }
+    var isFullscreen = false
     var opacity: Float = 1 { didSet { if opacity != oldValue { items.forEach { $0.layer.opacity = opacity } } } }
 
     private var source: [DanmakuMessage] = []
@@ -55,18 +57,21 @@ final class DanmakuCanvasView: NSView {
     private var lastSize = CGSize.zero
     private var sizeChangedAt: CFTimeInterval = 0
 
-    private static let scrollDuration = 11.0
-    private static let fixedDuration = 4.0
+    private static let scrollDuration = DanmakuLayout.scrollDuration
+    private static let fixedDuration = DanmakuLayout.fixedDuration
     private static let imageCache: NSCache<NSString, CGImage> = {
         let c = NSCache<NSString, CGImage>(); c.countLimit = 600; return c
     }()
     /// 画弹幕位图的后台队列。留出一半核心给视频和全屏动画。
-    private let drawQueue: OperationQueue = {
+    private let drawQueue = makeDrawQueue()
+    /// 全屏过渡用的：画布换掉时不能跟着取消。
+    private static let flightQueue = makeDrawQueue()
+    private static func makeDrawQueue() -> OperationQueue {
         let q = OperationQueue()
         q.qualityOfService = .userInitiated
         q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
         return q
-    }()
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -86,6 +91,7 @@ final class DanmakuCanvasView: NSView {
         mountedWindow = window
         stop()
         guard window != nil else { return }
+        controller?.danmakuCanvases.add(self)
         let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -117,6 +123,7 @@ final class DanmakuCanvasView: NSView {
     }
 
     func stop() {
+        controller?.danmakuCanvases.remove(self)
         timer?.invalidate(); timer = nil
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
@@ -132,8 +139,11 @@ final class DanmakuCanvasView: NSView {
         else { needsReset = true }
     }
 
-    private var lineHeight: CGFloat { fontSize + 15 }
-    private var trackCount: Int { max(1, Int(bounds.height * CGFloat(areaFraction) / lineHeight)) }
+    private var metrics: DanmakuLayout {
+        DanmakuLayout(size: bounds.size, fullscreen: isFullscreen, scale: fontScale, areaFraction: areaFraction)
+    }
+    /// 已经摆好弹幕，没有等着重建的。
+    var isSettled: Bool { window != nil && !needsReset }
     private var scale: CGFloat { window?.backingScaleFactor ?? 2 }
 
     // MARK: 每个 tick
@@ -174,6 +184,8 @@ final class DanmakuCanvasView: NSView {
             while nextIndex < messages.count, messages[nextIndex].time <= now + 0.03 {
                 let m = messages[nextIndex]
                 nextIndex += 1
+                // 起飞时还没出场、已经一起排好的。
+                if let flight = controller.danmakuFlight, flight.toFullscreen == isFullscreen, flight.handled.contains(m.id) { continue }
                 guard m.time >= lastTime - 0.1 else { continue }
                 spawn(m, at: max(m.time, now - 0.3))
             }
@@ -207,9 +219,27 @@ final class DanmakuCanvasView: NSView {
         removeAll()
         messages = DanmakuMarks.merged(source, cid: controller?.cid)
         nextIndex = firstIndex(after: now)
+        if let flight = controller?.danmakuFlight, flight.toFullscreen == isFullscreen,
+           flight.seekGeneration == controller?.playbackSeekGeneration, now >= flight.time - 0.3, now < flight.time + 5 {
+            land(flight, at: now)
+            return
+        }
         var start = nextIndex
         while start > 0, messages[start - 1].time > now - Self.scrollDuration { start -= 1 }
         for i in start..<nextIndex { spawn(messages[i], at: messages[i].time, now: now) }
+        lastTime = now
+    }
+
+    /// 随全屏过渡飞来的弹幕按排好的行接着走，途中该出场的补上。
+    private func land(_ flight: DanmakuFlight, at now: Double) {
+        for arrival in flight.arrivals where now - arrival.start < arrival.duration {
+            add(arrival.message, bitmap: bitmap(for: arrival.message, own: arrival.own), own: arrival.own, kind: arrival.kind,
+                start: arrival.start, track: arrival.track, duration: arrival.duration)
+        }
+        for message in messages[min(firstIndex(after: flight.time), nextIndex)..<nextIndex] where !flight.handled.contains(message.id) {
+            spawn(message, at: message.time, now: now)
+        }
+        if let own = controller?.ownDanmaku, flight.handled.contains(own.id) { lastOwnID = own.id }
         lastTime = now
     }
 
@@ -221,32 +251,40 @@ final class DanmakuCanvasView: NSView {
 
     // MARK: 生成与避让
 
+    private static func kind(of m: DanmakuMessage) -> Kind? {
+        if DanmakuMode.isTop(m.mode) { return .top }
+        if DanmakuMode.isBottom(m.mode) { return .bottom }
+        return DanmakuMode.isScroll(m.mode) ? .scroll : nil
+    }
+
     private func spawn(_ m: DanmakuMessage, at time: Double, now: Double? = nil, isOwn: Bool = false) {
-        let kind: Kind
-        if DanmakuMode.isTop(m.mode) { kind = .top }
-        else if DanmakuMode.isBottom(m.mode) { kind = .bottom }
-        else if DanmakuMode.isScroll(m.mode) { kind = .scroll }
-        else { return }
+        guard let kind = Self.kind(of: m) else { return }
         let duration = kind == .scroll ? Self.scrollDuration : Self.fixedDuration
         if let now, now - time >= duration { return }      // 补画时已经该消失的不占轨道
 
         let isOwn = isOwn || m.isOwn || DanmakuMarks.isOwn(m, cid: controller?.cid)
         let bitmap = bitmap(for: m, own: isOwn)
         let size = bitmap.size
-        var track = (0..<trackCount).first { isFree($0, kind: kind, width: size.width, at: time, duration: duration) }
+        let metrics = metrics
+        var track = (0..<metrics.trackCount).first {
+            metrics.isFree($0, kind: kind, width: size.width, at: time, duration: duration, among: items)
+        }
         if track == nil, isOwn {
-            track = (0..<trackCount).min { a, b in
+            track = (0..<metrics.trackCount).min { a, b in
                 items.filter { $0.track == a }.count < items.filter { $0.track == b }.count
             }
         }
         guard let track else { return }
+        add(m, bitmap: bitmap, own: isOwn, kind: kind, start: time, track: track, duration: duration)
+    }
 
+    private func add(_ m: DanmakuMessage, bitmap: Bitmap, own isOwn: Bool, kind: Kind, start time: Double, track: Int, duration: Double) {
         let layer = CALayer()
         layer.contentsScale = scale
         layer.anchorPoint = .zero
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.bounds = CGRect(origin: .zero, size: size)
+        layer.bounds = CGRect(origin: .zero, size: bitmap.size)
         layer.opacity = opacity
         layer.isHidden = true                               // 由 place 摆好位置后再显示
         self.layer?.addSublayer(layer)
@@ -272,14 +310,24 @@ final class DanmakuCanvasView: NSView {
 
     /// 位图画好前图层是透明的，但位置和动画照常走，画好后直接出现在该在的地方。
     private func draw(_ bitmap: Bitmap, for item: Item) {
-        if let cached = Self.imageCache.object(forKey: bitmap.key) { show(cached, on: item); return }
-        drawQueue.addOperation { [weak self, weak item] in
+        drawImage(bitmap, on: drawQueue) { [weak self, weak item] image in
+            guard let self, let item, item.bitmapKey == bitmap.key else { return }
+            self.show(image, on: item)
+        }
+    }
+
+    /// 缓存里有就当场回调，没有就在后台画好再回调。
+    private func drawImage(_ bitmap: Bitmap, on queue: OperationQueue = DanmakuCanvasView.flightQueue,
+                           then use: @escaping @MainActor (CGImage) -> Void) {
+        if let cached = Self.imageCache.object(forKey: bitmap.key) { use(cached); return }
+        queue.addOperation {
             guard let image = autoreleasepool(invoking: { bitmap.render() }) else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     Self.imageCache.setObject(image, forKey: bitmap.key)
-                    guard let self, let item, item.bitmapKey == bitmap.key else { return }
-                    self.show(image, on: item)
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    use(image)
+                    CATransaction.commit()
                 }
             }
         }
@@ -291,53 +339,12 @@ final class DanmakuCanvasView: NSView {
         CATransaction.commit()
     }
 
-    private func trackY(_ kind: Kind, _ track: Int) -> CGFloat {
-        kind == .bottom ? bounds.height - 4 - lineHeight * CGFloat(track + 1) - bounds.height * 0.06
-                        : 4 + CGFloat(track) * lineHeight
-    }
-
-    private func isFree(_ track: Int, kind: Kind, width: CGFloat, at time: Double, duration: Double) -> Bool {
-        let y = trackY(kind, track)
-        return items.allSatisfy { old in
-            // 按实际高度判断是否同一行：显示区域开大时底部弹幕也会和滚动弹幕碰到。
-            guard abs(trackY(old.kind, old.track) - y) < lineHeight - 1 else { return true }
-            if kind == .scroll, old.kind == .scroll { return clear(old: old, new: width, at: time) }
-            let begin = max(time, old.start), end = min(time + duration, old.start + old.duration)
-            var t = begin
-            while t < end {
-                let a = xRange(kind, width: width, start: time, duration: duration, at: t)
-                let b = xRange(old.kind, width: old.size.width, start: old.start, duration: old.duration, at: t)
-                if a.lowerBound < b.upperBound + 8, b.lowerBound < a.upperBound + 8 { return false }
-                t += 0.25
-            }
-            return true
-        }
-    }
-
-    private func xRange(_ kind: Kind, width: CGFloat, start: Double, duration: Double, at t: Double) -> Range<CGFloat> {
-        let x = kind == .scroll ? bounds.width - CGFloat(t - start) * (bounds.width + width) / CGFloat(duration)
-                                : (bounds.width - width) / 2
-        return x..<(x + width)
-    }
-
-    /// 新弹幕在 `time` 从右缘出发，既不会一出生就叠上旧的，也不会中途追尾。
-    private func clear(old: Item, new width: CGFloat, at time: Double) -> Bool {
-        let w = bounds.width
-        let oldSpeed = (w + old.size.width) / CGFloat(old.duration)
-        let newSpeed = (w + width) / CGFloat(Self.scrollDuration)
-        let oldTail = w - CGFloat(time - old.start) * oldSpeed + old.size.width
-        if oldTail < -1 { return true }
-        if oldTail > w - 14 { return false }
-        let exitTime = old.start + Double((w + old.size.width) / oldSpeed)
-        return w - CGFloat(exitTime - time) * newSpeed >= 0
-    }
-
     // MARK: 摆放
 
     private func place(at now: Double, playing: Bool, rate: Double) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let w = bounds.width
+        let w = bounds.width, metrics = metrics
         let host = CACurrentMediaTime()
         var alive: [Item] = []
         alive.reserveCapacity(items.count)
@@ -348,7 +355,7 @@ final class DanmakuCanvasView: NSView {
             alive.append(item)
             if elapsed < -0.05 { item.layer.isHidden = true; continue }
             item.layer.isHidden = false
-            let y = trackY(item.kind, item.track)
+            let y = metrics.y(item.kind, item.track)
             guard item.kind == .scroll else {
                 item.layer.position = CGPoint(x: (w - item.size.width) / 2, y: y)
                 continue
@@ -385,6 +392,88 @@ final class DanmakuCanvasView: NSView {
         }
         items = alive
         CATransaction.commit()
+    }
+
+    // MARK: 全屏过渡
+
+    /// 把屏幕上的弹幕和过渡期间会出场的滚动弹幕交给过渡动画，目标画面是 `size`（见 `DanmakuFlight`）。
+    /// 每条都留在自己那一行。原图层不动，照常随画布清掉。
+    func makeFlight(toFullscreen: Bool, size: CGSize) -> DanmakuFlight? {
+        guard let controller, bounds.width > 10, size.width > 10 else { return nil }
+        settle(controller)
+        closeBubble()
+        let now = controller.danmakuTime, host = CACurrentMediaTime()
+        let rate = controller.isDanmakuAdvancing ? max(0.1, Double(controller.danmakuRate)) : 0
+        let from = metrics
+        let to = DanmakuLayout(size: size, fullscreen: toFullscreen, scale: fontScale, areaFraction: areaFraction)
+        var arrivals: [DanmakuFlight.Arrival] = [], passengers: [DanmakuFlight.Passenger] = []
+        var handled: Set<UInt64> = []
+
+        func board(_ message: DanmakuMessage, own: Bool, kind: Kind, start: Double, duration: Double, track: Int, size: CGSize, contents: Any?) {
+            let target = bitmap(for: message, own: own, fontSize: to.fontSize)
+            let layer = CALayer()
+            layer.contentsScale = scale
+            layer.opacity = opacity
+            layer.contents = contents
+            // 目标字号的图画好就换上，落地后新画布也用这张。
+            drawImage(target) { layer.contents = $0 }
+            // 窗口里的字相对画面更大，同一行原来挨着的会叠上：后一条往右让一点，让不开的和固定弹幕就淡出。
+            var landing: Double? = track < to.trackCount ? start : nil
+            if !toFullscreen, landing != nil {
+                landing = stride(from: 0, through: kind == .scroll ? Self.maxYield : 0, by: 0.1).map { start + $0 }.first {
+                    to.isFree(track, kind: kind, width: target.size.width, at: $0, duration: duration, among: arrivals)
+                } ?? (own ? start : nil)
+            }
+            if let landing {
+                arrivals.append(.init(message: message, own: own, kind: kind, start: landing, duration: duration, track: track, width: target.size.width))
+            }
+            passengers.append(.init(layer: layer, kind: kind, elapsed: now - start, duration: duration, track: track,
+                                    size: size, targetSize: target.size, delay: (landing ?? start) - start, fades: landing == nil))
+            handled.insert(message.id)
+        }
+
+        for item in items.sorted(by: { $0.start < $1.start }) where !item.layer.isHidden {
+            var start = item.start
+            if item.kind == .scroll {
+                // 以屏幕上看到的位置为准。
+                let x = (item.layer.presentation() ?? item.layer).position.x
+                start = now - Double((bounds.width - x) / (bounds.width + item.width)) * item.duration
+            }
+            board(item.message, own: item.own, kind: item.kind, start: start, duration: item.duration, track: item.track,
+                  size: item.size, contents: item.layer.contents)
+        }
+        if rate > 0 {
+            // 和目标画面里的比，落地后才不会互相碰到。
+            for message in messages[nextIndex...] {
+                guard message.time < now + 1.5 * rate else { break }
+                guard Self.kind(of: message) == .scroll, !handled.contains(message.id) else { continue }
+                let own = message.isOwn || DanmakuMarks.isOwn(message, cid: controller.cid)
+                let width = bitmap(for: message, own: own, fontSize: to.fontSize).size.width
+                let track = (0..<to.trackCount).first {
+                    to.isFree($0, kind: .scroll, width: width, at: message.time, duration: Self.scrollDuration, among: arrivals)
+                }
+                guard let track = track ?? (own ? 0 : nil) else { handled.insert(message.id); continue }
+                board(message, own: own, kind: .scroll, start: message.time, duration: Self.scrollDuration, track: track,
+                      size: bitmap(for: message, own: own).size, contents: nil)
+            }
+        }
+        guard !passengers.isEmpty else { return nil }
+        return DanmakuFlight(passengers: passengers, arrivals: arrivals, handled: handled, from: from, to: to,
+                             toFullscreen: toFullscreen, time: now, departure: host,
+                             seekGeneration: controller.playbackSeekGeneration, rate: rate)
+    }
+
+    /// 退出全屏时一条弹幕最多往右让几秒的路程。
+    private static let maxYield = 2.0
+
+    /// 还没摆好（刚进全屏就退出）时马上摆好，不等尺寸停稳：要拿它起飞。
+    private func settle(_ controller: PlaybackController) {
+        guard needsReset else { return }
+        let now = controller.danmakuTime
+        guard now.isFinite else { return }
+        lastSeek = controller.playbackSeekGeneration
+        rebuild(at: now)
+        place(at: now, playing: controller.isDanmakuAdvancing, rate: max(0.1, Double(controller.danmakuRate)))
     }
 
     // MARK: 气泡（点击弹幕：停住并弹出点赞 / 复制）
@@ -581,7 +670,8 @@ final class DanmakuCanvasView: NSView {
             let side = floor(measured.height)
             let pieces = runs.map { run in
                 (text: run.text, image: run.image,
-                 width: run.text.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) } ?? side + 2)
+                 // 没有表情时整条就是一段，不用再量一遍。
+                 width: runs.count == 1 && run.text != nil ? ceil(measured.width) : run.text.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) } ?? side + 2)
             }
             self.pieces = pieces
             textWidth = pieces.reduce(0) { $0 + $1.width }
@@ -624,7 +714,8 @@ final class DanmakuCanvasView: NSView {
         }
     }
 
-    private func bitmap(for m: DanmakuMessage, own: Bool) -> Bitmap {
+    private func bitmap(for m: DanmakuMessage, own: Bool, fontSize size: CGFloat? = nil) -> Bitmap {
+        let fontSize = size ?? metrics.fontSize
         let liked = DanmakuMarks.isLiked(m.id)
         var emotes = 0, loaded = 0
         let pieces: [(text: String?, image: CGImage?)] = DanmakuRun.split(m.text, emotes: m.emotes).map {
@@ -638,16 +729,23 @@ final class DanmakuCanvasView: NSView {
             }
         }
         let key = "\(m.text)|\(m.color)|\(Int(fontSize * 10))|\(Int(scale))|\(own)|\(m.isHighLiked)|\(liked)|\(emotes).\(loaded)" as NSString
-        return Bitmap(key: key, text: m.text as NSString, pieces: pieces, color: m.color,
+        if let known = Self.measured[key] { return known }
+        let bitmap = Bitmap(key: key, text: m.text as NSString, pieces: pieces, color: m.color,
                       font: .systemFont(ofSize: fontSize, weight: .semibold), scale: scale, own: own,
-                      flame: m.isHighLiked ? icon(.flame) : nil, thumb: liked ? icon(.thumb) : nil)
+                      flame: m.isHighLiked ? icon(.flame, fontSize) : nil, thumb: liked ? icon(.thumb, fontSize) : nil)
+        if Self.measured.count > 1500 { Self.measured.removeAll() }
+        Self.measured[key] = bitmap
+        return bitmap
     }
+
+    /// 量过尺寸的弹幕：全屏过渡排落点、新画布接手时都要同一批，量文字是其中最慢的一步。
+    private static var measured: [NSString: Bitmap] = [:]
 
     private enum Icon: String { case flame, thumb }
     private static var icons: [String: CGImage] = [:]
 
     /// 图标在主线程画好一次，后台只贴图。
-    private func icon(_ icon: Icon) -> CGImage? {
+    private func icon(_ icon: Icon, _ fontSize: CGFloat) -> CGImage? {
         let key = "\(icon.rawValue)|\(Int(fontSize * 10))|\(Int(scale))"
         if let cached = Self.icons[key] { return cached }
         let image: CGImage?
@@ -718,7 +816,8 @@ struct DanmakuCanvasOverlay: NSViewRepresentable {
 
     func updateNSView(_ view: DanmakuCanvasView, context: Context) {
         view.controller = controller
-        view.fontSize = (isFullscreen ? 28 : 20) * CGFloat(fontScale)
+        view.isFullscreen = isFullscreen
+        view.fontScale = fontScale
         view.areaFraction = area
         view.opacity = Float(opacity)
         let c = context.coordinator

@@ -739,7 +739,7 @@ struct PlayerStage: View, Equatable {
                 // 诊断：全屏时不放弹幕图层（怀疑它与全屏死机有关）。
                 if controller.hasStartedPlayback, !(controller.isVideoFullscreen && !PlaybackController.showsDanmakuInFullscreen) {
                     DanmakuOverlay(messages: controller.danmakuMessages, controller: controller,
-                                   bottomInset: controlsVisible ? PlayerControls.reservedHeight : 0)
+                                   filterCache: controller.danmakuFilterCache, bottomInset: controlsVisible ? PlayerControls.reservedHeight : 0)
                         .opacity(controller.isLoadingVideo ? 0 : 1)
                 }
                 if controller.hasStartedPlayback, !controller.isLive {

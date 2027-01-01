@@ -30,6 +30,7 @@ final class DanmakuSession: ObservableObject {
     private weak var player: AVPlayer?
     private var timeObserver: Any?
     private var loadGeneration = 0
+    private var filtering: Task<Void, Never>?
 
     init() {
         let defaults = UserDefaults.standard
@@ -121,7 +122,9 @@ final class DanmakuSession: ObservableObject {
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         canvas.isPlaying = { false }
+        filtering?.cancel()
         canvas.messages = []
+        canvas.specialMessages = []
         all = []
         cid = nil
         liveChat = nil
@@ -187,11 +190,18 @@ final class DanmakuSession: ObservableObject {
 
     private func refilter() {
         guard cid != nil else { return }
-        // 滚动 / 顶部 / 底部走画布；高级弹幕（mode 7）单独一层；代码 / BAS 弹幕（8、9）不支持。
-        let settings = MobileSettings.shared.danmakuFilter
-        let filtered = DanmakuFilter.apply(settings, to: all)
-        canvas.messages = filtered.filter { !DanmakuMode.isAdvanced($0.mode) }
-        canvas.specialMessages = filtered.filter { $0.mode == 7 }
+        // 一段可能有上万条，逐条比对屏蔽词放在后台。滚动 / 顶部 / 底部走画布；高级弹幕（mode 7）单独一层；代码 / BAS 弹幕（8、9）不支持。
+        let settings = MobileSettings.shared.danmakuFilter, all = all
+        filtering?.cancel()
+        filtering = Task { [weak self] in
+            let (regular, special) = await Task.detached(priority: .userInitiated) {
+                let filtered = DanmakuFilter.apply(settings, to: all)
+                return (filtered.filter { !DanmakuMode.isAdvanced($0.mode) }, filtered.filter { $0.mode == 7 })
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.canvas.messages = regular
+            self.canvas.specialMessages = special
+        }
     }
 }
 

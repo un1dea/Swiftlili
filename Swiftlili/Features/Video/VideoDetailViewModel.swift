@@ -533,9 +533,8 @@ final class VideoDetailViewModel: ObservableObject {
                 self.loadedDanmakuSegments.insert(segment)
                 self.danmakuRetryAfter.removeValue(forKey: segment)
 
-                var messagesByID = Dictionary(uniqueKeysWithValues: self.danmaku.map { ($0.id, $0) })
-                for message in messages { messagesByID[message.id] = message }
-                self.danmaku = messagesByID.values.sorted { $0.time < $1.time }
+                let fresh = Set(messages.map(\.id))
+                self.danmaku = (self.danmaku.filter { !fresh.contains($0.id) } + messages).sorted { $0.time < $1.time }
                 self.vlcController.danmakuMessages = self.danmaku
             } catch {
                 guard let self, self.danmakuCID == cid else { return }
