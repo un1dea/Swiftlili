@@ -40,7 +40,8 @@ public enum CodecSelector {
     }
 
     /// 能否以 HDR 显示。Mac mini 接外接 HDR 屏有「系统开关为否、HDR 档位整个消失」的反馈，所以 macOS 上再认一下屏幕
-    /// 自己报的能力。这种情况下 `LocalHLSBridge` 仍按系统开关、不声明 HDR（声明了系统会拒绝整条流）。
+    /// 自己报的能力：外接屏的颜色描述文件不是广色域时，系统开关就为否，哪怕屏幕有 HDR 亮度。
+    /// 这种情况下 `LocalHLSBridge` 不声明 HDR（声明了系统会拒绝整条流），PQ 流改成音视频合成一条来播。
     @MainActor
     private static var showsHDR: Bool {
         if AVPlayer.eligibleForHDRPlayback { return true }

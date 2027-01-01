@@ -19,11 +19,13 @@ public final class LocalHLSBridge: @unchecked Sendable {
 
     private struct Session {
         var isHDR = false
-        var video: URL
-        var audio: URL
+        /// 同一条流的各个节点，第一个是当前在用的（见 `promote`）。
+        var video: [URL]
+        var audio: [URL]
         var headers: [String: String]
         var files: [String: String]   // 路径 → 播放列表文本
         var segments: [String: [(offset: Int, size: Int)]] = [:]   // 媒体文件 → 分片表（用于预取）
+        var muxer: FragmentMuxer?      // 有值时音视频合成一条提供（`m.m3u8`）
     }
 
     private let queue = DispatchQueue(label: "life.vae.Swiftlili.hls")
@@ -64,14 +66,15 @@ public final class LocalHLSBridge: @unchecked Sendable {
     // MARK: - 对外
 
     /// 为一对 DASH 流准备好 HLS，返回 master 播放列表的本机地址。
-    public func prepare(video: URL, audio: URL, headers: [String: String],
+    /// `video` / `audio` 是同一条流在各个节点上的地址，按优先级排好；哪个节点不通或给的数据不完整，就换下一个，播放中也一样。
+    public func prepare(video: [URL], audio: [URL], headers: [String: String],
                  resolution: (Int, Int)? = nil, frameRate: Double? = nil, bandwidth: Int = 2_000_000,
                  subtitles: [SubtitleFile] = []) async throws -> URL {
         let port = try await ensureStarted()
         Self.log("prepare 开始 流式转发=\(streamToPlayer)")
         async let v = index(of: video, headers: headers)
         async let a = index(of: audio, headers: headers)
-        let (vi, ai) = try await (v, a)
+        let ((vi, video), (ai, audio)) = try await (v, a)
         Self.log("prepare 索引完成 video: init \(vi.initLength)B 分片 \(vi.segments.count) 个 前3个 \(vi.segments.prefix(3).map { "\($0.size / 1024)KB/\(String(format: "%.1f", $0.duration))s" }) | audio: init \(ai.initLength)B 分片 \(ai.segments.count) 个 前3个 \(ai.segments.prefix(3).map { "\($0.size / 1024)KB/\(String(format: "%.1f", $0.duration))s" })")
         let id = UUID().uuidString.prefix(8).lowercased()
         let vCodec = Self.codec(in: vi.initData, isVideo: true)
@@ -118,12 +121,21 @@ public final class LocalHLSBridge: @unchecked Sendable {
         session.isHDR = Self.dynamicRange(in: vi.initData).range != nil || vCodec?.dropFirst(4).hasPrefix(".2.") == true
         session.segments["v.m4s"] = vi.segments.map { ($0.offset, $0.size) }
         session.segments["a.m4s"] = ai.segments.map { ($0.offset, $0.size) }
+        // 系统认为没有 HDR 屏、屏幕其实能显示时（见 `CodecSelector.showsHDR`），PQ 流走 master 怎么写都打不开：
+        // 不声明报 -12927，声明了整条流被拒绝（-11868）。只有单独一条媒体列表不做这项检查，所以把音视频合成一条。
+        // 媒体列表带不了外挂字幕（macOS 由 `OverlaySubtitles` 自己画），只在必须时这样用；HLG（含杜比视界 8.4）不声明也能播，不走这里。
+        if !AVPlayer.eligibleForHDRPlayback, Self.needsDeclaration(vi.initData, isHDR: session.isHDR),
+           let muxer = FragmentMuxer(video: vi, audio: ai) {
+            session.muxer = muxer
+            session.files["m.m3u8"] = Self.playlist(for: muxer)
+        }
+        let entrance = session.muxer == nil ? "master.m3u8" : "m.m3u8"
         queue.sync {
             sessions[String(id)] = session
             order.append(String(id))
             while order.count > 4 { sessions[order.removeFirst()] = nil }
         }
-        return URL(string: "http://127.0.0.1:\(port)/\(id)/master.m3u8")!
+        return URL(string: "http://127.0.0.1:\(port)/\(id)/\(entrance)")!
     }
 
     /// `prepare` 返回的地址是不是 HDR / 杜比视界。
@@ -132,10 +144,16 @@ public final class LocalHLSBridge: @unchecked Sendable {
         return queue.sync { sessions[master.pathComponents[1]]?.isHDR ?? false }
     }
 
+    /// `prepare` 返回的地址里有没有外挂字幕轨。音视频合成一条的没有（媒体列表带不了），要显示只能界面自己画。
+    public func carriesSubtitles(_ master: URL) -> Bool {
+        guard master.pathComponents.count > 1 else { return true }
+        return queue.sync { sessions[master.pathComponents[1]]?.muxer == nil }
+    }
+
     /// 只播音频（听视频模式）：master 里只有音频流，不拉视频分片，省流量，后台播放也更稳。
-    public func prepareAudioOnly(audio: URL, headers: [String: String]) async throws -> URL {
+    public func prepareAudioOnly(audio: [URL], headers: [String: String]) async throws -> URL {
         let port = try await ensureStarted()
-        let ai = try await index(of: audio, headers: headers)
+        let (ai, audio) = try await index(of: audio, headers: headers)
         let id = UUID().uuidString.prefix(8).lowercased()
         var info = "#EXT-X-STREAM-INF:BANDWIDTH=128000"
         if let aCodec = Self.codec(in: ai.initData, isVideo: false) { info += ",CODECS=\"\(aCodec)\"" }
@@ -210,10 +228,16 @@ public final class LocalHLSBridge: @unchecked Sendable {
         public var initData: Data
         public var initLength: Int
         public var segments: [(offset: Int, size: Int, duration: Double)]
+        /// 第一个分片的开始时间（秒）。
+        public var start = 0.0
     }
 
-    private func fetch(_ url: URL, headers: [String: String], range: ClosedRange<Int>) async throws -> Data {
+    /// 还有别的节点可换时，一个节点这么多秒没有任何数据就放弃它。
+    private static let nodeTimeout = 8.0
+
+    private func fetch(_ url: URL, headers: [String: String], range: ClosedRange<Int>, timeout: Double?) async throws -> Data {
         var request = URLRequest(url: url)
+        if let timeout { request.timeoutInterval = timeout }
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
         let (data, response) = try await urlSession.data(for: request)
@@ -224,18 +248,36 @@ public final class LocalHLSBridge: @unchecked Sendable {
         return data
     }
 
-    private func index(of url: URL, headers: [String: String]) async throws -> StreamIndex {
+    /// 依次向各个节点要分片索引，返回索引和重新排过的节点（能用的在最前面）。
+    private func index(of urls: [URL], headers: [String: String]) async throws -> (StreamIndex, [URL]) {
+        var lastError: Error = Failure(message: "没有可用的播放地址")
+        for (i, url) in urls.enumerated() {
+            do {
+                let index = try await index(of: url, headers: headers, timeout: i < urls.count - 1 ? Self.nodeTimeout : nil)
+                return (index, Self.promote(url, in: urls))
+            } catch {
+                try Task.checkCancellation()
+                Self.log("节点读不到索引 \(url.host ?? "-")：\(error.localizedDescription)")
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func promote(_ url: URL, in urls: [URL]) -> [URL] { [url] + urls.filter { $0 != url } }
+
+    private func index(of url: URL, headers: [String: String], timeout: Double?) async throws -> StreamIndex {
         var pos = 0
         for _ in 0..<12 {
-            let head = try await fetch(url, headers: headers, range: pos...(pos + 15))
+            let head = try await fetch(url, headers: headers, range: pos...(pos + 15), timeout: timeout)
             guard head.count >= 8 else { throw Failure(message: "媒体头不完整") }
             var size = Int(Self.u32(head, 0))
             let type = String(decoding: head[head.startIndex + 4 ..< head.startIndex + 8], as: UTF8.self)
             if size == 1, head.count >= 16 { size = Int(Self.u64(head, 8)) }
             guard size >= 8 else { throw Failure(message: "媒体格式异常") }
             if type == "sidx" {
-                let body = try await fetch(url, headers: headers, range: pos...(pos + size - 1))
-                let initData = pos > 0 ? try await fetch(url, headers: headers, range: 0...(pos - 1)) : Data()
+                let body = try await fetch(url, headers: headers, range: pos...(pos + size - 1), timeout: timeout)
+                let initData = pos > 0 ? try await fetch(url, headers: headers, range: 0...(pos - 1), timeout: timeout) : Data()
                 return try Self.parseSidx(body, sidxEnd: pos + size, initData: initData)
             }
             if type == "moof" || type == "mdat" { break }
@@ -250,9 +292,9 @@ public final class LocalHLSBridge: @unchecked Sendable {
         let version = b[8]
         var p = 12 + 4                       // 跳过 size/type/version+flags/reference_ID
         let timescale = Double(u32(b, p)); p += 4
-        var firstOffset = 0
-        if version == 0 { p += 4; firstOffset = Int(u32(b, p)); p += 4 }
-        else { p += 8; firstOffset = Int(u64(b, p)); p += 8 }
+        var firstOffset = 0, start = 0.0
+        if version == 0 { start = Double(u32(b, p)); p += 4; firstOffset = Int(u32(b, p)); p += 4 }
+        else { start = Double(u64(b, p)); p += 8; firstOffset = Int(u64(b, p)); p += 8 }
         p += 2
         let count = Int(UInt16(b[p]) << 8 | UInt16(b[p + 1])); p += 2
         guard timescale > 0, b.count >= p + count * 12 else { throw Failure(message: "sidx 内容异常") }
@@ -265,7 +307,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
             offset += size
             p += 12
         }
-        return StreamIndex(initData: initData, initLength: initData.count, segments: segments)
+        return StreamIndex(initData: initData, initLength: initData.count, segments: segments, start: start / timescale)
     }
 
     private static func playlist(for index: StreamIndex, file: String) -> String {
@@ -275,6 +317,14 @@ public final class LocalHLSBridge: @unchecked Sendable {
         for seg in index.segments {
             s += "#EXTINF:\(String(format: "%.5f", seg.duration)),\n#EXT-X-BYTERANGE:\(seg.size)@\(seg.offset)\n\(file)\n"
         }
+        return s + "#EXT-X-ENDLIST\n"
+    }
+
+    private static func playlist(for muxer: FragmentMuxer) -> String {
+        let target = Int((muxer.parts.map(\.duration).max() ?? 6).rounded(.up))
+        var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(max(target, 1))\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        s += "#EXT-X-MAP:URI=\"m.mp4\"\n"
+        for (i, part) in muxer.parts.enumerated() { s += "#EXTINF:\(String(format: "%.5f", part.duration)),\nm\(i).m4s\n" }
         return s + "#EXT-X-ENDLIST\n"
     }
 
@@ -302,6 +352,13 @@ public final class LocalHLSBridge: @unchecked Sendable {
             else if profile == 8, compatibility == 4 { supplemental = name + "/db4h"; range = "HLG" }
         }
         return (range, codec, supplemental)
+    }
+
+    /// 不在 master 里声明就打不开的流：PQ，以及没写 `colr` 的 10 位画面（系统会改读码流里的参数，可能是 PQ）。
+    /// 杜比视界 5 的颜色信息是「未指定」，不受这项检查。
+    private static func needsDeclaration(_ data: Data, isHDR: Bool) -> Bool {
+        let range = dynamicRange(in: data)
+        return isHDR && range.codec == nil && range.range != "HLG"
     }
 
     /// 从初始化段里读出 CODECS 字符串（avcC / hvcC / 音频类型）。读不出就返回 nil（master 里省略 CODECS）。
@@ -443,6 +500,12 @@ public final class LocalHLSBridge: @unchecked Sendable {
             return respond(connection, 200, Data(text.utf8),
                            type: name.hasSuffix(".vtt") ? "text/vtt; charset=utf-8" : "application/vnd.apple.mpegurl")
         }
+        if let muxer = session.muxer {
+            if name == "m.mp4" { return respond(connection, 200, muxer.initData, type: "video/mp4") }
+            if name.hasPrefix("m"), name.hasSuffix(".m4s"), let index = Int(name.dropFirst().dropLast(4)), muxer.parts.indices.contains(index) {
+                return serveMuxed(index, muxer: muxer, session: session, id: comps[0], on: connection)
+            }
+        }
         guard name == "v.m4s" || name == "a.m4s" else { return respond(connection, 404, Data()) }
         var range: String?
         for line in lines.dropFirst() where line.lowercased().hasPrefix("range:") {
@@ -458,6 +521,40 @@ public final class LocalHLSBridge: @unchecked Sendable {
         }
     }
 
+    /// 合成的一段：画面分片和对应的音频分片各走平常的下载（缓存、预取、取消都一样），到齐后拼起来回复。
+    private func serveMuxed(_ index: Int, muxer: FragmentMuxer, session: Session, id: String, on connection: NWConnection) {
+        guard let video = session.segments["v.m4s"]?[index], let audio = session.segments["a.m4s"]?[muxer.parts[index].audio] else {
+            return respond(connection, 404, Data())
+        }
+        let pieces = [("v.m4s", video)] + audio.map { ("a.m4s", $0) }
+        var bodies = [Data?](repeating: nil, count: pieces.count)
+        var finished = false
+        var waiting: [(key: String, sink: Sink)] = []
+        for (i, piece) in pieces.enumerated() {
+            let range = "bytes=\(piece.1.offset)-\(piece.1.offset + piece.1.size - 1)"
+            let sink = Sink(connection) { [weak self] status, body in
+                guard let self, !finished else { return }
+                guard status == 200 || status == 206 else { finished = true; return self.respond(connection, 502, Data()) }
+                bodies[i] = body
+                guard !bodies.contains(where: { $0 == nil }) else { return }
+                finished = true
+                if let data = muxer.segment(index, video: bodies[0]!, audio: bodies.dropFirst().map { $0! }) {
+                    self.respond(connection, 200, data, type: "video/mp4")
+                } else {
+                    self.respond(connection, 500, Data())
+                }
+            }
+            waiting.append(("\(id)/\(piece.0)/\(range)", sink))
+        }
+        for (i, item) in waiting.enumerated() {
+            fetchCached(key: item.key, session: session, name: pieces[i].0, range: String(item.key.split(separator: "/").last ?? ""), sink: item.sink)
+        }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self, waiting] _, _, isComplete, error in
+            guard isComplete || error != nil else { return }
+            self?.queue.async { for item in waiting { self?.abandon(key: item.key, sink: item.sink) } }
+        }
+    }
+
     /// 一个播放器请求（一条本机连接）。分片边从 CDN 下、边转给它：
     /// 以前是整段下完才一次性回复，AVPlayer 在这期间收不到任何字节，会把"迟迟没动静"的请求取消重来
     /// （4K / 杜比的分片十几 MB，在 30Mbps 下要 5 秒左右，正好卡在它的耐心边缘）。
@@ -465,7 +562,9 @@ public final class LocalHLSBridge: @unchecked Sendable {
         let id = UUID()
         let connection: NWConnection
         var headSent = false
-        init(_ c: NWConnection) { connection = c }
+        /// 有值时分片下完交给它，不直接回复（合成的分片要等几块到齐）。
+        let collect: ((_ status: Int, _ body: Data) -> Void)?
+        init(_ c: NWConnection, collect: ((Int, Data) -> Void)? = nil) { connection = c; self.collect = collect }
     }
 
     private struct CacheEntry {
@@ -479,6 +578,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
         var name = ""
         var range: String?
         var hadPlayerRequest = false
+        var nodes: [URL] = []                      // 还能试的节点，第一个是正在用的
     }
 
     /// 是否边下边转给播放器。默认**关**：实测边下边转后，AVPlayer 要连续下完好几个 4K / 杜比分片才报告就绪，
@@ -571,12 +671,15 @@ public final class LocalHLSBridge: @unchecked Sendable {
             return session
         }
         guard let abandoned else { return false }
-        var request = URLRequest(url: abandoned.video)
-        for (k, v) in abandoned.headers { request.setValue(v, forHTTPHeaderField: k) }
-        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-        request.timeoutInterval = 8
-        // 有回应就算连得上：地址过期回的 403 也要重新装载（会换新地址）。
-        return (try? await urlSession.data(for: request)) != nil
+        for url in abandoned.video {
+            var request = URLRequest(url: url)
+            for (k, v) in abandoned.headers { request.setValue(v, forHTTPHeaderField: k) }
+            request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+            request.timeoutInterval = Self.nodeTimeout
+            // 有回应就算连得上：地址过期回的 403 也要重新装载（会换新地址）。
+            if (try? await urlSession.data(for: request)) != nil { return true }
+        }
+        return false
     }
 
     /// 记下播放器要到哪了；跳走以后，原来位置附近没人等的下载就不用留了。
@@ -620,13 +723,13 @@ public final class LocalHLSBridge: @unchecked Sendable {
             entry.touched = Date()
             if let r = entry.result {
                 cache[key] = entry
-                if let sink { respond(sink.connection, r.0, r.1, type: "video/mp4", extra: r.2.map { ["Content-Range: \($0)"] } ?? []) }
+                if let sink { deliver(r, to: sink) }
                 return
             }
             if let sink {
                 entry.sinks.append(sink)
                 entry.hadPlayerRequest = true
-                if streamToPlayer, let h = entry.head, h.length >= 0 {
+                if streamToPlayer, sink.collect == nil, let h = entry.head, h.length >= 0 {
                     sendHead(sink, h)
                     if !entry.partial.isEmpty { sink.connection.send(content: entry.partial, completion: .contentProcessed { _ in }) }
                 }
@@ -639,15 +742,24 @@ public final class LocalHLSBridge: @unchecked Sendable {
         entry.name = name
         entry.range = range
         if let sink { entry.sinks = [sink]; entry.hadPlayerRequest = true }
-        var request = URLRequest(url: name == "v.m4s" ? session.video : session.audio)
-        for (k, v) in session.headers { request.setValue(v, forHTTPHeaderField: k) }
-        if let range { request.setValue(range, forHTTPHeaderField: "Range") }
+        entry.nodes = name == "v.m4s" ? session.video : session.audio
+        startTimes[key] = CFAbsoluteTimeGetCurrent()
+        Self.log("取分片开始 \(name) \(range ?? "全部")")
+        download(key: key, entry: entry, headers: session.headers)
+    }
+
+    /// 向 `entry.nodes` 的第一个节点要这个分片。
+    private func download(key: String, entry: CacheEntry, headers: [String: String]) {
+        guard let node = entry.nodes.first else { return }
+        var entry = entry
+        var request = URLRequest(url: node)
+        if entry.nodes.count > 1 { request.timeoutInterval = Self.nodeTimeout }
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        if let range = entry.range { request.setValue(range, forHTTPHeaderField: "Range") }
         let task = streamSession.dataTask(with: request)
         entry.task = task
         cache[key] = entry
         taskKeys[task.taskIdentifier] = key
-        startTimes[key] = CFAbsoluteTimeGetCurrent()
-        Self.log("取分片开始 \(name) \(range ?? "全部")")
         #if DEBUG
         if debugDelay > 0 { queue.asyncAfter(deadline: .now() + debugDelay) { task.resume() }; return }
         #endif
@@ -661,7 +773,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
     private var startTimes: [String: CFAbsoluteTime] = [:]
 
     private func sendHead(_ sink: Sink, _ h: (status: Int, contentRange: String?, length: Int)) {
-        guard !sink.headSent else { return }
+        guard !sink.headSent, sink.collect == nil else { return }
         sink.headSent = true
         var head = "HTTP/1.1 \(h.status) \(h.status == 206 ? "Partial Content" : "OK")\r\n"
         head += "Content-Type: video/mp4\r\nContent-Length: \(h.length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
@@ -688,14 +800,32 @@ public final class LocalHLSBridge: @unchecked Sendable {
     private func onComplete(_ id: Int, _ error: Error?) {
         guard let key = taskKeys[id], var entry = cache[key] else { return }
         taskKeys[id] = nil
+        let isComplete = error == nil && (entry.head?.status == 200 || entry.head?.status == 206)
+            && Self.isWhole(entry.partial.count, range: entry.range, head: entry.head)
+        if !isComplete {
+            Self.log("取分片失败 \(entry.name) \(entry.range ?? "全部") 节点 \(entry.nodes.first?.host ?? "-") 状态 \(entry.head?.status ?? 0) 收到 \(entry.partial.count)B \(error?.localizedDescription ?? "")")
+            // 换下一个节点重下这一段。已经转发了一半给播放器的（`hlsStreaming`）没法换，只能断开让它重试。
+            if entry.nodes.count > 1, !entry.sinks.contains(where: \.headSent), let session = sessions[entry.sessionID] {
+                entry.nodes.removeFirst()
+                entry.head = nil
+                entry.partial = Data()
+                return download(key: key, entry: entry, headers: session.headers)
+            }
+        }
         let dt = CFAbsoluteTimeGetCurrent() - (startTimes.removeValue(forKey: key) ?? CFAbsoluteTimeGetCurrent())
-        guard error == nil, let h = entry.head, h.status == 200 || h.status == 206 else {
+        guard isComplete, let h = entry.head else {
             // 失败：没发过响应头的回 502；已经发了一半的只能断开，让播放器重试。
-            for sink in entry.sinks { if sink.headSent { sink.connection.cancel() } else { respond(sink.connection, 502, Data()) } }
+            for sink in entry.sinks { if sink.headSent { sink.connection.cancel() } else { deliver((502, Data(), nil), to: sink) } }
             cache[key] = nil
             return
         }
         Self.log("取分片完成 \(entry.name) \(entry.range ?? "全部") \(entry.partial.count / 1024)KB 用时 \(String(format: "%.2f", dt))s ≈ \(String(format: "%.1f", Double(entry.partial.count) * 8 / 1_000_000 / max(dt, 0.001)))Mbps")
+        // 靠换节点才下完的：之后的分片直接用这个节点。
+        if let node = entry.nodes.first, var session = sessions[entry.sessionID] {
+            if entry.name == "v.m4s", entry.nodes.count < session.video.count { session.video = Self.promote(node, in: session.video) }
+            if entry.name == "a.m4s", entry.nodes.count < session.audio.count { session.audio = Self.promote(node, in: session.audio) }
+            sessions[entry.sessionID] = session
+        }
         let body = entry.partial
         entry.result = (h.status, body, h.contentRange)
         entry.partial = Data()
@@ -704,7 +834,7 @@ public final class LocalHLSBridge: @unchecked Sendable {
                 sink.connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
                                      completion: .contentProcessed { _ in sink.connection.cancel() })
             } else {
-                respond(sink.connection, h.status, body, type: "video/mp4", extra: h.contentRange.map { ["Content-Range: \($0)"] } ?? [])
+                deliver((h.status, body, h.contentRange), to: sink)
             }
         }
         let hadPlayer = entry.hadPlayerRequest
@@ -715,6 +845,22 @@ public final class LocalHLSBridge: @unchecked Sendable {
         if hadPlayer, prefetchEnabled, let session = sessions[entry.sessionID] {
             prefetch(after: entry.range, session: session, id: entry.sessionID, name: entry.name)
         }
+    }
+
+    /// 收到的字节数够不够。有的节点文件不全：照常回 206，传到一半就结束，不一定报错。
+    static func isWhole(_ received: Int, range: String?, head: (status: Int, contentRange: String?, length: Int)?) -> Bool {
+        guard let head else { return false }
+        if head.length >= 0, received < head.length { return false }
+        guard head.status == 206, let bounds = range?.split(separator: "=").last?.split(separator: "-"), bounds.count == 2,
+              let start = Int(bounds[0]), var end = Int(bounds[1]) else { return true }
+        if let total = head.contentRange?.split(separator: "/").last.flatMap({ Int($0) }) { end = min(end, total - 1) }
+        return received >= end - start + 1
+    }
+
+    private func deliver(_ result: (status: Int, body: Data, contentRange: String?), to sink: Sink) {
+        if let collect = sink.collect { return collect(result.status, result.body) }
+        respond(sink.connection, result.status, result.body, type: result.body.isEmpty ? "text/plain" : "video/mp4",
+                extra: result.contentRange.map { ["Content-Range: \($0)"] } ?? [])
     }
 
     private func trimCache() {

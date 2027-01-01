@@ -275,7 +275,7 @@ final class PlaybackController: NSObject, ObservableObject {
 
     // MARK: - 播放项装载
 
-    /// 按候选节点逐个尝试装载。
+    /// 按候选节点逐个尝试装载。节点不通、数据不完整由 `LocalHLSBridge` 自己换节点；这里是整条装载失败后的再试。
     ///
     /// B 站的 CDN 节点会间歇性拒服务（实测同一条 URL、同一套请求头，
     /// curl 与独立播放器都正常，App 内约一半概率 400/403）。同一条流在
@@ -288,14 +288,14 @@ final class PlaybackController: NSObject, ObservableObject {
               aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
               startTime: Double? = nil) async -> Bool {
         DanmakuBlockList.shared.refreshIfStale()
-        guard let firstVideo = videoURLs.first, let firstAudio = audioURLs.first else { return false }
+        guard !videoURLs.isEmpty, !audioURLs.isEmpty else { return false }
         systemNowPlaying.configure(title: title, artist: artist, artworkURL: artworkURL, isLive: false)
         let session = closeCount
         let attempts = max(videoURLs.count, audioURLs.count)
         for index in 0..<max(1, attempts) {
-            let video = videoURLs[min(index, videoURLs.count - 1)]
-            let audio = audioURLs[min(index, audioURLs.count - 1)]
-            load(videoURL: video, audioURL: audio, bvid: bvid, title: title,
+            // 这一轮从第几个节点开始，其余的跟在后面备用。
+            let v = min(index, videoURLs.count - 1), a = min(index, audioURLs.count - 1)
+            load(video: Array(videoURLs[v...] + videoURLs[..<v]), audio: Array(audioURLs[a...] + audioURLs[..<a]), bvid: bvid, title: title,
                  aid: aid, cid: cid, duration: duration, autoplay: autoplay,
                  startTime: startTime, isRetry: index > 0)
             let generation = loadGeneration
@@ -310,14 +310,15 @@ final class PlaybackController: NSObject, ObservableObject {
             PlayerLog.write("[retry] 第 \(index + 1)/\(attempts) 个节点失败，换下一个")
         }
         // 一个都没成：退回首选地址并报错，界面才有东西可显示。
-        load(videoURL: firstVideo, audioURL: firstAudio, bvid: bvid, title: title,
+        load(video: videoURLs, audio: audioURLs, bvid: bvid, title: title,
              aid: aid, cid: cid, duration: duration, autoplay: false,
              startTime: startTime, isRetry: false)
         errorMessage = "所有播放节点均不可用，请稍后重试"
         return false
     }
 
-    func load(videoURL: URL, audioURL: URL, bvid: String, title: String,
+    /// `video` / `audio` 是同一条流的各个节点，都不能为空。
+    private func load(video: [URL], audio: [URL], bvid: String, title: String,
               aid: Int64, cid: Int64, duration: Int, autoplay: Bool,
               startTime: Double? = nil, isRetry: Bool = false) {
         reportProgress()
@@ -346,10 +347,10 @@ final class PlaybackController: NSObject, ObservableObject {
         loadCommands(aid: aid, cid: cid)
         // 音频是独立的一条流，必须在文件加载完成后挂（`audio-add`）。
         // 早于 FILE_LOADED 调用会回 "error running command"。
-        Self.core.setAudioURL(audioURL.absoluteString)
+        Self.core.setAudioURLs(audio, videoBackups: Array(video.dropFirst()))
         // 记录"这一代装载已经开始"：核心回调只有代次相同时才被采纳。
         pendingLoadGeneration = loadGeneration
-        Self.core.load(url: videoURL.absoluteString, startTime: pendingSeekTime,
+        Self.core.load(url: video[0].absoluteString, startTime: pendingSeekTime,
                        autoplay: autoplay, httpHeaders: Self.streamHeaders())
         // 显式设定暂停状态：自动连播到下一集时不能继承上一集结尾的暂停。
         Self.core.setPaused(!autoplay)
@@ -418,7 +419,7 @@ final class PlaybackController: NSObject, ObservableObject {
         loadGeneration += 1
         pendingLoadGeneration = loadGeneration
         // 直播没有独立音轨：必须清掉上一条点播留下的音频地址，否则会反复 audio-add 失败。
-        Self.core.setAudioURL(nil)
+        Self.core.setAudioURLs([])
         // 直播不要倍速，免得上一个视频的倍速带进来。
         setRate(1)
 
@@ -472,9 +473,8 @@ final class PlaybackController: NSObject, ObservableObject {
         } else {
             guard let bvid, let aid, let cid,
                   let streams = try? await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: selectedQuality),
-                  let (video, audio) = streams.first,
                   closeCount == session, loadGeneration == generation else { return }
-            load(videoURL: video, audioURL: audio, bvid: bvid, title: title, aid: aid, cid: cid, duration: duration,
+            load(video: streams.video, audio: streams.audio, bvid: bvid, title: title, aid: aid, cid: cid, duration: duration,
                  autoplay: !Self.core.isPaused, startTime: timeSeconds)
         }
     }

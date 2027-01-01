@@ -216,7 +216,9 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 }
                 // 外挂字幕：转成 WebVTT 字幕轨交给系统播放器（AVPlayerViewController 自带字幕菜单与渲染）。
                 let subtitles = await SubtitleService.load(aid: detail.aid, bvid: video.bvid, cid: cid)
-                let url = try await prepare(video: videoURLs, audio: streams.audio, subtitles: subtitles)
+                // 节点不通或数据不完整时，桥会自己换备用节点。
+                let url = try await LocalHLSBridge.shared.prepare(video: videoURLs, audio: streams.audio,
+                                                                  headers: Self.streamHeaders(), subtitles: subtitles)
                 guard current == generation, !Task.isCancelled else { return }
                 let item = AVPlayerItem(url: url)
                 item.preferredForwardBufferDuration = 30
@@ -252,21 +254,6 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
                 if current == generation { fail(error) }
             }
         }
-    }
-
-    /// 某个 CDN 节点不通时依次换备用节点。
-    private func prepare(video: [URL], audio: [URL], subtitles: [SubtitleFile]) async throws -> URL {
-        var lastError: Error = APIError.server(code: -1, message: "没有可用的播放地址")
-        for k in 0..<min(4, max(video.count, audio.count)) {
-            try Task.checkCancellation()
-            do {
-                return try await LocalHLSBridge.shared.prepare(
-                    video: video[k % video.count], audio: audio[k % audio.count],
-                    headers: Self.streamHeaders(), subtitles: subtitles)
-            } catch is CancellationError { throw CancellationError() }
-            catch { lastError = error }
-        }
-        throw lastError
     }
 
     /// 章节交给系统播放器：进度条上的分段标记和「章节」面板都是它自带的。先放标题，缩略图下完再换上。

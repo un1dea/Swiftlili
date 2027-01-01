@@ -68,7 +68,12 @@ final class AVPlayerCore {
     private let pipDelegate = PiPDelegate()
     var onPiPChange: ((Bool) -> Void)? {
         get { pipDelegate.onChange }
-        set { pipDelegate.onChange = newValue }
+        set {
+            pipDelegate.onChange = { [weak self] active in
+                MainActor.assumeIsolated { self?.overlaySubtitles?.refresh() }
+                newValue?(active)
+            }
+        }
     }
     var isPiPSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
     var isPiPActive: Bool { pip?.isPictureInPictureActive ?? false }
@@ -88,7 +93,8 @@ final class AVPlayerCore {
     // MARK: 内部状态
 
     private var generation = 0
-    private var pendingAudioURL: URL?
+    private var pendingAudioURLs: [URL] = []
+    private var pendingVideoBackups: [URL] = []
     private var userPaused = true
     private var rate: Double = 1
     private var volume: Float = 1
@@ -142,10 +148,14 @@ final class AVPlayerCore {
 
     // MARK: - 装载
 
-    func setAudioURL(_ url: String?) { pendingAudioURL = url.flatMap(URL.init(string:)) }
+    /// 下一次装载用的音频流（直播没有，传空）和画面的备用节点。
+    func setAudioURLs(_ urls: [URL], videoBackups: [URL] = []) {
+        pendingAudioURLs = urls
+        pendingVideoBackups = videoBackups
+    }
 
     // MARK: 字幕（系统 AVMediaSelection：字幕轨由本机 HLS 桥以 WebVTT 提供，默认关闭；画面上的字幕由系统自己渲染，
-    // 样式跟随「系统设置 → 辅助功能 → 字幕」，画中画 / AirPlay 同理，不要再自己叠一层）
+    // 样式跟随「系统设置 → 辅助功能 → 字幕」，画中画 / AirPlay 同理，不要再自己叠一层。唯一的例外是带不了字幕轨的流，见 `OverlaySubtitles`）
 
     /// 下一次装载要带上的外挂字幕（由控制器在装载前发起获取；桥在拿到后再生成播放列表）。
     private var pendingSubtitles: Task<[SubtitleFile], Never>?
@@ -155,11 +165,23 @@ final class AVPlayerCore {
     /// 有非 AI 的中文字幕时自动打开它（名称用来在系统选项里找到对应的一条）；其余情况默认关闭。
     private var autoSubtitleName: String?
     private var legibleGroup: AVMediaSelectionGroup?
+    /// 只有带不了字幕轨的流（`LocalHLSBridge.carriesSubtitles` 为否）才有值。
+    private var overlaySubtitles: OverlaySubtitles?
 
     func selectSubtitle(_ id: Int?) {
+        if let overlaySubtitles { return overlaySubtitles.select(id) }
         guard let item = player.currentItem, let group = legibleGroup else { return }
         if let id, group.options.indices.contains(id) { item.select(group.options[id], in: group) }
         else { item.select(nil, in: group) }
+    }
+
+    private func setUpOverlaySubtitles(_ files: [SubtitleFile]) {
+        let overlay = OverlaySubtitles(files: files, player: player, surface: surface) { [weak self] in self?.isPiPActive ?? false }
+        overlaySubtitles = overlay
+        let auto = autoSubtitleName.flatMap { name in files.firstIndex { $0.name == name } }
+        overlay.select(auto)
+        onSubtitleOptions?(files.enumerated().map { ($0.offset, $0.element.name) }, auto)
+        logStage("字幕由 App 自己画，共 \(files.count) 种")
     }
 
     private func setUpLegible(item: AVPlayerItem, generation gen: Int) {
@@ -190,10 +212,10 @@ final class AVPlayerCore {
         userPaused = !autoplay
         state = .loading
         guard let videoURL = URL(string: url) else { finishLoad(gen, success: false, message: "无效的地址"); return }
-        let audioURL = pendingAudioURL
+        let audioURLs = pendingAudioURLs, videoURLs = [videoURL] + pendingVideoBackups
         let subtitleTask = pendingSubtitles
         pendingSubtitles = nil
-        isLiveStream = audioURL == nil
+        isLiveStream = audioURLs.isEmpty
         player.automaticallyWaitsToMinimizeStalling = systemWaits
 
         var headers = httpHeaders
@@ -206,9 +228,9 @@ final class AVPlayerCore {
             do {
                 let subtitles = await subtitleTask?.value ?? []
                 self.autoSubtitleName = subtitles.first { !$0.isAI && $0.language.lowercased().hasPrefix("zh") }?.name
-                let asset = try await Self.makeAsset(video: videoURL, audio: audioURL, headers: headers, subtitles: subtitles)
+                let asset = try await Self.makeAsset(video: videoURLs, audio: audioURLs, headers: headers, subtitles: subtitles)
                 guard gen == self.generation, !Task.isCancelled else { return }
-                self.attach(asset: asset, generation: gen)
+                self.attach(asset: asset, subtitles: subtitles, generation: gen)
             } catch {
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.finishLoad(gen, success: false, message: "\(error)")
@@ -232,9 +254,10 @@ final class AVPlayerCore {
     }
 
     /// 点播：视频 + 音频两条 fMP4 → 合成；直播：单条 HLS。
-    private static func makeAsset(video: URL, audio: URL?, headers: [String: String], subtitles: [SubtitleFile]) async throws -> AVAsset {
+    private static func makeAsset(video videoURLs: [URL], audio: [URL], headers: [String: String], subtitles: [SubtitleFile]) async throws -> AVAsset {
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        guard let audio else {
+        guard !audio.isEmpty else {
+            let video = videoURLs[0]
             // 直播 HLS：播放列表经本机转一道，给分片补上签名参数（见 `LocalHLSBridge.registerLive`）。
             if video.pathExtension == "m3u8", video.query != nil {
                 let local = try await LocalHLSBridge.shared.registerLive(url: video, headers: headers)
@@ -243,7 +266,7 @@ final class AVPlayerCore {
             return AVURLAsset(url: video, options: options)
         }
         // 点播：本机 HLS 桥（见 LocalHLSBridge）。分片请求由桥带着 Referer/Cookie 转发，所以资源本身不需要请求头。
-        let master = try await LocalHLSBridge.shared.prepare(video: video, audio: audio, headers: headers, subtitles: subtitles)
+        let master = try await LocalHLSBridge.shared.prepare(video: videoURLs, audio: audio, headers: headers, subtitles: subtitles)
         return AVURLAsset(url: master)
     }
 
@@ -252,7 +275,7 @@ final class AVPlayerCore {
         var errorDescription: String? { switch self { case .noTrack(let k): return "没有找到\(k)轨道" } }
     }
 
-    private func attach(asset: AVAsset, generation gen: Int) {
+    private func attach(asset: AVAsset, subtitles: [SubtitleFile], generation gen: Int) {
         attachedGeneration = gen
         logStage("asset 已就绪，挂到播放器")
         let item = AVPlayerItem(asset: asset)
@@ -280,7 +303,11 @@ final class AVPlayerCore {
         if PlayerLog.isEnabled { logLoadDiagnostics(item: item, generation: gen) }
         backdrop.isHDR = (asset as? AVURLAsset).map { LocalHLSBridge.shared.isHDR($0.url) } ?? false
         player.replaceCurrentItem(with: item)
-        setUpLegible(item: item, generation: gen)
+        if !subtitles.isEmpty, let url = (asset as? AVURLAsset)?.url, !LocalHLSBridge.shared.carriesSubtitles(url) {
+            setUpOverlaySubtitles(subtitles)
+        } else {
+            setUpLegible(item: item, generation: gen)
+        }
         player.volume = volume
         player.isMuted = muted
     }
@@ -488,6 +515,7 @@ final class AVPlayerCore {
     // MARK: - 观察
 
     private func teardownItem() {
+        overlaySubtitles?.invalidate(); overlaySubtitles = nil
         itemObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         if let stallObserver { NotificationCenter.default.removeObserver(stallObserver); self.stallObserver = nil }

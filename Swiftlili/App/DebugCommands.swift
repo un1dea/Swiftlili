@@ -440,6 +440,11 @@ enum DebugCommands {
         case "playerstate": // 写到 /tmp/playerstate.txt
             let c = PlaybackController.shared
             try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) t=\(Int(PlaybackController.core.preciseTime)) page=\(state.selection)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
+        case "subtitle":    // arg: 字幕菜单里的序号，空 = 关闭；菜单内容写到 /tmp/subtitle.txt
+            let controller = PlaybackController.shared
+            controller.selectSubtitle(Int(arg))
+            try? (controller.subtitleOptions.map { "\($0.id) \($0.name)" }.joined(separator: "\n") + "\n选中 \(controller.selectedSubtitle.map(String.init) ?? "关闭")")
+                .write(toFile: "/tmp/subtitle.txt", atomically: true, encoding: .utf8)
         case "segmentdelay": // arg: 秒数，每个分片晚这么久才开始下载，0 恢复
             LocalHLSBridge.shared.debugDelaySegments(Double(arg) ?? 0)
         case "externalrate": // arg: 0 | 1，模拟画中画窗口的暂停 / 播放

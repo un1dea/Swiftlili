@@ -38,6 +38,21 @@ public struct SubtitleListEndpoint: BiliEndpoint {
     public init(aid: Int64, bvid: String, cid: Int64) { self.aid = aid; self.bvid = bvid; self.cid = cid }
 }
 
+/// 一句字幕，文字没有转义。
+public struct SubtitleCue: Sendable, Equatable {
+    public let start: Double
+    public let end: Double
+    public let text: String
+    public init(start: Double, end: Double, text: String) { self.start = start; self.end = end; self.text = text }
+}
+
+public extension Array where Element == SubtitleCue {
+    /// 某一时刻要显示的文字（按开始时间排好的列表）；同时有几句时分行。没有就是空的。
+    func text(at time: Double) -> String {
+        prefix { $0.start <= time }.filter { $0.end > time }.map(\.text).joined(separator: "\n")
+    }
+}
+
 /// 一条可选字幕，已转成 WebVTT，交给本机 HLS 桥作为字幕轨（系统播放器负责解析和选择）。
 public struct SubtitleFile: Sendable, Identifiable {
     public let id: String
@@ -48,8 +63,10 @@ public struct SubtitleFile: Sendable, Identifiable {
     public let vtt: String
     /// 最后一条字幕的结束秒数，用来给字幕播放列表定时长。
     public let lastEnd: Double
-    public init(id: String, language: String, name: String, isAI: Bool = false, vtt: String, lastEnd: Double) {
-        self.id = id; self.language = language; self.name = name; self.isAI = isAI; self.vtt = vtt; self.lastEnd = lastEnd
+    /// 和 `vtt` 同样的内容，给系统画不了字幕、要自己画的时候用（见 `LocalHLSBridge.carriesSubtitles`）。
+    public let cues: [SubtitleCue]
+    public init(id: String, language: String, name: String, isAI: Bool = false, vtt: String, lastEnd: Double, cues: [SubtitleCue] = []) {
+        self.id = id; self.language = language; self.name = name; self.isAI = isAI; self.vtt = vtt; self.lastEnd = lastEnd; self.cues = cues
     }
 }
 
@@ -88,7 +105,7 @@ public enum SubtitleService {
         let language = item.lan.hasPrefix("ai-") ? String(item.lan.dropFirst(3)) : item.lan
         return SubtitleFile(id: id, language: language.isEmpty ? "und" : language,
                             name: displayName(for: item), isAI: item.isAI,
-                            vtt: converted.text, lastEnd: converted.lastEnd)
+                            vtt: converted.text, lastEnd: converted.lastEnd, cues: converted.cues)
     }
 }
 
@@ -99,21 +116,23 @@ public enum WebVTT {
         let body: [Cue]
     }
 
-    public static func convert(json: Data) -> (text: String, lastEnd: Double)? {
+    public static func convert(json: Data) -> (text: String, lastEnd: Double, cues: [SubtitleCue])? {
         guard let document = try? JSONDecoder().decode(Document.self, from: json), !document.body.isEmpty else { return nil }
         var out = "WEBVTT\n\n"
         var last = 0.0
+        var cues: [SubtitleCue] = []
         for cue in document.body where cue.to > cue.from {
-            let text = cue.content
+            let plain = cue.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !plain.isEmpty else { continue }
+            let text = plain
                 .replacingOccurrences(of: "&", with: "&amp;")
                 .replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
             out += "\(stamp(cue.from)) --> \(stamp(cue.to))\n\(text)\n\n"
             last = max(last, cue.to)
+            cues.append(SubtitleCue(start: cue.from, end: cue.to, text: plain))
         }
-        return last > 0 ? (out, last) : nil
+        return last > 0 ? (out, last, cues.sorted { $0.start < $1.start }) : nil
     }
 
     static func stamp(_ seconds: Double) -> String {

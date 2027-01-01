@@ -233,9 +233,6 @@ final class VideoPageModel: ObservableObject {
             // 外挂字幕和取流并行取；听视频模式不需要。
             let subtitleTask = isAudioOnly ? nil : Task { await SubtitleService.load(aid: detail.aid, bvid: bvid, cid: cid) }
             let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: qualityOverride ?? MobileSettings.shared.defaultQuality)
-            guard let (video, audio) = streams.first else {
-                throw APIError.server(code: -1, message: "没有可用的播放地址")
-            }
             // 手动换集 / 换 P：看过一部分的接着看。
             var start = resumeAt
             if start == nil, MobileSettings.shared.rememberProgress,
@@ -259,29 +256,15 @@ final class VideoPageModel: ObservableObject {
                 isPortraitVideo = h > w
                 if UIDevice.current.userInterfaceIdiom == .phone { OrientationPolicy.shared.setPortraitLocked(isPortraitVideo) }
             }
-            // 某个 CDN 节点域名解析失败 / 被拒时，依次换备用节点重试（最多 4 次），别直接报错。
-            var master: URL?
-            var lastError: Error?
             let subtitles = await subtitleTask?.value ?? []
-            let attempts = min(4, max(streams.video.count, streams.audio.count))
-            for k in 0..<max(1, attempts) {
-                try Task.checkCancellation()
-                let v = k == 0 ? video : streams.video[k % streams.video.count]
-                let a = k == 0 ? audio : streams.audio[k % streams.audio.count]
-                do {
-                    master = isAudioOnly
-                        ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: a, headers: Self.streamHeaders())
-                        : try await LocalHLSBridge.shared.prepare(video: v, audio: a, headers: Self.streamHeaders(),
-                                                                 resolution: Self.size(of: streams.videoStream),
-                                                                 frameRate: streams.videoStream.frameRate.flatMap(Double.init),
-                                                                 subtitles: subtitles)
-                    break
-                } catch is CancellationError { throw CancellationError() }
-                catch let e as URLError where e.code == .cancelled { throw e }
-                catch { lastError = error }
-            }
+            // 节点不通或数据不完整时，桥会自己换备用节点。
+            let master = isAudioOnly
+                ? try await LocalHLSBridge.shared.prepareAudioOnly(audio: streams.audio, headers: Self.streamHeaders())
+                : try await LocalHLSBridge.shared.prepare(video: streams.video, audio: streams.audio, headers: Self.streamHeaders(),
+                                                         resolution: Self.size(of: streams.videoStream),
+                                                         frameRate: streams.videoStream.frameRate.flatMap(Double.init),
+                                                         subtitles: subtitles)
             guard requested == bvid else { return }
-            guard let master else { throw lastError ?? APIError.server(code: -1, message: "没有可用的播放地址") }
             let wasFullscreen = playback?.isFullscreen ?? isFullscreen
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
             item.preferredForwardBufferDuration = 30      // 只往前缓冲约 30 秒，随播放往后推（默认策略会把低码率视频整个缓冲完）
