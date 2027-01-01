@@ -680,10 +680,40 @@ final class PlaybackController: NSObject, ObservableObject {
         Self.core.togglePictureInPicture()
     }
 
+    /// 触控板双指张开进全屏、捏合退全屏；切换的同时触控板震一下。返回是否切换了。
+    func pinchFullScreen(opening: Bool) -> Bool {
+        #if DEBUG
+        // `-debugPinchDryRun YES`：只记下触发了什么，不真的进出全屏。
+        let isDryRun = UserDefaults.standard.bool(forKey: "debugPinchDryRun")
+        let isFullscreen = isDryRun ? dryRunFullscreen : isVideoFullscreen
+        #else
+        let isFullscreen = isVideoFullscreen
+        #endif
+        guard opening != isFullscreen, !isFullscreenToggleCoolingDown else { return false }
+        // 先震动再切换：切换会占住主线程，放在后面手感会迟一拍。
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        #if DEBUG
+        if isDryRun {
+            lastFullscreenToggle = Date()
+            dryRunFullscreen = opening
+            NSLog("pinchFullScreen opening=%d", opening ? 1 : 0)
+            return true
+        }
+        #endif
+        toggleFullScreen()
+        return true
+    }
+
+    #if DEBUG
+    private var dryRunFullscreen = false
+    #endif
+
+    private var isFullscreenToggleCoolingDown: Bool { Date().timeIntervalSince(lastFullscreenToggle) <= 0.9 }
+
     func toggleFullScreen() {
         // 全屏切换要走一次 Space 动画（约 0.7 秒）；动画期间的重复请求（菜单快捷键、按键监视器、双击、按钮可能同时触发）一律忽略，
         // 否则会在转场中途又被翻回去，窗口和画面尺寸错乱。
-        guard Date().timeIntervalSince(lastFullscreenToggle) > 0.9 else { return }
+        guard !isFullscreenToggleCoolingDown else { return }
         lastFullscreenToggle = Date()
         if !FlightRecorder.isRecording {
             FlightRecorder.begin(fullscreenContext())

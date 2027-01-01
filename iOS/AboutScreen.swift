@@ -19,7 +19,7 @@ struct AboutSheet: View {
 /// 关于页：版本号、GitHub、Telegram 群组、微信赞助码。
 struct AboutScreen: View {
     private static let repository = URL(string: "https://github.com/un1dea/Swiftlili")!
-    private static let telegram = URL(string: "https://t.me/+VkeW6BCuUh5kNDQ5")!
+    static let telegram = URL(string: "https://t.me/+VkeW6BCuUh5kNDQ5")!
 
     @State private var copiedLink = false
     /// 保存收款码的结果；按钮下面一行字。
@@ -88,7 +88,7 @@ struct AboutScreen: View {
             .accessibilityLabel(label)
     }
 
-    private static var appIcon: UIImage? {
+    static var appIcon: UIImage? {
         let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
         let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
         return (primary?["CFBundleIconFiles"] as? [String])?.last.flatMap { UIImage(named: $0) }

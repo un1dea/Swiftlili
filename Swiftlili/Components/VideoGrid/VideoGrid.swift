@@ -11,6 +11,7 @@ import SwiftliliKit
 /// 这里：`NSCollectionView` 复用卡片、纯 AppKit 卡片视图、**整个网格只有一个悬停追踪**。
 struct GridAction {
     let title: String
+    let icon: MenuIcon
     let handler: @MainActor () -> Void
 }
 
@@ -334,64 +335,66 @@ struct VideoGrid: NSViewRepresentable {
         private func menu(for indexPath: IndexPath) -> NSMenu? {
             guard let video = video(at: indexPath) else { return nil }
             let menu = NSMenu()
-            func add(_ title: String, _ handler: @escaping @MainActor () -> Void) {
-                menu.addItem(ClosureMenuItem(title: title, handler: handler))
+            func add(_ title: String, _ icon: MenuIcon, _ handler: @escaping @MainActor () -> Void) {
+                menu.addItem(ClosureMenuItem(title: title, icon: icon, handler: handler))
             }
             if let custom = parent.menu {
-                for action in custom(video) { add(action.title, action.handler) }
+                for action in custom(video) { add(action.title, action.icon, action.handler) }
                 return menu
             }
             if video.disliked != nil {
-                add("撤销不感兴趣") { [self] in setDislike(nil, for: video) }
+                add("撤销不感兴趣", .undo) { [self] in setDislike(nil, for: video) }
                 return menu
             }
-            add("打开") { AppState.shared.open(video) }
+            add("打开", video.isLive ? .live : .open) { AppState.shared.open(video) }
             // 放在最后、单独一组。
             func addDelete() {
                 guard parent.context == .history, let key = video.historyKey else { return }
                 menu.addItem(.separator())
-                add("删除记录") { [self] in run(removing: video) { try await VideoActions.deleteHistory(key: key) } }
+                add("删除记录", .delete) { [self] in run(removing: video) { try await VideoActions.deleteHistory(key: key) } }
             }
             if video.isLive {
-                if let owner = video.ownerID { add("打开主播主页") { AppState.shared.openUser(owner) } }
+                if let owner = video.ownerID { add("打开主播主页", .user) { AppState.shared.openUser(owner) } }
                 addDelete()
                 return menu
             }
             if parent.context == .watchLater {
-                add("移出稍后再看") { [self] in run(removing: video) { try await VideoActions.removeFromWatchLater(bvid: video.bvid) } }
+                add("移出稍后再看", .removeWatchLater) { [self] in run(removing: video) { try await VideoActions.removeFromWatchLater(bvid: video.bvid) } }
             } else {
-                add("添加到稍后再看") { [self] in run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
+                add("添加到稍后再看", .watchLater) { [self] in run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
             }
             if case let .favorites(folderID) = parent.context {
                 if let resource = video.favoriteResource {
                     let move = NSMenuItem(title: "移动到", action: nil, keyEquivalent: "")
+                    move.setIcon(.folder)
                     let targets = NSMenu()
                     func moveTo(_ folder: FavoriteFolder) {
                         run(removing: video) { try await VideoActions.moveFavorite(resource: resource, from: folderID, to: folder) }
                     }
                     for folder in LibraryViewModel.store(for: .favorites).folders where folder.id != folderID {
-                        targets.addItem(ClosureMenuItem(title: folder.title) { moveTo(folder) })
+                        targets.addItem(ClosureMenuItem(title: folder.title, icon: folder.isPrivate ? .privateFolder : .folder) { moveTo(folder) })
                     }
                     targets.addItem(.separator())
-                    targets.addItem(ClosureMenuItem(title: "新建收藏夹…") { FavoriteSheets.edit(nil, created: moveTo) })
+                    targets.addItem(ClosureMenuItem(title: "新建收藏夹…", icon: .newFolder) { FavoriteSheets.edit(nil, created: moveTo) })
                     move.submenu = targets
                     menu.addItem(move)
                 }
-                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
-                add("取消收藏") { [self] in run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, resource: video.favoriteResource, folderID: folderID) } }
+                add("收藏到…", .favorite) { FavoriteSheets.pick(bvid: video.bvid) }
+                add("取消收藏", .unfavorite) { [self] in run(removing: video) { try await VideoActions.removeFromFavorites(bvid: video.bvid, resource: video.favoriteResource, folderID: folderID) } }
             } else {
-                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
+                add("收藏到…", .favorite) { FavoriteSheets.pick(bvid: video.bvid) }
             }
             menu.addItem(.separator())
-            add("复制视频链接") { [self] in show(VideoActions.copyLink(bvid: video.bvid)) }
-            if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }
+            add("复制视频链接", .link) { [self] in show(VideoActions.copyLink(bvid: video.bvid)) }
+            if let owner = video.ownerID { add("打开 UP 主", .user) { AppState.shared.openUser(owner) } }
             addDelete()
             if video.feedback != nil {
                 menu.addItem(.separator())
                 let parent = NSMenuItem(title: "不感兴趣", action: nil, keyEquivalent: "")
+                parent.setIcon(.dislike)
                 let reasons = NSMenu()
                 for reason in DislikeReason.allCases {
-                    reasons.addItem(ClosureMenuItem(title: reason.title) { [self] in setDislike(reason, for: video) })
+                    reasons.addItem(ClosureMenuItem(title: reason.title, icon: reason.icon) { [self] in setDislike(reason, for: video) })
                 }
                 parent.submenu = reasons
                 menu.addItem(parent)
@@ -428,10 +431,11 @@ struct VideoGrid: NSViewRepresentable {
 @MainActor
 final class ClosureMenuItem: NSMenuItem {
     private let handler: @MainActor () -> Void
-    init(title: String, handler: @escaping @MainActor () -> Void) {
+    init(title: String, icon: MenuIcon? = nil, handler: @escaping @MainActor () -> Void) {
         self.handler = handler
         super.init(title: title, action: #selector(fire), keyEquivalent: "")
         target = self
+        if let icon { setIcon(icon) }
     }
     required init(coder: NSCoder) { fatalError() }
     @objc private func fire() { handler() }

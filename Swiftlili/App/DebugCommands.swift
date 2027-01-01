@@ -217,6 +217,14 @@ enum DebugCommands {
             if let r = Float(arg) { PlaybackController.shared.setRate(r) }
         case "fullscreen":  // 进入 / 退出视频全屏
             PlaybackController.shared.toggleFullScreen()
+        case "pinch":       // arg: "x,y,每步缩放量,步数"。模拟触控板双指缩放（正数张开）；配合 `-debugPinchDryRun YES` 不真的进出全屏
+            let p = arg.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 4, p[3] >= 1 else { break }
+            for step in 0...Int(p[3]) {
+                let phase: NSEvent.Phase = step == 0 ? .began : (step == Int(p[3]) ? .ended : .changed)
+                guard let event = debugMagnifyEvent(at: CGPoint(x: p[0], y: p[1]), in: window, amount: step == 0 ? 0 : p[2], phase: phase) else { break }
+                NSApp.sendEvent(event)
+            }
         case "toggleplay":
             PlaybackController.shared.togglePlayback()
         case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
@@ -348,16 +356,24 @@ enum DebugCommands {
             }
             visit(root)
             try? "covered=\(PointerCover.contains(at, in: window)) \(hits)".write(toFile: "/tmp/hover.txt", atomically: true, encoding: .utf8)
-        case "contextmenu": // arg: "x,y"。该位置右键会出现的菜单，标题写到 /tmp/contextmenu.txt（不弹出）
+        case "contextmenu": // arg: "x,y[,秒数]"。该位置右键会出现的菜单，标题写到 /tmp/contextmenu.txt；给了秒数就真的弹出这么久，用来截图
             let p = arg.split(separator: ",").compactMap { Double($0) }
-            guard p.count == 2, let root = window.contentView else { break }
+            guard p.count >= 2, let root = window.contentView else { break }
             let at = NSPoint(x: p[0], y: window.frame.height - p[1])
             guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { break }
             var view = root.superview?.hitTest(at), menu: NSMenu?
             while let current = view, menu == nil { menu = current.menu(for: event); view = current.superview }
             if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
-            try? "\(menu?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? [])".write(toFile: "/tmp/contextmenu.txt", atomically: true, encoding: .utf8)
+            // 没有图标的项前面加「!」。
+            func titles(_ menu: NSMenu) -> [String] {
+                menu.items.flatMap { [$0.isSeparatorItem ? "—" : ($0.image == nil ? "!" : "") + $0.title] + ($0.submenu.map(titles) ?? []) }
+            }
+            try? "\(menu.map(titles) ?? [])".write(toFile: "/tmp/contextmenu.txt", atomically: true, encoding: .utf8)
+            if p.count > 2, let menu {
+                menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: p[2], inModes: [.common, .eventTracking])
+                menu.popUp(positioning: nil, at: window.convertPoint(toScreen: at), in: nil)
+            }
         case "menupick":    // arg: "x,y|菜单项|子菜单项"。执行该位置右键菜单里的这一项（不弹出菜单）
             let parts = arg.split(separator: "|").map(String.init)
             let p = (parts.first ?? "").split(separator: ",").compactMap { Double($0) }
@@ -485,5 +501,21 @@ enum DebugCommands {
         if let view { walk(view) }
         return best?.0
     }
+}
+/// 造一个触控板双指缩放事件。系统没有公开的办法，字段编号是 CGEvent 的私有字段，只在调试版里用。
+/// `point` 从窗口左上角算起。
+private func debugMagnifyEvent(at point: CGPoint, in window: NSWindow, amount: Double, phase: NSEvent.Phase) -> NSEvent? {
+    typealias SetLocation = @convention(c) (CGEvent, CGPoint) -> Void
+    guard let event = CGEvent(source: nil), let gesture = CGEventType(rawValue: 29),
+          let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else { return nil }
+    event.type = gesture
+    func field(_ raw: UInt32) -> CGEventField { CGEventField(rawValue: raw)! }
+    event.setIntegerValueField(field(110), value: 8)    // 手势种类：缩放
+    event.setDoubleValueField(field(113), value: amount)
+    // 这里的阶段编号和 NSEvent 不同：1 开始、2 变化、4 结束。
+    event.setIntegerValueField(field(132), value: phase == .began ? 1 : (phase == .ended ? 4 : 2))
+    for raw: UInt32 in [51, 91, 92] { event.setIntegerValueField(field(raw), value: Int64(window.windowNumber)) }
+    unsafeBitCast(symbol, to: SetLocation.self)(event, point)
+    return NSEvent(cgEvent: event)
 }
 #endif

@@ -116,7 +116,7 @@ struct SidebarView: View {
     // 显式指定后不再依赖 AppKit 的行样式，文字始终是常规字重。
     private func label(_ title: String, icon: String) -> some View {
         Label { Text(title).fontWeight(.regular) } icon: {
-            Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)
+            if #available(macOS 14.0, *) { SidebarIcon(name: icon) } else { sidebarImage(icon) }
         }
     }
 
@@ -125,12 +125,40 @@ struct SidebarView: View {
         ForEach(shownFollows) { item in
             SidebarUserRow(item: item, isSelected: current == .user(item.mid)).tag(Row.user(item.mid))
                 .contextMenu {
-                    if let room = item.roomID { Button("打开直播间") { appState.openLiveRoom(room) } }
-                    Button("打开主页") { appState.openUser(item.mid) }
+                    Group {
+                        if let room = item.roomID {
+                            Button { appState.openLiveRoom(room) } label: { Label("打开直播间", systemImage: MenuIcon.live.symbol) }
+                        }
+                        Button { appState.openUser(item.mid) } label: { Label("打开主页", systemImage: MenuIcon.user.symbol) }
+                    }
+                    .labelStyle(.titleAndIcon)
                 }
         }
         label(follows.total > 0 ? "查看全部 \(follows.total) 位" : "查看全部", icon: "SidebarFollowing").tag(Row.page(.following))
     }
+}
+
+/// 侧栏图标：自己上主题色。交给系统上色会带一层和身后画面混合的效果，窗口被系统拿去做动画时
+/// （调度中心、重新打开窗口）取不到身后画面，图标会整个消失几次。
+@available(macOS 14.0, *)
+private struct SidebarIcon: View {
+    let name: String
+    /// 选中行铺满主题色时为 `.increased`，图标跟着文字变白。
+    @Environment(\.backgroundProminence) private var prominence
+
+    /// 窗口不在前台时和旁边的文字一样变灰（系统侧栏的样子）。
+    @Environment(\.controlActiveState) private var activeState
+
+    private var color: Color {
+        if prominence == .increased { return .white }
+        return activeState == .inactive ? Color(nsColor: .secondaryLabelColor) : .accentColor
+    }
+
+    var body: some View { sidebarImage(name).foregroundStyle(color) }
+}
+
+@MainActor private func sidebarImage(_ name: String) -> some View {
+    Image(name).renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)
 }
 
 private struct SidebarUserRow: View {

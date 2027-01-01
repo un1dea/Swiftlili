@@ -193,21 +193,21 @@ struct ChartList: NSViewRepresentable {
 
         private func menu(for entry: ChartEntry) -> NSMenu? {
             let menu = NSMenu()
-            func add(_ title: String, _ handler: @escaping @MainActor () -> Void) {
-                menu.addItem(ClosureMenuItem(title: title, handler: handler))
+            func add(_ title: String, _ icon: MenuIcon, _ handler: @escaping @MainActor () -> Void) {
+                menu.addItem(ClosureMenuItem(title: title, icon: icon, handler: handler))
             }
             switch entry.target {
             case .video(let video):
-                add("打开") { AppState.shared.open(video) }
-                add("添加到稍后再看") { [weak self] in self?.run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
-                add("收藏到…") { FavoriteSheets.pick(bvid: video.bvid) }
+                add("打开", .open) { AppState.shared.open(video) }
+                add("添加到稍后再看", .watchLater) { [weak self] in self?.run { try await VideoActions.addToWatchLater(bvid: video.bvid) } }
+                add("收藏到…", .favorite) { FavoriteSheets.pick(bvid: video.bvid) }
                 menu.addItem(.separator())
-                add("复制视频链接") { [weak self] in self?.show(VideoActions.copyLink(bvid: video.bvid)) }
-                if let owner = video.ownerID { add("打开 UP 主") { AppState.shared.openUser(owner) } }
+                add("复制视频链接", .link) { [weak self] in self?.show(VideoActions.copyLink(bvid: video.bvid)) }
+                if let owner = video.ownerID { add("打开 UP 主", .user) { AppState.shared.openUser(owner) } }
             case .season(let id):
-                add("打开详情") { AppState.shared.openBangumi(id) }
-                add("拷贝链接") { BangumiLink.copy(id) }
-                add("在浏览器中打开") { NSWorkspace.shared.open(BangumiLink.url(id)) }
+                add("打开详情", .details) { AppState.shared.openBangumi(id) }
+                add("拷贝链接", .link) { BangumiLink.copy(id) }
+                add("在浏览器中打开", .browser) { NSWorkspace.shared.open(BangumiLink.url(id)) }
             case nil:
                 return nil
             }

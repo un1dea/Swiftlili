@@ -31,6 +31,8 @@ struct PlayerHoldGestureOverlay: NSViewRepresentable {
     var isEnabled: Bool = true
     var onTap: () -> Void = {}
     var onDoubleTap: () -> Void = {}
+    /// 触控板双指张开（true）/ 捏合（false）越过门槛。返回是否真的切换了；没切换时这一次手势继续有效。
+    var onPinch: (Bool) -> Bool = { _ in false }
     /// 开始按住（尚未加速）。
     var onHoldBegan: () -> Void = {}
     /// 按住超过阈值，进入加速档。
@@ -58,6 +60,7 @@ struct PlayerHoldGestureOverlay: NSViewRepresentable {
         view.isEnabled = isEnabled
         view.onTap = onTap
         view.onDoubleTap = onDoubleTap
+        view.onPinch = onPinch
         view.onHoldBegan = onHoldBegan
         view.onHoldRecognized = onHoldRecognized
         view.onHoldEnded = onHoldEnded
@@ -66,6 +69,7 @@ struct PlayerHoldGestureOverlay: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: PlayerHoldGestureView, coordinator: Void) {
         nsView.reset()
+        nsView.removePinchMonitor()
     }
 }
 
@@ -83,6 +87,7 @@ final class PlayerHoldGestureView: NSView {
     var isEnabled = true
     var onTap: () -> Void = {}
     var onDoubleTap: () -> Void = {}
+    var onPinch: (Bool) -> Bool = { _ in false }
     var onHoldBegan: () -> Void = {}
     var onHoldRecognized: () -> Void = {}
     var onHoldEnded: () -> Void = {}
@@ -221,6 +226,50 @@ final class PlayerHoldGestureView: NSView {
         super.viewDidMoveToWindow()
         // 换窗口（进/出视频全屏、视频页重建）时不允许残留加速档。
         reset()
+        if window == nil { removePinchMonitor() } else { installPinchMonitor() }
+    }
+
+    // MARK: - 双指缩放
+
+    /// 累计缩放量到这个值就触发（张开为正、捏合为负，各算各的）。
+    private static let pinchThreshold: CGFloat = 0.2
+    private var pinchMonitor: Any?
+    /// 手指放上来之后累计的张开量和捏合量；为 nil 表示没有进行中的手势，或这次已经触发过。
+    private var pinch: (open: CGFloat, close: CGFloat)?
+
+    /// 用事件监听而不是 `magnify(with:)`：控件栏那一条不归本层命中，但在那上面缩放也应该有效。
+    private func installPinchMonitor() {
+        guard pinchMonitor == nil else { return }
+        pinchMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
+            self?.trackPinch(event)
+            return event
+        }
+    }
+
+    func removePinchMonitor() {
+        if let pinchMonitor { NSEvent.removeMonitor(pinchMonitor) }
+        pinchMonitor = nil
+        pinch = nil
+    }
+
+    private func trackPinch(_ event: NSEvent) {
+        if event.phase.contains(.began) {
+            let point = convert(event.locationInWindow, from: nil)
+            let onPicture = isEnabled && event.window === window && window?.attachedSheet == nil
+                && visibleRect.intersection(bounds).contains(point) && AppState.shared.lightbox == nil
+            pinch = onPicture ? (0, 0) : nil
+        }
+        // 只认从画面上开始的手势；一次手势最多切换一次，切完要松手再来。
+        guard var amount = pinch else { return }
+        // 中途反向就从反向处重新累计。
+        amount.open = max(0, amount.open + event.magnification)
+        amount.close = max(0, amount.close - event.magnification)
+        pinch = amount
+        if (amount.open >= Self.pinchThreshold && onPinch(true)) || (amount.close >= Self.pinchThreshold && onPinch(false)) {
+            pinch = nil
+        } else if !event.phase.isDisjoint(with: [.ended, .cancelled]) {
+            pinch = nil
+        }
     }
 
     // MARK: - 加速档

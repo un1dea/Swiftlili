@@ -230,8 +230,11 @@ private final class BangumiRowView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        for (name, selector) in [("打开详情", #selector(openRow)), ("拷贝链接", #selector(copyLink)), ("在浏览器中打开", #selector(openInBrowser))] {
-            menu.addItem(withTitle: name, action: selector, keyEquivalent: "").target = self
+        for (name, icon, selector) in [("打开详情", MenuIcon.details, #selector(openRow)), ("拷贝链接", .link, #selector(copyLink)),
+                                       ("在浏览器中打开", .browser, #selector(openInBrowser))] {
+            let item = menu.addItem(withTitle: name, action: selector, keyEquivalent: "")
+            item.target = self
+            item.setIcon(icon)
         }
         return menu
     }

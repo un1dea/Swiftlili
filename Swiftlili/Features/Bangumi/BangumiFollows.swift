@@ -45,17 +45,17 @@ struct BangumiFollowsView: View {
     private func menu(_ card: BangumiCard) -> NSMenu? {
         guard let item = model.items.first(where: { $0.id == card.seasonID }) else { return nil }
         let menu = NSMenu()
-        menu.addItem(ClosureMenuItem(title: "打开详情") { appState.openBangumi(item.id) })
+        menu.addItem(ClosureMenuItem(title: "打开详情", icon: .details) { appState.openBangumi(item.id) })
         menu.addItem(.separator())
         for status in BangumiFollowStatus.allCases {
-            let entry = ClosureMenuItem(title: "标记为\(status.title)") { perform(.status(status), item.id) }
+            let entry = ClosureMenuItem(title: "标记为\(status.title)", icon: status.icon) { perform(.status(status), item.id) }
             entry.state = item.status == status ? .on : .off
             menu.addItem(entry)
         }
-        menu.addItem(ClosureMenuItem(title: "取消\(model.kind.title)") { perform(.unfollow, item.id) })
+        menu.addItem(ClosureMenuItem(title: "取消\(model.kind.title)", icon: .unfollow) { perform(.unfollow, item.id) })
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: "拷贝链接") { BangumiLink.copy(item.id) })
-        menu.addItem(ClosureMenuItem(title: "在浏览器中打开") { NSWorkspace.shared.open(BangumiLink.url(item.id)) })
+        menu.addItem(ClosureMenuItem(title: "拷贝链接", icon: .link) { BangumiLink.copy(item.id) })
+        menu.addItem(ClosureMenuItem(title: "在浏览器中打开", icon: .browser) { NSWorkspace.shared.open(BangumiLink.url(item.id)) })
         return menu
     }
 

@@ -283,7 +283,16 @@ struct RowList<Cell: RowListCell>: NSViewRepresentable {
 
         // MARK: 滚动与尺寸
 
-        @objc private func contentResized() { placeFooter() }
+        @objc private func contentResized() {
+            placeFooter()
+            // 一次装进很多行时，滚到底那一刻内容视图还没撑高，会停在半路；撑高后再贴一次底。
+            guard parent?.tail?.pinned == true else { return }
+            let clip = scrollView.contentView
+            let end = max(collectionView.frame.height - clip.bounds.height, 0)
+            guard clip.bounds.origin.y < end else { return }
+            clip.scroll(to: NSPoint(x: 0, y: end))
+            scrollView.reflectScrolledClipView(clip)
+        }
 
         @objc private func resized() {
             guard parent != nil else { return }

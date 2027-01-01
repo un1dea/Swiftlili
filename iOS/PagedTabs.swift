@@ -64,11 +64,11 @@ struct PagedTabs<First: View, Second: View>: View {
 
 // MARK: - 切换器（纯 UIKit）
 
-/// 分段切换器：液态玻璃轨道 + 粉色 Q 弹滑块；点击、按住拖动滑块、页面滑动同步跟随。
+/// 分段切换器：液态玻璃轨道 + 粉色液体滑块；点击、按住拖动滑块、页面滑动同步跟随。
 ///
 /// 为什么是 UIKit：
 /// - 逐帧更新（手指拖动页面时每帧一次）只改两个 `CALayer` 的 frame，不经过 SwiftUI 的 `body` 重算；
-/// - 点击切换的弹簧用 `UIView.animate(usingSpringWithDamping:)`，由 Core Animation 在渲染服务端插值，
+/// - 滑块的运动在 `LiquidPill`（有惯性，和 Mac 端同一套手感）；点击、松手后的滑行由渲染服务端播放，
 ///   主线程即使在忙（页面在 diff / 解码图片）滑块也不掉帧；
 /// - 滑块盖住的那一段文字变白，用"白字层 + 跟着滑块走的遮罩"实现，颜色变化与滑块严格同步。
 ///
@@ -140,11 +140,11 @@ final class TabSwitcherView: UIView {
     private var lastHapticIndex = -1
     private let haptics = UISelectionFeedbackGenerator()
 
-    // 果冻形变。跟手（拖滑块、滑页）时由 `ticker` 逐帧推进；点击 / 落位时整段预先算好。
-    private var jelly = Jelly()
-    private var ticker: CADisplayLink?
-    private var speed: CGFloat = 0
-    private var movedAt: CFTimeInterval = 0
+    private lazy var liquid = LiquidPill([pill, whiteMask])
+    private var laidOut = CGSize.zero
+    private var isTracking = false
+    /// 按在滑块上时，手指相对滑块中心的偏移（以段为单位）。
+    private var grab: CGFloat?
 
     init(titles: [String], progress: PagerProgress, onSelect: @escaping (Int) -> Void) {
         self.titles = titles
@@ -229,6 +229,7 @@ final class TabSwitcherView: UIView {
             baseLayer.addSubview(l)
         }
         whiteLabels.forEach { $0.isAccessibilityElement = false; whiteLayer.addSubview($0) }
+        laidOut = .zero
         setNeedsLayout()
     }
 
@@ -246,87 +247,28 @@ final class TabSwitcherView: UIView {
             baseLabels[i].frame = f
             whiteLabels[i].frame = f
         }
-        placePill()
+        guard bounds.size != laidOut, bounds.width > 0 else { return }
+        laidOut = bounds.size
+        liquid.track = inset...max(bounds.width - inset, inset)
+        // 液态玻璃的滑块浮起时略超出轨道；旧系统只长到轨道边。
+        if #available(iOS 26.0, *) { liquid.rise = inset + 2; liquid.give = 10 } else { liquid.rise = inset }
+        liquid.resettle(at: pillRect)
     }
 
     private var pillRect: CGRect {
         CGRect(x: inset + segment * shown, y: inset, width: segment, height: bounds.height - inset * 2)
     }
 
-    private func placePill() {
-        let frame = jelly.shape(pillRect)
-        let scale: CGFloat = isDragging ? 1.06 : 1
-        pill.bounds = CGRect(origin: .zero, size: frame.size)
-        pill.center = CGPoint(x: frame.midX, y: frame.midY)
-        pill.layer.cornerRadius = frame.height / 2
-        pill.transform = CGAffineTransform(scaleX: scale, y: scale)
-        whiteMask.bounds = pill.bounds
-        whiteMask.center = pill.center
-        whiteMask.layer.cornerRadius = frame.height / 2
-        whiteMask.transform = pill.transform
-    }
-
-    /// 进度变化：手指带动（`animated == false`，逐帧直接定位）或点击 / 落位（弹簧过去）。
+    /// 进度变化：手指带动（`animated == false`，被牵着走）或点击 / 落位（滑过去）。
     private func apply(_ value: CGFloat, animated: Bool) {
-        let moved = (value - shown) * segment
         shown = value
-        if animated {
-            let from = pill.layer.presentation()?.position.x ?? pill.center.x
-            let state = jelly
-            jelly = Jelly()
-            stopTicking()
-            for layer in [pill.layer, whiteMask.layer] { layer.removeWobble() }
-            UIView.animate(withDuration: 0.6, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.6,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) { self.placePill() }
-            wobble(state, distance: pill.center.x - from)
-        } else {
-            pill.layer.removeAllAnimations()
-            whiteMask.layer.removeAllAnimations()
-            let now = CACurrentMediaTime()
-            speed = moved / CGFloat(max(now - movedAt, 1.0 / 120))
-            movedAt = now
-            startTicking()
-            placePill()
-        }
-    }
-
-    // MARK: 果冻形变
-
-    private func wobble(_ state: Jelly, distance: CGFloat) {
-        // 弹簧参数和上面的 `UIView.animate` 大致对应。
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled,
-              let shapes = state.shapes(sliding: pillRect, distance: distance, velocity: distance * 0.6,
-                                        stiffness: 170, damping: 17.7) else { return }
-        for layer in [pill.layer, whiteMask.layer] { layer.addWobble(shapes, rest: pillRect) }
-    }
-
-    private func startTicking() {
-        guard ticker == nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.add(to: .main, forMode: .common)
-        ticker = link
-    }
-
-    private func stopTicking() {
-        ticker?.invalidate()
-        ticker = nil
-    }
-
-    /// 手指停住后没有进度回调了，回弹靠这里走完；停稳就撤掉。
-    @objc private func tick(_ link: CADisplayLink) {
-        let current = CACurrentMediaTime() - movedAt < 0.05 ? speed : 0
-        let elapsed = CGFloat(min(max(link.targetTimestamp - link.timestamp, 0), 1.0 / 30))
-        for _ in 0..<2 { jelly.advance(speed: current, by: elapsed / 2) }
-        if current == 0, !jelly.isMoving {
-            jelly = Jelly()
-            stopTicking()
-        }
-        placePill()
+        guard laidOut != .zero else { return }
+        if animated { liquid.fly(to: pillRect) } else { liquid.follow(pillRect, raised: isTracking) }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { stopTicking(); jelly = Jelly() }
+        if window == nil, laidOut != .zero { liquid.place(at: pillRect) }
     }
 
     // MARK: 触摸：点击选择 / 按住拖动
@@ -338,28 +280,39 @@ final class TabSwitcherView: UIView {
     @objc private func handle(_ g: UILongPressGestureRecognizer) {
         let x = g.location(in: self).x
         let maxIndex = CGFloat(titles.count - 1)
+        let raw = (x - inset - segment / 2) / max(segment, 1)
         switch g.state {
         case .began:
             startX = x
             isDragging = false
+            isTracking = true
             lastHapticIndex = -1
             haptics.prepare()
-        case .changed:
-            if !isDragging, abs(x - startX) > 4 {
-                isDragging = true
-                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0,
-                               options: [.allowUserInteraction, .beginFromCurrentState]) { self.placePill() }
+            liquid.beginFinger(at: x)
+            grab = nil
+            let visible = liquid.shown
+            if x >= visible.minX, x <= visible.maxX {
+                // 滑行途中也能按住：停在手里，再浮起。
+                let position = min(max((liquid.center - inset - segment / 2) / max(segment, 1), 0), maxIndex)
+                grab = raw - position
+                shown = position
+                liquid.follow(pillRect, raised: true)
             }
+        case .changed:
+            liquid.moveFinger(to: x)
+            if !isDragging, abs(x - startX) > 4 { isDragging = true }
             guard isDragging else { return }
-            let raw = (x - inset - segment / 2) / max(segment, 1)
-            let p: CGFloat = raw < 0 ? raw * 0.22 : raw > maxIndex ? maxIndex + (raw - maxIndex) * 0.22 : raw
-            progress.set(p)                        // 逐帧直接定位（经 observer → apply(animated: false)）
+            let at = raw - (grab ?? 0)
+            let p: CGFloat = at < 0 ? at * 0.22 : at > maxIndex ? maxIndex + (at - maxIndex) * 0.22 : at
+            progress.set(p)                        // 经 observer → apply(animated: false)
             let nearest = min(max(Int(p.rounded()), 0), titles.count - 1)
             if nearest != lastHapticIndex { lastHapticIndex = nearest; haptics.selectionChanged() }
         case .ended, .cancelled, .failed:
-            let target = isDragging ? min(max(Int(shown.rounded()), 0), titles.count - 1) : index(at: x)
+            // 甩一下按惯性多走一点。
+            let target = isDragging ? min(max(Int((shown + liquid.carry / max(segment, 1)).rounded()), 0), titles.count - 1) : index(at: x)
             if !isDragging { haptics.selectionChanged() }
             isDragging = false
+            isTracking = false
             progress.set(CGFloat(target), animated: true)
             onSelect(target)
         default: break
@@ -367,27 +320,6 @@ final class TabSwitcherView: UIView {
     }
 
     override func accessibilityActivate() -> Bool { false }
-}
-
-extension CALayer {
-    private static let wobbleKeys = ["jelly.width", "jelly.height", "jelly.radius"]
-
-    /// 把 `Jelly.shapes` 算好的整段形变叠到胶囊滑块上（`rest` 是停稳时的大小，锚点须在中心）。
-    func addWobble(_ shapes: [CGRect], rest: CGRect) {
-        func keyframes(_ keyPath: String, additive: Bool, _ values: [CGFloat]) -> CAKeyframeAnimation {
-            let animation = CAKeyframeAnimation(keyPath: keyPath)
-            animation.values = values
-            animation.isAdditive = additive
-            animation.duration = CFTimeInterval(values.count - 1) / 60
-            return animation
-        }
-        let animations = [keyframes("bounds.size.width", additive: true, shapes.map { $0.width - rest.width }),
-                          keyframes("bounds.size.height", additive: true, shapes.map { $0.height - rest.height }),
-                          keyframes("cornerRadius", additive: false, shapes.map { min($0.width, $0.height) / 2 })]
-        for (key, animation) in zip(Self.wobbleKeys, animations) { add(animation, forKey: key) }
-    }
-
-    func removeWobble() { Self.wobbleKeys.forEach(removeAnimation(forKey:)) }
 }
 
 struct PagerRepresentable: UIViewControllerRepresentable {

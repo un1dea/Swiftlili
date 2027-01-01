@@ -238,8 +238,10 @@ private final class ShelfHitView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        for (title, action) in [("打开", #selector(open)), ("打开 UP 主主页", #selector(openOwner))] {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        for (title, icon, action) in [("打开", MenuIcon.open, #selector(open)), ("打开 UP 主主页", .user, #selector(openOwner))] {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.setIcon(icon)
         }
         return menu
     }

@@ -81,7 +81,7 @@ struct FullWidthSegmented<Value: Hashable>: View {
             SegmentStrip(titles: titles, widths: segments(in: geo.size.width),
                          // 选中项被收起时，滑块停在「更多」上。
                          selected: min(index, layout.shown), more: layout.more == nil ? nil : layout.shown,
-                         fontSize: fontSize, inset: inset, memoryKey: memoryKey) { pick($0, shown: layout.shown) }
+                         fontSize: fontSize, inset: inset, memoryKey: memoryKey, staysInside: !showsTrack) { pick($0, shown: layout.shown) }
             .frame(width: geo.size.width, height: geo.size.height)
             .background(showsTrack ? Color.glassFill : Color.clear, in: ControlShape())
             .overlay(Group {
@@ -120,16 +120,16 @@ struct FullWidthSegmented<Value: Hashable>: View {
 enum FullWidthSegmentedMemory {
     private static var notes: [String: (index: Int, at: Date)] = [:]
 
-    private static var releases: [String: (from: CGRect, to: Int, velocity: CGFloat, began: CFTimeInterval)] = [:]
+    private static var releases: [String: (thumb: LiquidThumb, to: Int, began: CFTimeInterval)] = [:]
 
     static func note(_ key: String, from index: Int) { notes[key] = (index, Date()) }
 
     /// 松手后滑块已经在飞：记下起点和时刻，重建出来的实例接着同一段动画走，不从头再来。
-    static func noteRelease(_ key: String, from: CGRect, to: Int, velocity: CGFloat) {
-        releases[key] = (from, to, velocity, CACurrentMediaTime())
+    static func noteRelease(_ key: String, thumb: LiquidThumb, to: Int) {
+        releases[key] = (thumb, to, CACurrentMediaTime())
     }
 
-    static func takeRelease(_ key: String) -> (from: CGRect, to: Int, velocity: CGFloat, began: CFTimeInterval)? {
+    static func takeRelease(_ key: String) -> (thumb: LiquidThumb, to: Int, began: CFTimeInterval)? {
         defer { releases[key] = nil }
         guard let release = releases[key], CACurrentMediaTime() - release.began < 0.6 else { return nil }
         return release

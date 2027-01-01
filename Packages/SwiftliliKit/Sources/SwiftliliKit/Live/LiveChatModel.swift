@@ -41,6 +41,8 @@ public final class LiveChatModel: ObservableObject {
     /// 当前账号在这个直播间一条弹幕最多几个字。
     @Published public private(set) var danmakuLimit = 20
     private var roomID: Int64?
+    /// 列表里的消息属于哪个直播间。
+    private var itemsRoomID: Int64?
     private var viewerUID: Int64 = 0
 
     public init() {}
@@ -62,6 +64,13 @@ public final class LiveChatModel: ObservableObject {
     public func start(roomID: Int64, uid: Int64) {
         stop()
         state = .connecting
+        // 换了直播间才清空；同一间重连时保留已有的消息。
+        if itemsRoomID != roomID {
+            itemsRoomID = roomID
+            items = []
+            watchedText = nil
+            onlineCount = nil
+        }
         self.roomID = roomID
         viewerUID = uid
         danmakuLimit = 20

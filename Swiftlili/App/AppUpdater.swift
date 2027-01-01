@@ -9,13 +9,7 @@ import SwiftliliKit
 final class AppUpdater: ObservableObject {
     static let shared = AppUpdater()
 
-    struct Release {
-        let version: String
-        let notes: String
-        let package: URL
-        let digest: String
-        let page: URL
-    }
+    typealias Release = AppRelease
 
     enum Phase: Equatable {
         case idle
@@ -33,63 +27,37 @@ final class AppUpdater: ObservableObject {
     private var progress: NSKeyValueObservation?
     /// 取消或重新下载后加一，旧任务迟到的回调据此丢掉。
     private var attempt = 0
-    private static let skippedKey = "update.skippedVersion"
-    private static let latest = URL(string: "https://api.github.com/repos/un1dea/Swiftlili/releases/latest")!
-
-    private static var currentVersion: String {
-        #if DEBUG
-        // 调试：`-debugUpdateCurrent 2.2.0` 假装自己是旧版本。
-        if let fake = UserDefaults.standard.string(forKey: "debugUpdateCurrent") { return fake }
-        #endif
-        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-    }
-
-    private struct Response: Decodable {
-        struct Asset: Decodable {
-            let name: String
-            let digest: String?
-            let browser_download_url: URL
-        }
-        let tag_name: String
-        let html_url: URL
-        let body: String?
-        let assets: [Asset]
-    }
 
     /// 整个进程只查一次。
     func checkOnce() async {
         guard !hasChecked else { return }
         hasChecked = true
-        let current = Self.currentVersion
-        var request = URLRequest(url: Self.latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Swiftlili", forHTTPHeaderField: "User-Agent")
-        guard !current.isEmpty,
-              let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let found = try? JSONDecoder().decode(Response.self, from: data) else { return }
-        let version = found.tag_name.hasPrefix("v") ? String(found.tag_name.dropFirst()) : found.tag_name
-        guard version.compare(current, options: .numeric) == .orderedDescending,
-              version != UserDefaults.standard.string(forKey: Self.skippedKey),
-              let package = found.assets.first(where: { $0.name.hasSuffix("-macOS.dmg") }),
-              let digest = package.digest, digest.hasPrefix("sha256:") else { return }
-        release = Release(version: version, notes: found.body ?? "", package: package.browser_download_url,
-                          digest: String(digest.dropFirst(7)).lowercased(), page: found.html_url)
+        // 下载后要校验，没有校验值的不提示。
+        guard let found = await AppRelease.newer(), found.digest != nil, !found.isSkipped else { return }
+        release = found
+        #if DEBUG
+        // 调试：`-debugUpdatePhase downloading|downloaded|failed` 直接看下载的各个状态。
+        switch UserDefaults.standard.string(forKey: "debugUpdatePhase") {
+        case "downloading": phase = .downloading(0.42)
+        case "downloaded": phase = .downloaded(URL(fileURLWithPath: "/nonexistent"))
+        case "failed": phase = .failed("安装包校验不一致")
+        default: break
+        }
+        #endif
     }
 
     func skip() {
         guard let release else { return }
         cancel()
-        UserDefaults.standard.set(release.version, forKey: Self.skippedKey)
+        release.skip()
         self.release = nil
     }
 
     func download() {
-        guard let release, task == nil else { return }
+        guard let release, let digest = release.digest, task == nil else { return }
         let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("life.vae.Swiftlili/Updates", isDirectory: true)
         let destination = folder.appendingPathComponent(release.package.lastPathComponent)
-        let digest = release.digest
         phase = .downloading(0)
         attempt += 1
         let current = attempt

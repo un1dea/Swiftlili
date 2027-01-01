@@ -272,6 +272,7 @@ final class CommentRowView: NSView {
         let menu = NSMenu()
         let item = NSMenuItem(title: "复制评论", action: #selector(copyMessage(_:)), keyEquivalent: "")
         item.target = self
+        item.setIcon(.copy)
         item.representedObject = message
         menu.addItem(item)
         return menu

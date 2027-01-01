@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftliliKit
 
 /// 侧栏底部的更新入口：有新版本时才出现，点开看更新内容和下载。
 struct SidebarUpdateButton: View {
@@ -40,24 +41,61 @@ private struct UpdatePopover: View {
     @ObservedObject private var updater = AppUpdater.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Swiftlili \(release.version)").font(.headline)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(noteLines.enumerated()), id: \.offset) { _, line in
-                        Text(line.text)
-                            .font(.system(size: 12, weight: line.isHeading ? .semibold : .regular))
-                            .padding(.top, line.isHeading ? 6 : 0)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            if !release.noteLines.isEmpty {
+                // 高度跟着内容走，超过上限才滚动。
+                ScrollView { noteList }
+                    .frame(maxHeight: 240)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(height: 220)
+            TelegramRow()
             footer
         }
         .padding(16)
         .frame(width: 340)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
+                .padding(-4)   // 图标自带一圈透明边，抵掉后和下面的文字左对齐
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Swiftlili \(release.version)").font(.system(size: 15, weight: .semibold))
+                Text("当前版本 \(AppRelease.currentVersion) · \(ByteCountFormatter.string(fromByteCount: release.size, countStyle: .file))")
+                    .font(.system(size: 12)).foregroundStyle(Color.glassSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var noteList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(release.noteLines.enumerated()), id: \.offset) { index, line in
+                switch line.kind {
+                case .heading:
+                    Text(line.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.glassSecondary)
+                        .padding(.top, index == 0 ? 0 : 8)
+                case .group:
+                    Text(line.text).font(.system(size: 13, weight: .semibold)).padding(.top, 4)
+                case .item:
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(Color.glassSecondary).frame(width: 4, height: 4)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2.5 }
+                            .accessibilityHidden(true)
+                        noteText(line.text)
+                    }
+                case .text:
+                    noteText(line.text)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func noteText(_ text: String) -> some View {
+        Text(text).font(.system(size: 13)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var footer: some View {
@@ -70,22 +108,23 @@ private struct UpdatePopover: View {
             }
         case .downloading(let fraction):
             HStack(spacing: 10) {
-                ProgressView(value: fraction)
-                Text("\(Int(fraction * 100))%").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                ProgressView(value: min(max(fraction, 0), 1)).accessibilityLabel("正在下载")
+                // 宽度固定，数字变长时进度条不跟着缩。
+                Text("\(Int(fraction * 100))%").font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Color.glassSecondary).frame(width: 36, alignment: .trailing)
                 Button("取消") { updater.cancel() }.buttonStyle(.pill)
             }
         case .downloaded:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("下载完成。退出后把新版本拖到「应用程序」覆盖旧版本。")
-                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                message("下载完成。退出后把新版本拖到「应用程序」覆盖旧版本。", icon: "checkmark.circle.fill", color: .green)
                 HStack {
                     Spacer()
                     Button("打开安装包并退出") { updater.install() }.buttonStyle(.pillProminent)
                 }
             }
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 8) {
-                Text(message).font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        case .failed(let reason):
+            VStack(alignment: .leading, spacing: 12) {
+                message(reason, icon: "exclamationmark.triangle.fill", color: .orange)
                 HStack {
                     Button("在浏览器中查看") { NSWorkspace.shared.open(release.page) }.buttonStyle(.pill)
                     Spacer()
@@ -95,19 +134,36 @@ private struct UpdatePopover: View {
         }
     }
 
-    /// Release 说明是 Markdown：只取标题和条目，到「下载」一节为止。
-    private var noteLines: [(text: String, isHeading: Bool)] {
-        var lines: [(String, Bool)] = []
-        for raw in release.notes.components(separatedBy: .newlines) {
-            var line = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "`", with: "")
-            if line.hasPrefix("## 下载") { break }
-            if line.isEmpty || line.hasPrefix("|") { continue }
-            let isHeading = line.hasPrefix("#")
-            if isHeading { line = String(line.drop { $0 == "#" || $0 == " " }) }
-            else if line.hasPrefix("- ") { line = "• " + line.dropFirst(2) }
-            lines.append((line, isHeading))
+    private func message(_ text: String, icon: String, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true)
         }
-        return lines
+        .font(.system(size: 12))
+    }
+}
+
+/// 交流群入口：整行可点，在浏览器 / Telegram 里打开邀请链接。
+private struct TelegramRow: View {
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button { NSWorkspace.shared.open(SettingsView.telegram) } label: {
+            HStack(spacing: 10) {
+                Image("IconTelegram").resizable().frame(width: 22, height: 22)
+                Text("Swiftlili 交流群").font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.glassSecondary)
+            }
+            .padding(.horizontal, 12).frame(height: 40)
+            .background(hovering ? Color.glassHover : .clear, in: shape)
+            .background(Color.glassFill, in: shape)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("加入 Swiftlili Telegram 交流群")
     }
 }

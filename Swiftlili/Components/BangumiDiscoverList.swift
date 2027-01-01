@@ -340,9 +340,10 @@ private final class PosterShelfView: NSView {
     private func menu(at path: IndexPath) -> NSMenu? {
         guard let card = card(at: path) else { return nil }
         let menu = NSMenu()
-        for (index, name) in ["打开详情", "拷贝链接", "在浏览器中打开"].enumerated() {
+        for (index, (name, icon)) in [("打开详情", MenuIcon.details), ("拷贝链接", .link), ("在浏览器中打开", .browser)].enumerated() {
             let item = NSMenuItem(title: name, action: #selector(menuAction(_:)), keyEquivalent: "")
             item.target = self
+            item.setIcon(icon)
             item.tag = index
             item.representedObject = card.seasonID
             menu.addItem(item)

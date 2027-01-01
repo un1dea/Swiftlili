@@ -138,9 +138,10 @@ struct FollowingUserList: NSViewRepresentable {
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let user = clickedUser else { return }
-            for (title, action) in [("打开主页", #selector(openHome)), ("复制主页链接", #selector(copyLink))] {
+            for (title, icon, action) in [("打开主页", MenuIcon.user, #selector(openHome)), ("复制主页链接", .link, #selector(copyLink))] {
                 let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
                 item.target = self
+                item.setIcon(icon)
                 item.representedObject = user.mid
             }
         }

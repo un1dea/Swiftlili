@@ -16,7 +16,7 @@ struct LiveRoomView: View {
     private let maxColumnWidth: CGFloat = 1280
 
     init(roomID: Int64) {
-        _model = StateObject(wrappedValue: LiveRoomViewModel(roomID: roomID))
+        _model = StateObject(wrappedValue: LiveRoomViewModel.make(roomID: roomID))
     }
 
     var body: some View {
@@ -39,14 +39,14 @@ struct LiveRoomView: View {
             }
         }
         .background(AppTheme.background)
+        .onAppear { model.pageDidAppear(viewerUID: appState.user?.id ?? 0) }
         .task {
-            model.viewerUID = appState.user?.id ?? 0
-            await model.load()
+            if !model.isResumed { await model.load() }
         }
         .onReceive(model.$info) { appState.titleOverride = $0?.title }
         .onDisappear {
             appState.titleOverride = nil
-            model.stop()
+            model.pageDidDisappear()
         }
     }
 

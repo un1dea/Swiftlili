@@ -17,8 +17,8 @@ struct LiveView: View {
                 menu: { video in
                     guard let id = Self.roomID(of: video) else { return [] }
                     return [
-                        GridAction(title: "打开直播间") { AppState.shared.openLiveRoom(id) },
-                        GridAction(title: "复制直播间链接") {
+                        GridAction(title: "打开直播间", icon: .live) { AppState.shared.openLiveRoom(id) },
+                        GridAction(title: "复制直播间链接", icon: .link) {
                             let board = NSPasteboard.general
                             board.clearContents()
                             board.setString("https://live.bilibili.com/\(id)", forType: .string)

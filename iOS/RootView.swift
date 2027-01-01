@@ -253,6 +253,9 @@ struct HomeScreen: View {
     @Environment(\.openSearch) private var openSearch
     @StateObject private var model = SearchModel()
     @StateObject private var history = HomeHistory()
+    @ObservedObject private var updates = UpdateReminder.shared
+    /// 点开提示卡后弹层里显示的版本。
+    @State private var shownRelease: AppRelease?
     @EnvironmentObject private var session: SessionModel
     @Environment(\.switchSection) private var switchSection
     @State private var text = ""
@@ -278,6 +281,16 @@ struct HomeScreen: View {
     /// 手机版面（含 Duo 合上）在搜索框上面多一行大标题。
     private func titleHeight(_ width: CGFloat) -> CGFloat { !isPad && !isWide(width) ? 52 : 0 }
 
+    /// 列表最上面：新版本提示卡，然后是「正在直播」。
+    private func listHeader(_ width: CGFloat) -> AnyView? {
+        let lives = liveStrip(width)
+        guard let release = updates.release else { return lives }
+        return AnyView(VStack(spacing: 0) {
+            UpdateBanner(release: release, onOpen: { shownRelease = release }, onDismiss: { updates.skip() })
+            lives
+        })
+    }
+
     private func liveStrip(_ width: CGFloat) -> AnyView? {
         guard titleHeight(width) > 0, !history.lives.isEmpty else { return nil }
         return AnyView(HomeLiveStrip(lives: history.lives) { live in
@@ -294,6 +307,13 @@ struct HomeScreen: View {
         .task(id: session.user?.id) { await history.load(loggedIn: session.user != nil) }
         .onAppear { Task { await history.load(loggedIn: session.user != nil) } }
         .onSectionChange { if $0 { Task { await history.load(loggedIn: session.user != nil) } } }
+        .task { await updates.check() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in Task { await updates.check() } }
+        .sheet(item: $shownRelease) { UpdateSheet(release: $0) }
+        #if DEBUG
+        // 调试：`-debugUpdateOpen YES` 查到新版本就直接打开弹层。
+        .onReceive(updates.$release) { if UserDefaults.standard.bool(forKey: "debugUpdateOpen"), let release = $0 { shownRelease = release } }
+        #endif
         .onDisappear { if isLeaving { isLeaving = false; resetSearch() } }
         // iPhone Duo 状态栏在侧边时，右侧系统竖栏里多给一个搜索入口；顶部搜索框照常保留。
         .background(SafeAreaObserver { sideBar = SafeInsets.hasSideStatusBar })
@@ -369,7 +389,7 @@ struct HomeScreen: View {
                                showsNavigationBar: sideBar,
                                home: VideoCollectionHome(continueWatching: history.videos, onShowHistory: { switchSection(.me) }, morph: morph,
                                                          titleHeight: titleHeight(geo.size.width)),
-                               header: liveStrip(geo.size.width),
+                               header: listHeader(geo.size.width),
                                onExtraRefresh: { await history.load(loggedIn: session.user != nil) })
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)

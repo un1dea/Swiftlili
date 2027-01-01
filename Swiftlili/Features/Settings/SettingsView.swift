@@ -245,7 +245,7 @@ struct SettingsView: View {
     // MARK: 关于
 
     private static let repository = URL(string: "https://github.com/un1dea/Swiftlili")!
-    private static let telegram = URL(string: "https://t.me/+VkeW6BCuUh5kNDQ5")!
+    static let telegram = URL(string: "https://t.me/+VkeW6BCuUh5kNDQ5")!
 
     private var about: some View {
         SettingsForm {

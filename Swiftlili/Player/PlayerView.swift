@@ -655,6 +655,7 @@ struct PlayerStage: View, Equatable {
                             revealControls()
                         },
                         onDoubleTap: { controller.toggleFullScreen() },
+                        onPinch: { controller.pinchFullScreen(opening: $0) },
                         onHoldBegan: {},
                         onHoldRecognized: {
                             guard !controller.isLive, !speedBoostArmed else { return }

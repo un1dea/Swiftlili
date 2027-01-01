@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 import SwiftliliKit
 
@@ -19,8 +20,14 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
 
     private typealias Cursor = (max: Int64, viewAt: Int, business: String)
 
-    private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: Self.layout(columns: columns))
+    private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: Self.layout(columns: columns) { [weak self] index in
+        self?.dataSource?.sectionIdentifier(for: index) == Self.updateSection
+    })
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+    /// 首页网格上面的新版本提示条，单独一段。
+    private static let updateSection = -1
+    private static let updateItem = "update"
+    private var updateObserver: AnyCancellable?
     private let message = UILabel()
     private let retry = UIButton(type: .system)
 
@@ -45,7 +52,11 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
             // 单个 UP 主的投稿页里，每张卡片都写一遍名字是多余的。
             if case .user = source { cell.configure(video, showsCreator: false) } else { cell.configure(video) }
         }
+        let banner = UICollectionView.CellRegistration<UpdateBannerCell, String> { cell, _, _ in
+            cell.configure(version: UpdateReminder.shared.release?.version ?? "")
+        }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { view, index, id in
+            id == Self.updateItem ? view.dequeueConfiguredReusableCell(using: banner, for: index, item: id) :
             view.dequeueConfiguredReusableCell(using: cell, for: index, item: id)
         }
 
@@ -68,7 +79,24 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
             NotificationCenter.default.addObserver(self, selector: #selector(sessionChanged), name: Session.didChange, object: nil)
         }
         reload()
+        if source == .recommended { observeUpdates() }
     }
+
+    private func observeUpdates() {
+        // `$release` 在赋值之前就发出，等这一轮结束再读。
+        updateObserver = UpdateReminder.shared.$release.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] release in
+            guard let self else { return }
+            apply([], reset: false)
+            #if DEBUG
+            // 调试：`-debugUpdateOpen YES` 查到新版本就直接打开详情。
+            if UserDefaults.standard.bool(forKey: "debugUpdateOpen"), let release { present(UpdateViewController(release: release), animated: false) }
+            #endif
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(checkUpdate), name: UIApplication.didBecomeActiveNotification, object: nil)
+        checkUpdate()
+    }
+
+    @objc private func checkUpdate() { Task { await UpdateReminder.shared.check() } }
 
     @objc private func sessionChanged() { reload() }
 
@@ -261,10 +289,14 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
             order.append(video.id)
         }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        if source == .recommended, UpdateReminder.shared.release != nil {
+            snapshot.appendSections([Self.updateSection])
+            snapshot.appendItems([Self.updateItem])
+        }
         snapshot.appendSections([0])
         snapshot.appendItems(order)
         let shown = Set(dataSource.snapshot().itemIdentifiers)
-        snapshot.reconfigureItems(order.filter(shown.contains))
+        snapshot.reconfigureItems(snapshot.itemIdentifiers.filter(shown.contains))
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 
@@ -275,17 +307,28 @@ final class FeedViewController: UIViewController, UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        if indexPath.item >= order.count - 8 { Task { await load() } }
+        if !(cell is UpdateBannerCell), indexPath.item >= order.count - 8 { Task { await load() } }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let id = dataSource.itemIdentifier(for: indexPath), let video = videos[id] else { return }
+        guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
+        if id == Self.updateItem {
+            if let release = UpdateReminder.shared.release { present(UpdateViewController(release: release), animated: true) }
+            return
+        }
+        guard let video = videos[id] else { return }
         present(makePlayer(for: video, liveRooms: order.compactMap { videos[$0] }.filter { !$0.liveOffline }), animated: true)
     }
 
     /// HIG › Layout › tvOS › Grids：列间距 40，行间要留出焦点放大的空间。
-    private static func layout(columns: Int) -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { _, environment in
+    private static func layout(columns: Int, isUpdate: @escaping (Int) -> Bool) -> UICollectionViewLayout {
+        UICollectionViewCompositionalLayout { index, environment in
+            if isUpdate(index) {
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(104))
+                let section = NSCollectionLayoutSection(group: .horizontal(layoutSize: size, subitems: [.init(layoutSize: size)]))
+                section.contentInsets = .init(top: 40, leading: 0, bottom: 0, trailing: 0)
+                return section
+            }
             // 资料库右栏两侧留出焦点放大的空间，否则会被自身边界裁掉。
             let inset: CGFloat = columns == 4 ? 0 : 24
             let width = (environment.container.effectiveContentSize.width - inset * 2 - CGFloat(columns - 1) * 40) / CGFloat(columns)

@@ -4,7 +4,7 @@ import SwiftliliKit
 
 /// iPad 标签栏的本体（`PadTabBar` 里那条胶囊）：点按切换，也可以按住高亮块滑到别的栏目，松手切换；滑出标签栏再松手则取消。
 ///
-/// 用 UIKit 而不是 SwiftUI：高亮块的动画交给系统渲染进程，换页时主线程再忙也不会停；旧系统毛玻璃的投影是一张预先画好的图，不用每帧重算。
+/// 用 UIKit 而不是 SwiftUI：高亮块的运动在 `LiquidPill`，松手后的滑行交给系统渲染进程，换页时主线程再忙也不会停；旧系统毛玻璃的投影是一张预先画好的图，不用每帧重算。
 struct PadTabStrip: UIViewRepresentable {
     @Binding var selection: AppSection
     let isSide: Bool
@@ -68,13 +68,10 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
     private var isDragging = false
     private var start: CGPoint = .zero
 
-    // 果冻形变。跟手时由 `ticker` 逐帧推进；松手、点击时整段预先算好。
-    private var jelly = Jelly()
-    private var ticker: CADisplayLink?
-    private var speed: CGFloat = 0
-    private var movedAt: CFTimeInterval = 0
-    /// 上一次手指移动到的栏目位置。
-    private var fingerPosition: CGFloat = 0
+    private lazy var liquid = LiquidPill([pill])
+    private var laidOut = CGSize.zero
+    /// 按在高亮块上时，手指相对它中心的偏移（以格为单位）。
+    private var grab: CGFloat?
 
     init(selection: AppSection, isSide: Bool) {
         self.isSide = isSide
@@ -149,55 +146,18 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
             shadow.frame = bounds.insetBy(dx: -Self.shadowMargin, dy: -Self.shadowMargin)
         }
         for (i, item) in items.enumerated() { item.frame = frame(at: CGFloat(i)) }
-        if !isDragging { placePill(CGFloat(highlighted)) }
-    }
-
-    private func placePill(_ position: CGFloat) {
-        let target = frame(at: position)
-        pill.center = CGPoint(x: target.midX, y: target.midY)
-        shapePill(target)
-    }
-
-    /// 只改大小和圆角，不碰位置：正在追手指的动画照常走。
-    private func shapePill(_ target: CGRect) {
-        let shape = jelly.shape(target, vertical: isSide)
-        pill.bounds = CGRect(origin: .zero, size: shape.size)
-        pill.layer.cornerRadius = min(shape.width, shape.height) / 2
-    }
-
-    // MARK: 果冻形变
-
-    private func finger(movedTo position: CGFloat) {
-        let now = CACurrentMediaTime()
-        speed = (position - fingerPosition) * step / CGFloat(max(now - movedAt, 1.0 / 120))
-        fingerPosition = position
-        movedAt = now
-        guard ticker == nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.add(to: .main, forMode: .common)
-        ticker = link
-    }
-
-    private func stopTicking() {
-        ticker?.invalidate()
-        ticker = nil
-    }
-
-    /// 手指停住后没有回调了，回弹靠这里走完；停稳就撤掉。
-    @objc private func tick(_ link: CADisplayLink) {
-        let current = CACurrentMediaTime() - movedAt < 0.05 ? speed : 0
-        let elapsed = CGFloat(min(max(link.targetTimestamp - link.timestamp, 0), 1.0 / 30))
-        for _ in 0..<2 { jelly.advance(speed: current, by: elapsed / 2) }
-        if current == 0, !jelly.isMoving {
-            jelly = Jelly()
-            stopTicking()
-        }
-        shapePill(frame(at: fingerPosition))
+        guard bounds.size != laidOut, bounds.width > 0 else { return }
+        laidOut = bounds.size
+        liquid.vertical = isSide
+        liquid.track = Self.inset...max((isSide ? bounds.height : bounds.width) - Self.inset, Self.inset)
+        // 玻璃沿边裁切：浮起时只长到边。
+        liquid.rise = Self.inset
+        liquid.resettle(at: frame(at: CGFloat(highlighted)))
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { stopTicking(); jelly = Jelly() }
+        if window == nil, laidOut != .zero { liquid.place(at: frame(at: CGFloat(highlighted))) }
     }
 
     // MARK: 选中
@@ -218,25 +178,7 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
 
     private func settle(on index: Int) {
         highlight(index)
-        let from = pill.layer.presentation()?.position ?? pill.center
-        let state = jelly
-        jelly = Jelly()
-        stopTicking()
-        pill.layer.removeWobble()
-        animate(duration: 0.4, damping: 0.8) { self.placePill(CGFloat(index)) }
-        // 弹簧参数和上面的 `UIView.animate` 大致对应。
-        let rest = frame(at: CGFloat(index))
-        let distance = isSide ? rest.midY - from.y : rest.midX - from.x
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled,
-              let shapes = state.shapes(sliding: rest, distance: distance, velocity: 0,
-                                        stiffness: 210, damping: 23, vertical: isSide) else { return }
-        pill.layer.addWobble(shapes, rest: rest)
-    }
-
-    private func animate(duration: TimeInterval, damping: CGFloat, _ changes: @escaping () -> Void) {
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled else { return changes() }
-        UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: damping, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
+        if laidOut != .zero { liquid.fly(to: frame(at: CGFloat(index))) }
     }
 
     private func commit(_ index: Int) {
@@ -256,30 +198,39 @@ final class PadTabStripView: UIView, UIPointerInteractionDelegate {
     @objc private func handle(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: self)
         let raw = ((isSide ? point.y : point.x) - Self.inset) / max(step, 1) - 0.5
-        let position = min(max(raw, 0), CGFloat(sections.count - 1))
+        let along = isSide ? point.y : point.x, last = CGFloat(sections.count - 1)
+        let position = min(max(raw - (grab ?? 0), 0), last)
         switch gesture.state {
         case .began:
             isTracking = true
             isDragging = false
             start = point
-            fingerPosition = CGFloat(highlighted)
-            movedAt = CACurrentMediaTime()
+            liquid.beginFinger(at: along)
+            grab = nil
+            if liquid.shown.contains(point) {
+                // 滑行途中也能按住：停在手里，再浮起。
+                let center = min(max((liquid.center - Self.inset) / max(step, 1) - 0.5, 0), last)
+                grab = raw - center
+                liquid.follow(frame(at: center), raised: true)
+            }
         case .changed:
+            liquid.moveFinger(to: along)
             if !isDragging {
                 guard hypot(point.x - start.x, point.y - start.y) > 8 else { return }
                 isDragging = true
             }
-            // 每次移动都用很短的动画追过去：起手时高亮块滑到手指下面，之后贴着手指走。
             highlight(Int(position.rounded()))
-            finger(movedTo: position)
-            animate(duration: 0.18, damping: 1) { self.placePill(position) }
+            liquid.follow(frame(at: position), raised: true)
         case .ended:
             isTracking = false
             let dragged = isDragging
             isDragging = false
+            // 点按看手指在哪一格；拖动按高亮块的位置，甩一下按惯性多走一点。
+            let end = dragged ? position + liquid.carry / max(step, 1) : raw
+            let target = Int(min(max(end, 0), last).rounded())
             if !bounds.insetBy(dx: -60, dy: -60).contains(point) { settle(on: selected) }
-            else if dragged, Int(position.rounded()) == selected { settle(on: selected) }   // 滑回原处不算再点一次
-            else { commit(Int(position.rounded())) }
+            else if dragged, target == selected { settle(on: selected) }   // 滑回原处不算再点一次
+            else { commit(target) }
         case .cancelled, .failed:
             isTracking = false
             isDragging = false
