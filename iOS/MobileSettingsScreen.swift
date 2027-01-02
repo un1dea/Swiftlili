@@ -34,7 +34,7 @@ struct MobileSettingsScreen: View {
                     Picker("起播缓冲", selection: $settings.bufferSeconds) {
                         ForEach(MobileSettings.bufferOptions, id: \.self) { Text($0 == 0 ? "尽快起播" : "\(Int($0)) 秒").tag($0) }
                     }
-                } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。") }
+                } header: { Text("播放") } footer: { Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。播放时换了清晰度，这里会跟着改；换到 HDR、杜比视界或 8K 时记为“最佳画质”。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。") }
 
                 Section {
                     BiliSegmentedPicker(items: Array(PlayerControlStyle.allCases), title: { $0.title }, selection: $settings.playerControlStyle, fillsWidth: true)
@@ -46,7 +46,8 @@ struct MobileSettingsScreen: View {
                     Toggle("打开视频后自动播放", isOn: $settings.autoplay)
                     Toggle("记住播放进度", isOn: $settings.rememberProgress)
                     Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
-                } footer: { Text("“播完后暂停”：播完当前视频就停下，不自动接下一集或相关推荐。“记住播放进度”：从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
+                    Toggle("快结束时提示接下来播放", isOn: $settings.showsUpNext)
+                } footer: { Text("“播完后暂停”：播完当前视频就停下，不自动接下一集或相关推荐。“快结束时提示接下来播放”：视频最后 30 秒弹出卡片；关闭后不弹，播完仍会自动接着播。“记住播放进度”：从历史记录进入的视频会接着上次位置播放，并持续上报播放进度。关闭后只在开始播放时上报一次（历史里有这条记录），之后不再上报进度。") }
 
                 Section {
                     Toggle("微光效果", isOn: $settings.ambientGlow)
@@ -55,7 +56,7 @@ struct MobileSettingsScreen: View {
                 Section {
                     Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)
                     Toggle("简洁模式", isOn: $settings.danmakuSimpleMode)
-                } header: { Text("弹幕") } footer: { Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时开关。") }
+                } header: { Text("弹幕") } footer: { Text("播放时开关弹幕，“默认开启弹幕”会跟着改。简洁模式只显示普通的滚动弹幕。") }
 
                 Section {
                     Picker("显示区域", selection: $settings.danmakuArea) {

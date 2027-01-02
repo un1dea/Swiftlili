@@ -3,7 +3,8 @@ import SwiftUI
 import SwiftliliKit
 
 /// 简洁弹幕：画面右侧的安静弹幕流 —— 只占约 30% 宽，铺满整个画面高度，不遮挡画面中心；
-/// 新的从底部进来、把整列往上推，最旧的从顶部推出去。弹幕高峰自动限流到可读的速度（1 秒最多 3 条）。
+/// 新的从底部进来、把整列往上推，最旧的从顶部推出去。
+/// 弹幕多时只挑一部分：均匀地每秒最多 3 条，其余舍弃；挤在上面的旧弹幕提前撤掉，留在画面上的始终跟得上视频。
 ///
 /// 时间基准是视频时间：跳转 / 暂停 / 倍速都自然正确。滚动弹幕不在这里 —— 见 `DanmakuCanvas`。
 @MainActor
@@ -30,6 +31,8 @@ final class SimpleDanmakuView: NSView {
     private var lastOwnID: UInt64?
     var ownDanmaku: () -> DanmakuMessage? = { nil }
     var isPlaying: () -> Bool = { false }
+    /// 倍速播放时按实际时间限流。
+    var playbackRate: () -> Double = { 1 }
     var seekGeneration: () -> Int = { 0 }
 
     // MARK: 内部状态
@@ -38,7 +41,13 @@ final class SimpleDanmakuView: NSView {
     private var items: [Live] = []             // 从新到旧（下标 0 在最下面）
     /// 没被推出去的弹幕最多留这么久，免得冷场时旧的一直挂着。到期的总是最上面那几条。
     private static let lifetime: Double = 12
-    private var recentTimes: [Double] = []     // 限流用：最近显示过的视频时间
+    /// 弹幕多时，除了最新的这几条，其余超过 `crowdedLifetime` 秒就撤：叠满一整列的话，上面的会比画面晚将近十秒。
+    private static let alwaysKept = 6
+    private static let crowdedLifetime: Double = 4
+    /// 限流：额度随时间恢复，攒满 3 条。零星的几条同时来都能显示，密集时是均匀的一条接一条。
+    private static let maxPerSecond: Double = 3
+    private var quota = maxPerSecond
+    private var quotaTime = 0.0
     private var timer: Timer?
     private var nextIndex = 0
     private var lastTime = 0.0
@@ -109,20 +118,27 @@ final class SimpleDanmakuView: NSView {
         needsReset = false
         items.forEach { $0.layer.removeFromSuperlayer() }
         items.removeAll()
-        recentTimes.removeAll()
+        quota = Self.maxPerSecond
+        quotaTime = -.infinity
         var lo = 0, hi = messages.count
         while lo < hi { let mid = (lo + hi) / 2; if messages[mid].time <= now { lo = mid + 1 } else { hi = mid } }
         nextIndex = lo
         var start = lo
         while start > 0, messages[start - 1].time > now - Self.lifetime { start -= 1 }
         for i in start..<lo { spawn(messages[i], now: now, animated: false) }
+        expire(at: now, animated: false)
         lastTime = now
     }
 
-    private func expire(at now: Double) {
-        guard !items.isEmpty else { return }
-        for item in items where now >= item.endTime { fade(item.layer, remove: true) }
-        items.removeAll { now >= $0.endTime }
+    private func expire(at now: Double, animated: Bool = true) {
+        var kept: [Live] = []
+        for (i, item) in items.enumerated() {
+            let endTime = i < Self.alwaysKept ? item.endTime : item.endTime - Self.lifetime + Self.crowdedLifetime
+            if now < endTime { kept.append(item) }
+            else if animated { fade(item.layer, remove: true) }
+            else { item.layer.removeFromSuperlayer() }
+        }
+        if kept.count != items.count { items = kept }
     }
 
     // MARK: 生成与排布
@@ -131,9 +147,10 @@ final class SimpleDanmakuView: NSView {
     private func spawn(_ m: DanmakuMessage, now: Double, own: Bool = false, animated: Bool = true) {
         if !own {
             guard m.mode >= 1, m.mode <= 6 else { return }
-            recentTimes.removeAll { $0 < m.time - 1 }
-            guard recentTimes.count < 3 else { return }
-            recentTimes.append(m.time)
+            quota = min(Self.maxPerSecond, quota + max(0, m.time - quotaTime) * Self.maxPerSecond / max(playbackRate(), 0.1))
+            quotaTime = m.time
+            guard quota >= 1 else { return }
+            quota -= 1
         }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let textSize = max(13, fontSize * 0.72), maxWidth = floor(bounds.width * 0.3)
@@ -288,8 +305,9 @@ struct SimpleDanmaku: NSViewRepresentable {
     func updateNSView(_ view: SimpleDanmakuView, context: Context) { configure(view) }
 
     private func configure(_ view: SimpleDanmakuView) {
-        view.currentTime = { [weak controller] in controller?.timeSeconds ?? 0 }
+        view.currentTime = { [weak controller] in controller?.danmakuTime ?? 0 }
         view.isPlaying = { [weak controller] in controller?.isPlaying ?? false }
+        view.playbackRate = { [weak controller] in Double(controller?.speed ?? 1) }
         view.seekGeneration = { [weak controller] in controller?.playbackSeekGeneration ?? 0 }
         view.opacity = settings.danmakuOpacity
         view.fontScale = settings.danmakuFontScale

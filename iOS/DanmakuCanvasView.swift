@@ -25,7 +25,8 @@ final class DanmakuCanvasView: UIView {
     var isPlaying: () -> Bool = { false }
     var playbackRate: () -> Double = { 1 }
     var isEnabled = true { didSet { if isEnabled != oldValue { needsReset = true; isHidden = !isEnabled } } }
-    var displayOpacity: Double = 0.9 { didSet { alpha = CGFloat(displayOpacity) } }
+    /// 透明度设在每条弹幕自己的图层上，不设在画布上：那样画面每变一次，整屏弹幕都要先离屏合成一遍。
+    var displayOpacity: Double = 0.9 { didSet { if displayOpacity != oldValue { applyOpacity() } } }
     /// 显示区域：滚动弹幕占画面高度的比例（0.25 / 0.5 / 0.75 / 1）。
     var areaFraction: Double = 0.75 { didSet { if areaFraction != oldValue { needsReset = true } } }
     var fontScale: Double = 1 { didSet { if fontScale != oldValue { needsReset = true } } }
@@ -80,6 +81,16 @@ final class DanmakuCanvasView: UIView {
         return queue
     }()
 
+    private func applyOpacity() {
+        let opacity = Float(displayOpacity)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        items.forEach { $0.layer.opacity = opacity }
+        bubble?.opacity = opacity
+        CATransaction.commit()
+        // 高级弹幕常常叠着拼图案，必须整层一起变淡；没有高级弹幕时这一层是空的，不占开销。
+        special.opacity = opacity
+    }
+
     // MARK: 生命周期
 
     override init(frame: CGRect) {
@@ -90,7 +101,7 @@ final class DanmakuCanvasView: UIView {
         #if os(iOS)
         Self.instances.add(self)
         #endif
-        alpha = CGFloat(displayOpacity)
+        applyOpacity()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -232,6 +243,7 @@ final class DanmakuCanvasView: UIView {
         layer.contentsScale = bitmap.scale
         layer.bounds = CGRect(origin: .zero, size: size)
         layer.anchorPoint = .zero
+        layer.opacity = Float(displayOpacity)
         self.layer.addSublayer(layer)
         let item = Item(message: m, own: own, layer: layer, kind: kind, start: time, bitmap: bitmap, track: track, duration: duration)
         items.append(item)
@@ -523,6 +535,7 @@ final class DanmakuCanvasView: UIView {
         bubbleLayer.contentsScale = image.scale
         bubbleLayer.frame = CGRect(origin: origin, size: size)
         bubbleLayer.zPosition = 10
+        bubbleLayer.opacity = Float(displayOpacity)
         if bubble == nil { layer.addSublayer(bubbleLayer); bubble = bubbleLayer }
         CATransaction.commit()
     }

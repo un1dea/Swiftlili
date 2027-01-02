@@ -100,6 +100,12 @@ struct LaptopStage: View {
                 .frame(width: geo.size.width, height: upper, alignment: .bottom)
 
                 ZStack(alignment: .top) {
+                    if let playback {
+                        Color.clear.frame(height: 0)
+                            .onAppear { playback.showsPanelGlow = true }
+                            .onDisappear { playback.showsPanelGlow = false }
+                            .id(ObjectIdentifier(playback))       // 换视频会换播放状态，要重新登记
+                    }
                     // 画面的光越过铰链，照亮面板上沿。
                     if let frame = playback?.ambientStrip {
                         CrossfadingImage(image: frame)

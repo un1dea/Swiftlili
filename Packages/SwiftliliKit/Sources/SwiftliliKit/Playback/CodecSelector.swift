@@ -10,6 +10,18 @@ public enum CodecSelector {
     /// 设置里的「最佳画质」：不指定档位，取账号和视频给得出的最高一档。
     public static let bestQuality = 0
 
+    /// 播放时选了某个清晰度，设置里的默认清晰度要跟着改成哪一档：4K 及以下就是这一档，
+    /// 更高的（HDR、杜比视界、8K）不是每个视频都有，一律记成「最佳画质」。设置里没有的档位归到最近的一项。
+    public static func defaultQuality(afterPicking qn: Int) -> Int {
+        switch qn {
+        case 121...: return bestQuality
+        case 112: return 116
+        case 100: return 80
+        case 6: return 16
+        default: return qn
+        }
+    }
+
     @MainActor
     public static func video(from streams: [DASHStream], quality: Int) -> DASHStream? {
         // 本机呈现不了的动态范围一律不选（清晰度菜单里也不列）。

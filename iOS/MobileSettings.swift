@@ -57,6 +57,8 @@ final class MobileSettings: ObservableObject {
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
     /// 播完当前视频就停下，不自动接下一个。
     @Published var pauseAfterEnd: Bool { didSet { defaults.set(pauseAfterEnd, forKey: "pauseAfterEnd") } }
+    /// 视频快结束时弹出「接下来播放」卡片。只管卡片，播完接不接下一个由 `pauseAfterEnd` 决定。
+    @Published var showsUpNext: Bool { didSet { defaults.set(showsUpNext, forKey: "showsUpNext") } }
     @Published var rememberProgress: Bool { didSet { defaults.set(rememberProgress, forKey: "rememberProgress") } }
     /// 竖屏视频页的微光（画面光色晕到状态栏和标题区）。
     @Published var ambientGlow: Bool { didSet { defaults.set(ambientGlow, forKey: "ambientGlow") } }
@@ -82,13 +84,13 @@ final class MobileSettings: ObservableObject {
 
     static let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     static let qualities: [(title: String, value: Int)] = [
-        ("最佳画质", 0), ("4K", 120), ("1080P+ / 60帧", 116), ("1080P", 80), ("720P", 64), ("480P", 32)
+        ("最佳画质", 0), ("4K", 120), ("1080P+ / 60帧", 116), ("1080P", 80), ("720P / 60帧", 74), ("720P", 64), ("480P", 32), ("360P", 16)
     ]
 
     init() {
         defaults.register(defaults: [
             "appearance": MobileAppearance.system.rawValue, "defaultQuality": 80, "defaultSpeed": 1.0,
-            "autoplay": true, "ambientGlow": true, "rememberProgress": true, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
+            "autoplay": true, "showsUpNext": true, "ambientGlow": true, "rememberProgress": true, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
             "danmakuArea": 0.75, "danmakuAllowsTop": true, "danmakuAllowsBottom": true, "danmakuAllowsAdvanced": true,
             "danmakuHighLikedOnly": false, "danmakuSmartLevel": 0, "danmakuProtectsShielded": true,
             ImageCache.limitKey: 250, "bufferSeconds": 3.0,
@@ -100,6 +102,7 @@ final class MobileSettings: ObservableObject {
         defaultSpeed = Self.speeds.contains(defaults.double(forKey: "defaultSpeed")) ? defaults.double(forKey: "defaultSpeed") : 1.0
         autoplay = defaults.bool(forKey: "autoplay")
         pauseAfterEnd = defaults.bool(forKey: "pauseAfterEnd")
+        showsUpNext = defaults.bool(forKey: "showsUpNext")
         rememberProgress = defaults.bool(forKey: "rememberProgress")
         ambientGlow = defaults.bool(forKey: "ambientGlow")
         playerControlStyle = PlayerControlStyle(rawValue: defaults.string(forKey: PlayerControlStyle.key) ?? "") ?? .glass

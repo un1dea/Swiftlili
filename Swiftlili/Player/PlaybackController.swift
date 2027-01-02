@@ -71,7 +71,7 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var vipRequiredQualities: Set<Int> = []
     @Published var hasVIPAccess = false
     @Published var speed: Float = 1
-    @Published var danmakuEnabled = true
+    @Published var danmakuEnabled = SettingsStore.shared.defaultDanmakuEnabled
     @Published var flowingDanmaku = true
     @Published var danmakuMessages: [DanmakuMessage] = []
     let danmakuFilterCache = DanmakuFilterCache()
@@ -519,6 +519,7 @@ final class PlaybackController: NSObject, ObservableObject {
 
     func stop() {
         reportProgress()
+        loadGeneration += 1   // 旧内容迟到的状态、还没试完的备用节点都作废
         Self.core.stop()
         isPlaying = false; hasStartedPlayback = false; hasReachedEnd = false
         isLoadingVideo = false
@@ -622,6 +623,12 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     // MARK: - 弹幕
+
+    /// 用户开关弹幕：同时记进设置。代码里临时改 `danmakuEnabled`（低功耗模式等）不算。
+    func toggleDanmaku() {
+        danmakuEnabled.toggle()
+        SettingsStore.shared.defaultDanmakuEnabled = danmakuEnabled
+    }
 
     /// 是否有已装载的媒体。
     ///

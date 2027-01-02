@@ -228,6 +228,8 @@ enum DebugCommands {
                 guard let event = debugMagnifyEvent(at: CGPoint(x: p[0], y: p[1]), in: window, amount: step == 0 ? 0 : p[2], phase: phase) else { break }
                 NSApp.sendEvent(event)
             }
+        case "quality":     // arg: 清晰度编号，等于在清晰度菜单里选它
+            PlaybackController.shared.qualityChangeHandler?(Int(arg) ?? 80)
         case "toggleplay":
             PlaybackController.shared.togglePlayback()
         case "playstate":   // 把播放状态写到 ~/.swiftlili-devtools/state.txt
@@ -458,7 +460,7 @@ enum DebugCommands {
             MainWindowController.shared?.closeContent()
         case "playerstate": // 写到 /tmp/playerstate.txt
             let c = PlaybackController.shared
-            try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) t=\(Int(PlaybackController.core.preciseTime)) page=\(state.selection)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
+            try? "bvid=\(c.bvid ?? "nil") playing=\(c.isPlaying) loading=\(c.isLoadingVideo) t=\(PlaybackController.core.preciseTime) page=\(state.selection) quality=\(c.selectedQuality) options=\(c.qualityOptions.map(\.0)) upNext=\(c.upNext != nil) danmaku=\(c.danmakuEnabled)".write(toFile: "/tmp/playerstate.txt", atomically: true, encoding: .utf8)
         case "subtitle":    // arg: 字幕菜单里的序号，空 = 关闭；菜单内容写到 /tmp/subtitle.txt
             let controller = PlaybackController.shared
             controller.selectSubtitle(Int(arg))

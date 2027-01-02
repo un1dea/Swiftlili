@@ -115,7 +115,8 @@ struct SettingsView: View {
                 Picker("默认清晰度", selection: $settings.defaultQuality) {
                     Text("最佳画质").tag(0); Text("4K").tag(120)
                     Text("1080P+ / 60帧").tag(116); Text("1080P").tag(80)
-                    Text("720P").tag(64); Text("480P").tag(32)
+                    Text("720P / 60帧").tag(74); Text("720P").tag(64)
+                    Text("480P").tag(32); Text("360P").tag(16)
                 }
                 Picker("默认倍速", selection: $settings.defaultSpeed) {
                     Text("0.5x").tag(0.5); Text("1.0x").tag(1.0); Text("1.25x").tag(1.25)
@@ -126,14 +127,15 @@ struct SettingsView: View {
                     ForEach([1.0, 3.0, 5.0, 10.0, 20.0], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
                 }
             } footer: {
-                Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。")
+                Text("新打开视频时优先请求的清晰度，以及开始播放时应用的倍速。播放时换了清晰度，这里会跟着改；换到 HDR、杜比视界或 8K 时记为“最佳画质”。起播缓冲是开始播放前先攒够多少秒画面：越短起播越快，网络差时更容易卡顿。")
             }
             SettingsGroup {
                 Toggle("打开视频后自动播放", isOn: $settings.autoplay)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("播完后暂停", isOn: $settings.pauseAfterEnd)
+                Toggle("快结束时提示接下来播放", isOn: $settings.showsUpNext)
             } footer: {
-                Text("“记住播放进度”：看过的视频接着上次位置播放，并持续上报进度；关闭后只在开始播放时上报一次，之后不再上报。“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。")
+                Text("“记住播放进度”：看过的视频接着上次位置播放，并持续上报进度；关闭后只在开始播放时上报一次，之后不再上报。“播完后暂停”：合集或分 P 播完当前这一集就停下，不自动接下一集。“快结束时提示接下来播放”：视频最后 30 秒弹出卡片；关闭后不弹，播完仍会自动接着播。")
             }
         }
     }
@@ -146,7 +148,7 @@ struct SettingsView: View {
                 Toggle("默认开启弹幕", isOn: $settings.defaultDanmakuEnabled)
                 Toggle("简洁模式", isOn: $settings.danmakuSimpleMode)
             } footer: {
-                Text("简洁模式只显示普通的滚动弹幕；视频页里仍可临时切换。")
+                Text("播放时开关弹幕，“默认开启弹幕”会跟着改。简洁模式只显示普通的滚动弹幕；视频页里仍可临时切换。")
             }
             SettingsGroup {
                 Picker("显示区域", selection: $settings.danmakuArea) {

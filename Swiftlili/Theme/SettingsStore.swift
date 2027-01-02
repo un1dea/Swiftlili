@@ -48,6 +48,8 @@ final class SettingsStore: ObservableObject {
     /// 默认 **false**（即默认连续播放），与 B 站网页端一致：合集/分P 一集播完
     /// 自动往下走。想要"看完这集就停"的用户把它打开。
     @Published var pauseAfterEnd: Bool { didSet { defaults.set(pauseAfterEnd, forKey: "pauseAfterEnd") } }
+    /// 视频快结束时弹出「接下来播放」卡片。只管卡片，播完接不接下一个由 `pauseAfterEnd` 决定。
+    @Published var showsUpNext: Bool { didSet { defaults.set(showsUpNext, forKey: "showsUpNext") } }
     @Published var rememberProgress: Bool { didSet { defaults.set(rememberProgress, forKey: "rememberProgress") } }
     @Published var defaultQuality: Int { didSet { defaults.set(defaultQuality, forKey: "defaultQuality") } }
     @Published var defaultSpeed: Double { didSet { defaults.set(defaultSpeed, forKey: "defaultSpeed") } }
@@ -126,7 +128,7 @@ final class SettingsStore: ObservableObject {
 
     init() {
         defaults.register(defaults: ["appearance": AppearanceMode.system.rawValue,
-                                     "rememberProgress": true, "defaultQuality": 80,
+                                     "rememberProgress": true, "showsUpNext": true, "defaultQuality": 80,
                                      "defaultSpeed": 1.0, "defaultDanmakuEnabled": true, "danmakuSimpleMode": false,
                                      "imageCacheLimitMB": 128, "bufferSeconds": 3.0,
                                      // 弹幕过滤：默认全开、不过滤，保持既有观感不变
@@ -151,6 +153,7 @@ final class SettingsStore: ObservableObject {
         // 只有用户显式关过，才读到他设的 false。
         autoplay = (defaults.object(forKey: "autoplay") as? Bool) ?? true
         pauseAfterEnd = defaults.bool(forKey: "pauseAfterEnd")
+        showsUpNext = defaults.bool(forKey: "showsUpNext")
         rememberProgress = defaults.bool(forKey: "rememberProgress")
         let savedQuality = defaults.integer(forKey: "defaultQuality")
         // 1080P+ (112) and 1080P60 (116) are alternative premium 1080P

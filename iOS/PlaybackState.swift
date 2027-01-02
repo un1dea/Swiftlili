@@ -88,7 +88,15 @@ final class PlaybackState: ObservableObject {
         }
     }
     private var resumeAfterCompose = false
-    @Published var isFullscreen = false { didSet { if isFullscreen != oldValue { onFullscreenChange?(isFullscreen) } } }
+    @Published var isFullscreen = false {
+        didSet {
+            guard isFullscreen != oldValue else { return }
+            onFullscreenChange?(isFullscreen)
+            if !isFullscreen { sampleAmbient() }      // 全屏期间没有取色，马上补一次
+        }
+    }
+    /// 半折叠的控制台正在显示微光：即使是从全屏折过来的也要继续取色。
+    var showsPanelGlow = false { didSet { if showsPanelGlow, !oldValue { sampleAmbient() } } }
     /// 进 / 出全屏的呈现由页面注册（UIKit 呈现，不依赖 SwiftUI 视图刷新——被全屏盖住的视图可能不再更新）。
     var onFullscreenChange: ((Bool) -> Void)?
     private var watchdog: PlaybackWatchdog?
@@ -247,8 +255,10 @@ final class PlaybackState: ObservableObject {
     }
 
     /// 取帧和计算都在后台做（全宽一次十几毫秒，放主线程会掉帧），上一次没做完就跳过这一拍。
+    /// 全屏时没有微光，不取（半折叠的控制台除外）。
     private func sampleAmbient() {
         updateAmbientOutput()
+        guard !isFullscreen || showsPanelGlow else { return }
         guard let output = ambientOutput, !ambientBusy, player.timeControlStatus == .playing || ambientStrip == nil else { return }
         ambientBusy = true
         let sampler = AmbientSampler(output: output), previous = ambientLine

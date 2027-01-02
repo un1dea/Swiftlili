@@ -9,7 +9,6 @@ final class DanmakuSession: ObservableObject {
     let canvas = DanmakuCanvasView(frame: .zero)
 
     @Published var isEnabled: Bool {
-        // 本次观看的临时开关（初始值来自设置里的「默认开启弹幕」），不写回设置。
         didSet { canvas.isEnabled = isEnabled }
     }
     @Published var opacity: Double {
@@ -17,6 +16,12 @@ final class DanmakuSession: ObservableObject {
     }
     @Published var fontScale: Double {
         didSet { UserDefaults.standard.set(fontScale, forKey: "danmakuFontScale"); canvas.fontScale = fontScale }
+    }
+
+    /// 用户开关弹幕：同时记进设置里的「默认开启弹幕」。
+    func toggle() {
+        isEnabled.toggle()
+        MobileSettings.shared.defaultDanmakuEnabled = isEnabled
     }
 
     private var all: [DanmakuMessage] = []

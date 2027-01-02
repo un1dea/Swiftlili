@@ -30,6 +30,8 @@ final class VideoPageModel: ObservableObject {
     /// 正在就地换另一个视频：笔记本姿态的版面要留着。
     @Published private(set) var isSwitching = false
     private var switchTask: Task<Void, Never>?
+    /// 每次取流加一：连着换几次时，只有最后一次能接手播放。
+    private var playRequest = 0
     /// 就地换过视频后，详情回来前的标题等占位。
     @Published private(set) var switched: Video?
     @Published var detail: VideoDetailPayload?
@@ -196,6 +198,7 @@ final class VideoPageModel: ObservableObject {
     func changeQuality(_ qn: Int) async {
         guard qn != currentQuality, !isPreparing, let playback else { return }
         qualityOverride = qn
+        MobileSettings.shared.defaultQuality = CodecSelector.defaultQuality(afterPicking: qn)
         await switchStream(from: playback, rate: playback.rate)
     }
 
@@ -226,26 +229,28 @@ final class VideoPageModel: ObservableObject {
 
     func play(pageIndex index: Int, resumeAt: Double? = nil, keepPlaying: Bool? = nil, rate keepRate: Float? = nil) async {
         guard let detail, detail.pages.indices.contains(index) else { return }
-        // 换过视频后，上一个视频还没走完的取流到这里作废。
-        let requested = bvid
+        playRequest += 1
+        let request = playRequest
         pageIndex = index
         upNext = nil; hasReachedEnd = false
         if let notice = detail.chargeNotice { errorMessage = notice; return }
         isPreparing = true; errorMessage = nil
-        defer { isPreparing = false }
+        defer { if request == playRequest { isPreparing = false } }
         watchForegroundRecovery()
         do {
-            let cid = detail.pages[index].cid
+            let cid = detail.pages[index].cid, aid = detail.aid, bvid = bvid
             // 外挂字幕和取流并行取；听视频模式不需要。
             let subtitleTask = isAudioOnly ? nil : Task { await SubtitleService.load(aid: detail.aid, bvid: bvid, cid: cid) }
+            // 续播位置也和取流并行查。
+            let resumeTask = resumeAt == nil && MobileSettings.shared.rememberProgress
+                ? Task { await HistoryReports.resumePoint(aid: aid, bvid: bvid, cid: cid) } : nil
             let streams = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: qualityOverride ?? MobileSettings.shared.defaultQuality)
             // 手动换集 / 换 P：看过一部分的接着看。
             var start = resumeAt
-            if start == nil, MobileSettings.shared.rememberProgress,
-               let point = await HistoryReports.resumePoint(aid: detail.aid, bvid: bvid, cid: cid),
-               point.cid == cid, HistoryReports.shouldResume(seconds: point.seconds, duration: detail.pages[index].duration) {
+            if let point = await resumeTask?.value, point.cid == cid, HistoryReports.shouldResume(seconds: point.seconds, duration: detail.pages[index].duration) {
                 start = point.seconds
             }
+            guard request == playRequest else { return }
             // 换清晰度 / 换集：旧流没下完的分片作废，起播阶段不预取（开始播放后由播放器打开），别和新流抢带宽。
             LocalHLSBridge.shared.setPrefetchEnabled(false)
             LocalHLSBridge.shared.cancelAllPending()
@@ -270,7 +275,7 @@ final class VideoPageModel: ObservableObject {
                                                          resolution: Self.size(of: streams.videoStream),
                                                          frameRate: streams.videoStream.frameRate.flatMap(Double.init),
                                                          subtitles: subtitles)
-            guard requested == bvid else { return }
+            guard request == playRequest else { return }
             let wasFullscreen = playback?.isFullscreen ?? isFullscreen
             let item = AVPlayerItem(asset: AVURLAsset(url: master))
             item.preferredForwardBufferDuration = 30      // 只往前缓冲约 30 秒，随播放往后推（默认策略会把低码率视频整个缓冲完）
@@ -290,9 +295,8 @@ final class VideoPageModel: ObservableObject {
             playback = state
             state.setUpSubtitles(subtitles)
             // 章节不挡起播：拿到了再填进这一次的播放状态。
-            let aid = detail.aid, videoID = bvid
             Task { [weak state] in
-                let chapters = await ChapterService.load(aid: aid, bvid: videoID, cid: cid)
+                let chapters = await ChapterService.load(aid: aid, bvid: bvid, cid: cid)
                 state?.chapters = chapters
                 let commands = await CommandDanmakuService.load(aid: aid, cid: cid)
                 state?.commandTarget = (aid, cid)
@@ -330,6 +334,7 @@ final class VideoPageModel: ObservableObject {
         } catch let error as URLError where error.code == .cancelled {
         } catch {
             let error = await BangumiRegion.explain(error, bvid: bvid, seasonID: seasonID)
+            guard request == playRequest else { return }
             isRegionLocked = APIError.isRegionLocked(error)
             errorMessage = error.localizedDescription
         }
@@ -377,7 +382,7 @@ final class VideoPageModel: ObservableObject {
         // 退出最后 30 秒的区间（拖回去、重新播放）就重新武装。
         if duration > 60, remaining > 31 { upNextCancelled = false; hasAdvanced = false; hasReachedEnd = false }
         var info: UpNextInfo?
-        if duration > 60, !upNextCancelled, !hasReachedEnd, !MobileSettings.shared.pauseAfterEnd,
+        if duration > 60, !upNextCancelled, !hasReachedEnd, !MobileSettings.shared.pauseAfterEnd, MobileSettings.shared.showsUpNext,
            SleepTimer.shared.option != .endOfItem, time > 0,
            remaining > 0, remaining <= 30, let target = upNextTarget {
             info = UpNextInfo(title: target.title, cover: target.cover, seconds: Int(remaining.rounded(.up)))
@@ -416,13 +421,39 @@ final class VideoPageModel: ObservableObject {
     private func play(entry: PlaylistEntry) {
         if entry.bvid == bvid {
             guard let index = detail?.pages.firstIndex(where: { $0.cid == entry.cid }) else { return }
-            forcesPlay = true
-            Task { await play(pageIndex: index) }
+            switchPage(to: index)
         } else {
             replaceVideo(bvid: entry.bvid, placeholder: Video(id: entry.bvid, title: entry.title, creator: detail?.owner.name ?? "",
                                                              views: "", published: "", duration: "", thumbnailURL: nil, ownerID: detail?.owner.mid),
                          keepsSeason: false)
         }
+    }
+
+    /// 换分 P：旧的马上停，画面转为加载中。
+    func switchPage(to index: Int) {
+        guard let detail, detail.pages.indices.contains(index) else { return }
+        endPlayback()
+        pageIndex = index
+        switchTask = Task {
+            await play(pageIndex: index)
+            if !Task.isCancelled { isSwitching = false }
+        }
+    }
+
+    /// 就地换内容前：结束正在播的，还没走完的取流作废。
+    private func endPlayback() {
+        switchTask?.cancel()
+        playRequest += 1; isPreparing = false
+        isSwitching = true
+        forcesPlay = true
+        reporter?.stop(); reporter = nil
+        danmaku.stop()
+        upNextObserver = nil; upNext = nil
+        playback?.pause()
+        playback?.tearDown()
+        playback = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        errorMessage = nil
     }
 
     /// 番剧选集：就地换集（同一个视频页，不再往导航栈里压新页面）。
@@ -439,16 +470,7 @@ final class VideoPageModel: ObservableObject {
     }
 
     private func replaceVideo(bvid newID: String, placeholder: Video?, keepsSeason: Bool) {
-        switchTask?.cancel()
-        isSwitching = true
-        forcesPlay = true
-        reporter?.stop(); reporter = nil
-        danmaku.stop()
-        upNextObserver = nil; upNext = nil
-        playback?.pause()
-        playback?.tearDown()
-        playback = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        endPlayback()
         bvid = newID
         switched = placeholder
         resumeSeconds = nil
@@ -456,7 +478,6 @@ final class VideoPageModel: ObservableObject {
         detail = nil
         related = []
         pageIndex = 0
-        errorMessage = nil
         comments = MobileCommentsModel()
         isLiked = false; isFavorited = false; userCoinCount = 0
         switchTask = Task {
@@ -596,6 +617,7 @@ final class VideoPageModel: ObservableObject {
     func stop() {
         isPageVisible = false
         switchTask?.cancel(); upNext = nil
+        playRequest += 1; isPreparing = false
         reporter?.stop(); reporter = nil
         danmaku.stop()
         playback?.pause()
@@ -1370,7 +1392,7 @@ struct VideoScreen: View {
         if let episode = model.episodes.first(where: { $0.id == item.id }) {
             model.switchEpisode(episode)
         } else if let index = model.detail?.pages.firstIndex(where: { Int64($0.page) == item.id }) {
-            Task { await model.play(pageIndex: index) }
+            model.switchPage(to: index)
         }
     }
 }
@@ -1385,7 +1407,7 @@ struct DanmakuControls: View {
     var body: some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            danmaku.isEnabled.toggle()
+            danmaku.toggle()
         } label: {
             // 关闭时变淡并加一道斜杠。
             ZStack {

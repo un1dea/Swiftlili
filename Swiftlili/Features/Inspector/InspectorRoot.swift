@@ -177,7 +177,7 @@ private struct EpisodesList: View {
                 onSelect: { row in
                     guard !row.isCurrent else { return }
                     // 用户主动点某一集：算一次明确的跳转，记进导航历史（与自动连播不同）。
-                    appState.openVideo(row.entry.bvid, cid: row.entry.cid)
+                    appState.openVideo(row.entry.bvid, cid: row.entry.cid, continuesPlayback: true)
                 })
         }
     }

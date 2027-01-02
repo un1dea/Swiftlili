@@ -15,7 +15,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     private var pageIndex = 0
     private var qualities: [(qn: Int, title: String)] = []
     private var quality = 0
-    private var preferredQuality = UserDefaults.standard.object(forKey: "quality") as? Int ?? 80
+    private var preferredQuality = CodecSelector.defaultQuality(afterPicking: UserDefaults.standard.object(forKey: "quality") as? Int ?? 80)
     private let canvas = DanmakuCanvasView(frame: .zero)
     private var segments = Set<Int>()
     private var comments: [DanmakuMessage] = []
@@ -61,6 +61,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
             return t.isFinite ? t : 0
         }
         canvas.isPlaying = { [weak self] in self?.player?.timeControlStatus == .playing }
+        canvas.playbackRate = { [weak self] in Double(self?.player?.rate ?? 1) }
         timeObserver = player?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 2, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -352,9 +353,10 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
         return (first.title, first.thumbnailURL, { [weak self] in self?.open(first) })
     }
 
+    /// 结尾的「即将播放」。在「账号」页关掉后不提示，播完仍直接接下一个。
     private func proposeNext() {
         proposalTask?.cancel()
-        guard let detail, detail.pages.indices.contains(pageIndex), let item = player?.currentItem, let next = nextUp() else { return }
+        guard UpNextSetting.isOn, let detail, detail.pages.indices.contains(pageIndex), let item = player?.currentItem, let next = nextUp() else { return }
         let duration = Double(detail.pages[pageIndex].duration)
         guard duration > 20 else { return }
         let current = generation
@@ -417,7 +419,7 @@ final class PlayerViewController: AVPlayerViewController, @preconcurrency AVPlay
     private func select(quality qn: Int) {
         guard qn != quality else { return }
         preferredQuality = qn
-        UserDefaults.standard.set(qn, forKey: "quality")
+        UserDefaults.standard.set(CodecSelector.defaultQuality(afterPicking: qn), forKey: "quality")
         let time = player?.currentTime().seconds
         load(page: pageIndex, resumeAt: time.flatMap { $0.isFinite ? $0 : nil }, exact: true)
     }

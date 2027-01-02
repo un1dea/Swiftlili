@@ -112,6 +112,7 @@ final class LiveRoomViewModel: ObservableObject {
                 return
             }
             // 消息连接放在取流前面：两件事互不依赖，消息先连上，画面一出来就有弹幕。
+            controller.danmakuEnabled = SettingsStore.shared.defaultDanmakuEnabled
             connectChat()
             await startStream(title: info.title)
         } catch is CancellationError {

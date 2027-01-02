@@ -3,6 +3,14 @@ import CoreImage.CIFilterBuiltins
 import UIKit
 import SwiftliliKit
 
+/// 视频快结束时的「接下来播放」提示，默认开。
+enum UpNextSetting {
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: "showsUpNext") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showsUpNext") }
+    }
+}
+
 /// 「我的」：没登录时显示扫码二维码，登录后显示账号和退出按钮。
 @MainActor
 final class AccountViewController: UIViewController {
@@ -15,6 +23,7 @@ final class AccountViewController: UIViewController {
     private let subtitle = UILabel()
     private let vipBadge = VIPBadge()
     private let button = UIButton(type: .system)
+    private let upNext = UIButton(type: .system)
     private let about = UIButton(type: .system)
 
     override func viewDidLoad() {
@@ -32,9 +41,17 @@ final class AccountViewController: UIViewController {
         subtitle.font = .preferredFont(forTextStyle: .headline)
         subtitle.textColor = .secondaryLabel
         button.addAction(UIAction { [weak self] _ in self?.primaryAction() }, for: .primaryActionTriggered)
+        showUpNextTitle()
+        upNext.addAction(UIAction { [weak self] _ in
+            UpNextSetting.isOn.toggle()
+            self?.showUpNextTitle()
+        }, for: .primaryActionTriggered)
         about.setTitle("关于 Swiftlili", for: .normal)
         about.addAction(UIAction { [weak self] _ in self?.present(AboutViewController(), animated: true) }, for: .primaryActionTriggered)
-        let stack = UIStackView(arrangedSubviews: [image, avatar, heading, subtitle, vipBadge, button, about])
+        // 并成一排：竖着放，登录二维码过期多出一个按钮时会顶到标签栏。
+        let options = UIStackView(arrangedSubviews: [upNext, about])
+        options.spacing = 40
+        let stack = UIStackView(arrangedSubviews: [image, avatar, heading, subtitle, vipBadge, button, options])
         stack.axis = .vertical; stack.alignment = .center; stack.spacing = 30
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
@@ -118,6 +135,10 @@ final class AccountViewController: UIViewController {
             // 没拉到就清掉记录，下次进页面再试。
             if let loaded { avatar.image = loaded } else { avatarURL = nil }
         }
+    }
+
+    private func showUpNextTitle() {
+        upNext.setTitle("“接下来播放”提示：\(UpNextSetting.isOn ? "开" : "关")", for: .normal)
     }
 
     private func startLogin() {

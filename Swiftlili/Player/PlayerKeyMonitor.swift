@@ -220,7 +220,7 @@ final class PlayerKeyMonitor: ObservableObject {
             session.toggleFullScreen()
         case 2:
             PlaybackTrace.log("key -> D：弹幕开关")
-            session.danmakuEnabled.toggle()
+            session.toggleDanmaku()
         case 33:
             if !session.isLive { session.stepRate(by: -1) }
         case 30:

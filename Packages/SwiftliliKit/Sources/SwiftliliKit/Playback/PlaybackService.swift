@@ -6,7 +6,7 @@ public final class PlaybackService {
     public static let shared = PlaybackService()
 
     /// 一次取流的结果：**候选地址列表**（按节点优劣排好）+ 原始载荷。
-    public struct StreamCandidates {
+    public struct StreamCandidates: Sendable {
         public let video: [URL]
         public let audio: [URL]
         /// 实际选中的视频流（档位以它为准）。

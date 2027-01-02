@@ -74,7 +74,7 @@ struct SwiftliliCommands: Commands {
             Button("降低音量") { playbackSession.changeVolume(by: -5) }
                 .disabled(playbackSession.bvid == nil || appState.isTextInputFocused)
             Divider()
-            Button(playbackSession.danmakuEnabled ? "关闭弹幕" : "开启弹幕") { playbackSession.danmakuEnabled.toggle() }
+            Button(playbackSession.danmakuEnabled ? "关闭弹幕" : "开启弹幕") { playbackSession.toggleDanmaku() }
                 .keyboardShortcut("d", modifiers: [])
                 .disabled(playbackSession.bvid == nil || appState.isTextInputFocused)
             Button("减速") { playbackSession.stepRate(by: -1) }

@@ -50,6 +50,7 @@ final class LivePlayerViewController: AVPlayerViewController {
             return t.isFinite ? t : 0
         }
         canvas.isPlaying = { [weak self] in self?.player?.timeControlStatus == .playing }
+        canvas.playbackRate = { [weak self] in Double(self?.player?.rate ?? 1) }
         player?.publisher(for: \.timeControlStatus).sink { [weak self] status in
             if status == .playing { self?.spinner.stopAnimating() }
         }.store(in: &statusObservers)

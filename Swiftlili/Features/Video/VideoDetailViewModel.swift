@@ -49,6 +49,8 @@ final class VideoDetailViewModel: ObservableObject {
     /// `load()` 是否已经跑过。`.task` 被取消后可能重跑，重跑会重新请求详情并
     /// 重启播放（用户会看到画面跳回开头），所以只允许第一次生效。
     private var hasLoaded = false
+    /// 最近一个让播放器显示加载中的页面：连着换几集时，被取代的那次失败不能把加载提示收掉。
+    private static weak var loader: VideoDetailViewModel?
     /// 当前正在播的分P cid。多分P 的队列定位要靠它，不能用 `pages.first`。
     private(set) var currentPartCID: Int64?
     private let danmakuPrefetchLeadTime: TimeInterval = 90
@@ -260,7 +262,7 @@ final class VideoDetailViewModel: ObservableObject {
             upNextCancelled = false
             hasAdvancedForCurrentEpisode = false
         }
-        guard duration > 60, !upNextCancelled, !pauseAfterEnd, !vlcController.hasReachedEnd,
+        guard duration > 60, !upNextCancelled, !pauseAfterEnd, settings?.showsUpNext != false, !vlcController.hasReachedEnd,
               vlcController.hasStartedPlayback, let target = upNextTarget,
               remaining > 0, remaining <= 30 else {
             if vlcController.upNext != nil { vlcController.upNext = nil }
@@ -333,7 +335,19 @@ final class VideoDetailViewModel: ObservableObject {
         // 分P 共用一个 bvid：是不是"正在播的就是它"必须连 cid 一起看。
         let needsPlayerLoadingOverlay = vlcController.bvid != bvid || !vlcController.hasMedia
             || (preferredCID != nil && preferredCID != vlcController.cid)
-        if needsPlayerLoadingOverlay { vlcController.setVideoLoading(true) }
+        var autoplay = autoplay
+        if needsPlayerLoadingOverlay {
+            // 上一个视频马上停，不要在新页面取流期间接着播；本来就在播的，换过来也接着播。
+            autoplay = autoplay || vlcController.isPlaying
+            if vlcController.hasMedia { vlcController.stop() }
+            vlcController.setVideoLoading(true)
+            Self.loader = self
+        }
+        // 指定了分 P：和详情一起取流，不用等前面几个请求。
+        let bvid = bvid
+        let prefetched = preferredCID.map { cid in
+            (cid: cid, task: Task { try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: quality) })
+        }
         isLoading = true; errorMessage = nil; isRegionLocked = false
         selectedQuality = quality
         // 番剧：并行拉分集列表，建好再 applyPlaylist。
@@ -402,6 +416,7 @@ final class VideoDetailViewModel: ObservableObject {
             } else {
                 try await replacePlayerItem(cid: target.cid, quality: selectedQuality,
                                             preservingTime: false, autoplay: autoplay,
+                                            prefetched: prefetched?.cid == target.cid ? prefetched?.task : nil,
                                             // 上次停在结尾附近（最后 30 秒 / 8%，多半是片尾黑场）就当没看过，从头播；
                                             // 否则「立即播放 / 连播」会直接落在片尾，看起来像黑屏。
                                             resumeTime: point.flatMap { saved in
@@ -415,7 +430,7 @@ final class VideoDetailViewModel: ObservableObject {
             guard vlcController.closeCount == closeToken else { isLoading = false; return }
             let error = await BangumiRegion.explain(error, bvid: bvid, seasonID: seasonID)
             guard vlcController.closeCount == closeToken else { isLoading = false; return }
-            if needsPlayerLoadingOverlay { vlcController.setVideoLoading(false) }
+            if Self.loader === self { vlcController.setVideoLoading(false) }
             isRegionLocked = APIError.isRegionLocked(error)
             hasLoaded = false   // 「重试」要能重新走一遍
             // 上一个视频别在提示后面接着播。
@@ -552,6 +567,7 @@ final class VideoDetailViewModel: ObservableObject {
         guard vlcController.hasVIPAccess || !vlcController.vipRequiredQualities.contains(quality) else {
             return
         }
+        settings?.defaultQuality = CodecSelector.defaultQuality(afterPicking: quality)
         closeToken = vlcController.closeCount
         qualityRequestGeneration += 1
         let requestGeneration = qualityRequestGeneration
@@ -583,15 +599,16 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     private func replacePlayerItem(cid: Int64, quality: Int, preservingTime: Bool,
-                                   autoplay: Bool, resumeTime: Double? = nil,
+                                   autoplay: Bool, prefetched: Task<PlaybackService.StreamCandidates, Error>? = nil, resumeTime: Double? = nil,
                                    showsLoadingIndicator: Bool = true,
                                    qualityRequestGeneration: Int? = nil,
                                    frozen: (time: Double, playing: Bool)? = nil) async throws {
         if showsLoadingIndicator { isLoading = true }
         // 取流时保留**全部候选节点**：B 站 CDN 会间歇性拒服务，失败要能换节点。
-        let candidates = try await PlaybackService.shared.streamCandidates(
-            bvid: bvid, cid: cid, quality: quality
-        )
+        let candidates: PlaybackService.StreamCandidates
+        if let prefetched { candidates = try await prefetched.value }
+        else { candidates = try await PlaybackService.shared.streamCandidates(bvid: bvid, cid: cid, quality: quality) }
+        try Task.checkCancellation()
         try checkNotClosed()
         let payload = candidates.payload
         if let qualityRequestGeneration,

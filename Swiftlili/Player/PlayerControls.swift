@@ -172,7 +172,7 @@ struct PlayerControls: View {
 
     @ViewBuilder func danmakuGroup(compact: Bool) -> some View {
         // 弹幕图标与 iOS 一致（自定义矢量）；关闭时变淡并加一道斜杠。
-        Button { controller.danmakuEnabled.toggle() } label: {
+        Button { controller.toggleDanmaku() } label: {
             ZStack {
                 Image("IconDanmaku").renderingMode(.template).resizable().scaledToFit()
                     .frame(width: 16, height: 16)
