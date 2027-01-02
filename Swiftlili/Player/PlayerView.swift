@@ -59,7 +59,7 @@ struct PlayerLoadingOverlay: View {
     var body: some View {
         ZStack {
             // 播放中没有压暗层；用透明层撑满，否则在 .bottom 对齐的父 ZStack 里会沉到底部。
-            if isSeek { Color.clear } else { Color.black.opacity(0.22) }
+            if isSeek { Color.clear } else { Color.black.opacity(0.22).stageCorners() }
             LoadingDisc(diameter: showsSpeed ? 60 : 44, speedDelay: showsSpeed ? (isSeek ? 1 : 0.6) : nil)
                 .modifier(AppearsAfter(seconds: isSeek ? 0.3 : 0))
                 .accessibilityElement(children: .ignore)
@@ -236,10 +236,11 @@ final class VideoHostView: NSView {
         if let videoSurface, videoSurface.superview === self { videoSurface.frame = bounds }
     }
 
-    /// 圆角。`allCorners == false`（Mini Player）只圆上面两角；直播间的播放区四角都圆。
+    /// 圆角。`allCorners == false`（Mini Player）只圆上面两角，其余四角都圆。
     func setCornerRadius(_ radius: CGFloat, allCorners: Bool = false) {
         wantsLayer = true
         layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
         layer?.maskedCorners = allCorners
             ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
@@ -283,7 +284,7 @@ struct PlayerView: NSViewRepresentable {
     /// Mini Player 上两角圆；视频页 / 直播间的播放区（非全屏）四角圆；全屏是直角。
     private func applyCorners(to host: VideoHostView) {
         if role == .mini {
-            host.setCornerRadius(8)
+            host.setCornerRadius(PlaybackController.miniCornerRadius)
         } else if role == .detail {
             host.setCornerRadius(PlaybackController.playerCornerRadius, allCorners: true)
         } else {
@@ -376,6 +377,7 @@ struct PlaybackEndedOverlay: View {
             ZStack {
                 // 压暗画面，但不拦截点击：底部的控制栏照常可用。
                 LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                    .stageCorners()
                     .allowsHitTesting(false)
 
                 VStack(spacing: 22) {
@@ -616,20 +618,16 @@ struct PlayerStage: View, Equatable {
         lhs.isMini == rhs.isMini
     }
 
-    private var stageClipShape: PlayerStageShape {
-        if isMini { return PlayerStageShape(topRadius: 8, bottomRadius: 0) }
-        if !controller.isVideoFullscreen {
-            let r = PlaybackController.playerCornerRadius
-            return PlayerStageShape(topRadius: r, bottomRadius: r)
-        }
-        return PlayerStageShape(topRadius: 0, bottomRadius: 0)
+    private var corners: StageCorners {
+        if isMini { return StageCorners(radius: PlaybackController.miniCornerRadius, bottom: false) }
+        return StageCorners(radius: controller.isVideoFullscreen ? 0 : PlaybackController.playerCornerRadius)
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             // 进出小窗的画面飞到之前不露黑底，视频页只留一块浅色占位。
-            if !isMini, !controller.isVideoFullscreen { AppTheme.hover }
-            Color.black.modifier(RevealsAfterFlight(role: isMini ? .mini : .detail))
+            if !isMini, !controller.isVideoFullscreen { AppTheme.hover.stageCorners() }
+            Color.black.stageCorners().modifier(RevealsAfterFlight(role: isMini ? .mini : .detail))
             PlayerView(
                 controller: controller,
                 role: isMini ? .mini : (controller.isVideoFullscreen ? .fullscreen : .detail),
@@ -638,6 +636,7 @@ struct PlayerStage: View, Equatable {
             // 起播前用模糊封面代替纯黑画面。
             if !controller.isLive, !controller.hasStartedPlayback {
                 PlayerCoverBackdrop(url: controller.loadingCover)
+                    .stageCorners()
                     .transition(.opacity)
             }
             // 手势层放在**最上层**：它自己按 `isPointInteractive` 把控件栏那块
@@ -795,7 +794,9 @@ struct PlayerStage: View, Equatable {
                 .modifier(RevealsAfterFlight(role: .detail))
             }
         }
-        .clipShape(stageClipShape)
+        // 只按矩形裁（滑入的卡片、预览气泡不能跑到页面上），圆角由各层自己带，见 `StageCorners`。
+        .clipped()
+        .environment(\.stageCorners, corners)
         .onHover { inside in
             if isMini {
                 isHoveringMini = inside
@@ -895,38 +896,6 @@ struct PlayerStage: View, Equatable {
     }
 }
 
-/// 播放器舞台的裁切形状：Mini Player 上圆下直；视频页 / 直播间（非全屏）四角圆；全屏直角。
-private struct PlayerStageShape: Shape {
-    let topRadius: CGFloat
-    let bottomRadius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let top = min(topRadius, rect.width / 2, rect.height / 2)
-        let bottom = min(bottomRadius, rect.width / 2, rect.height / 2)
-        // 用"切线圆弧"（addArc(tangent1End:tangent2End:radius:)）画圆角：
-        // 它只看三个点，不受 SwiftUI 坐标系 y 轴朝下导致的 clockwise 方向反转的影响。
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX + top, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - top, y: rect.minY))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
-                    tangent2End: CGPoint(x: rect.maxX, y: rect.minY + top), radius: top)
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bottom))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
-                    tangent2End: CGPoint(x: rect.maxX - bottom, y: rect.maxY), radius: bottom)
-        path.addLine(to: CGPoint(x: rect.minX + bottom, y: rect.maxY))
-        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
-                    tangent2End: CGPoint(x: rect.minX, y: rect.maxY - bottom), radius: bottom)
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + top))
-        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY),
-                    tangent2End: CGPoint(x: rect.minX + top, y: rect.minY), radius: top)
-        path.closeSubpath()
-        return path
-    }
-}
-
-
-
-
 /// 键盘调音量时浮在画面顶部的小提示：喇叭图标 + 细进度条 + 百分比。
 private struct PlayerVolumeHUD: View {
     let volume: Int
@@ -973,7 +942,7 @@ struct LiveEndedOverlay: View {
     var body: some View {
         if controller.hasReachedEnd {
             ZStack {
-                Color.black.opacity(0.62)
+                Color.black.opacity(0.62).stageCorners()
                 VStack(spacing: 14) {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.system(size: 28, weight: .light))

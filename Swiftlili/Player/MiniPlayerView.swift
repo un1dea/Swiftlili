@@ -46,8 +46,7 @@ struct MiniPlayerView: View {
             .help(session.isLive ? "回到直播间" : "回到视频页")
         }
         .frame(width: width)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .glassSurface(.panel, in: .rounded(12), behind: true)
+        .glassSurface(.panel, in: .rounded(PlaybackController.miniCornerRadius), behind: true)
         .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
         .background(PointerCover().padding(-MiniPlayerResizer.outset))
         .overlay {

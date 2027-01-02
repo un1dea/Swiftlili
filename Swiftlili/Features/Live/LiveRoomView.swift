@@ -62,7 +62,6 @@ struct LiveRoomView: View {
             }
         }
         .frame(width: width, height: height)
-        .clipShape(shape)
         .overlay { playerStatusOverlay.clipShape(shape) }
     }
 

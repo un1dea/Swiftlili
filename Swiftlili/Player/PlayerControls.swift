@@ -56,6 +56,7 @@ struct PlayerControls: View {
         .onTapGesture {}
         .background(
             LinearGradient(colors: Self.scrim, startPoint: .top, endPoint: .bottom)
+                .stageCorners(top: false)
                 .allowsHitTesting(false)
         )
         // 玻璃的深浅由公共方法决定（`GlassAdaptation`）；每个控件（`.sampledGlass()`）各看各的，弹出的菜单一起变。

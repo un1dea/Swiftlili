@@ -22,6 +22,7 @@ extension PlayerControls {
         .background(
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45), .black.opacity(0.78)],
                            startPoint: .top, endPoint: .bottom)
+                .stageCorners(top: false)
                 .allowsHitTesting(false)
         )
         // 直接画在画面和黑色渐变上：固定浅色。弹层里会换回 App 的外观。

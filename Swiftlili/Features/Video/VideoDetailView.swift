@@ -142,7 +142,6 @@ struct VideoDetailView: View {
             }
         }
         .frame(width: layout.width, height: layout.height)
-        .clipShape(RoundedRectangle(cornerRadius: PlaybackController.playerCornerRadius, style: .continuous))
         .overlay {
             if model.isLoading {
                 ZStack {

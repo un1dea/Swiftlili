@@ -7,6 +7,8 @@ import SwiftliliKit
 final class SpecialDanmakuView: NSView {
     weak var controller: PlaybackController?
     var isFullscreen = false
+    /// 作者可以把字放到画面边角。只有真有高级弹幕时才裁圆角。
+    var cornerRadius: CGFloat = 0
     var opacity: Float = 1 { didSet { stage?.opacity = opacity } }
     private var signature: (count: Int, first: UInt64?, last: UInt64?) = (0, nil, nil)
     private var stage: SpecialDanmakuStage?
@@ -35,6 +37,8 @@ final class SpecialDanmakuView: NSView {
             stage = SpecialDanmakuStage(host: layer, contentsScale: window?.backingScaleFactor ?? 2)
             stage?.opacity = opacity
         }
+        layer?.cornerRadius = messages.isEmpty ? 0 : cornerRadius
+        layer?.cornerCurve = .continuous
         stage?.setMessages(messages) { [weak self] in self?.startTicking() }
         if messages.isEmpty { stopTicking() }
     }
@@ -106,6 +110,7 @@ struct SpecialDanmaku: NSViewRepresentable {
     let controller: PlaybackController
     let isFullscreen: Bool
     let opacity: Double
+    @Environment(\.stageCorners) private var corners
 
     func makeNSView(context: Context) -> SpecialDanmakuView {
         let view = SpecialDanmakuView(frame: .zero)
@@ -116,6 +121,7 @@ struct SpecialDanmaku: NSViewRepresentable {
     func updateNSView(_ view: SpecialDanmakuView, context: Context) {
         view.controller = controller
         view.isFullscreen = isFullscreen
+        view.cornerRadius = corners.radius
         view.opacity = Float(opacity)
         view.setMessages(messages)
     }
